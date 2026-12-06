@@ -1,0 +1,180 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg-rail: #f6f8fa;
+  --bg-inbox: #fbfbfc;
+  --bg-accent: #ddf4ff;
+  --border: #d0d7de;
+  --border-soft: #eaeef2;
+  --text: #1f2328;
+  --text-muted: #656d76;
+  --need: #cf222e;
+  --work: #d4a72c;
+  --done: #1a7f37;
+  --idle: #8c959f;
+  --warn-bg: #fff8c5;
+  --warn-text: #4d2d00;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --radius: 6px;
+  --rail-width: 220px;
+  --inbox-width: 280px;
+  --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --bg-rail: #151b23;
+    --bg-inbox: #11161d;
+    --bg-accent: #11304a;
+    --border: #30363d;
+    --border-soft: #21262d;
+    --text: #e6edf3;
+    --text-muted: #8d96a0;
+    --need: #ff7b72;
+    --work: #e3b341;
+    --done: #3fb950;
+    --idle: #6e7681;
+    --warn-bg: #3a2d00;
+    --warn-text: #f2cc60;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font: 13px/1.4 var(--font);
+  color: var(--text);
+  background: var(--bg);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-rail);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px var(--space-2);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Layout A: three independent regions */
+.layout-a {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--inbox-width);
+}
+
+.rail,
+.chat,
+.inbox {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3);
+}
+
+.rail {
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border);
+}
+
+.inbox {
+  background: var(--bg-inbox);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.chat-header {
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-soft);
+  padding-bottom: 5px;
+}
+
+.region-title {
+  margin: var(--space-1) 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.muted {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+/* Status bars */
+.health-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 6px var(--space-3);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--border);
+}
+
+.reconnect-bar {
+  padding: 4px var(--space-3);
+  text-align: center;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--border);
+}
+
+.page-message {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: var(--space-3);
+  font-size: 16px;
+  text-align: center;
+}
+
+/* Narrow windows: drop the inbox under the conversation rather than crushing it */
+@media (max-width: 860px) {
+  .layout-a {
+    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .inbox {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    max-height: 40vh;
+  }
+}

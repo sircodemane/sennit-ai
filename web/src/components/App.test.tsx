@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { App } from './App.tsx'
+import * as api from '../api.ts'
+import { initialState, useSennit } from '../store.ts'
+import type { Health } from '../../../shared/types.ts'
+
+const okHealth: Health = { claude: { status: 'ok', message: 'fine' }, account: null, store: { path: 'p', writable: true } }
+
+beforeEach(() => useSennit.setState({ ...initialState, health: okHealth, connection: 'open' }))
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('App', () => {
+  it('renders the three regions', () => {
+    render(<App />)
+    expect(screen.getByRole('complementary', { name: 'Streams' })).toBeTruthy()
+    expect(screen.getByRole('main', { name: 'Conversation' })).toBeTruthy()
+    expect(screen.getByRole('complementary', { name: 'Needs you' })).toBeTruthy()
+  })
+
+  it('shows exactly the restart message when the connection says restarted', () => {
+    useSennit.setState({ connection: 'restarted' })
+    render(<App />)
+    expect(screen.getByText('Sennit restarted: open the new link from the terminal.')).toBeTruthy()
+  })
+
+  it('shows a Reconnecting bar when the connection is lost', () => {
+    useSennit.setState({ connection: 'lost' })
+    render(<App />)
+    expect(screen.getByText('Reconnecting…')).toBeTruthy()
+  })
+
+  it('shows no health strip when claude is ok and the store is writable', () => {
+    render(<App />)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows the health message and refreshes on Check again', async () => {
+    useSennit.setState({ health: { ...okHealth, claude: { status: 'missing', message: 'Claude Code was not found.' } } })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({})
+    render(<App />)
+    expect(screen.getByText('Claude Code was not found.')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(post).toHaveBeenCalledWith('/api/health/refresh')
+  })
+
+  it('shows a read-only store warning', () => {
+    useSennit.setState({ health: { ...okHealth, store: { path: 'C:/x', writable: false } } })
+    render(<App />)
+    expect(screen.getByRole('alert').textContent).toContain('C:/x')
+  })
+})

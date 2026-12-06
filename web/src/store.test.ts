@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest'
+import { applyServerEvent, initialState } from './store.ts'
+import type { State } from './store.ts'
+import type { Decision, EventEnvelope, Health, ServerEvent, SessionSummary, Settings, Snapshot } from '../../shared/types.ts'
+
+const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+  id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
+  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+})
+const decision = (id: string, sessionId = 's1'): Decision => ({ id, sessionId, createdAt: '2026-01-01T00:00:00Z', kind: 'permission', toolName: 'Bash', input: {} })
+const envelope = (seq: number): EventEnvelope => ({ seq, at: '2026-01-01T00:00:00Z', event: { type: 'state', state: 'idle' } })
+const health: Health = { claude: { status: 'ok', message: '' }, account: null, store: { path: 'p', writable: true } }
+const settings = { sleepAfterMinutes: 30 } as Settings
+
+const state = (over: Partial<State> = {}): State => ({ ...initialState, ...over })
+
+describe('applyServerEvent', () => {
+  it('snapshot replaces data, clears events, keeps an existing selection and the view', () => {
+    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health }
+    const s = state({ selectedSessionId: 's1', view: 'settings', events: { s1: [envelope(1)] }, sessions: { old: session('old') } })
+    const patch = applyServerEvent(s, { type: 'snapshot', snapshot })
+    expect(Object.keys(patch.sessions ?? {})).toEqual(['s1'])
+    expect(patch.decisions).toHaveLength(1)
+    expect(patch.projects).toHaveLength(1)
+    expect(patch.settings).toBe(settings)
+    expect(patch.health).toBe(health)
+    expect(patch.events).toEqual({})
+    expect(patch.selectedSessionId).toBe('s1')
+    expect(patch).not.toHaveProperty('view')
+  })
+
+  it('snapshot drops a selection whose session is gone', () => {
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health }
+    expect(applyServerEvent(state({ selectedSessionId: 'gone' }), { type: 'snapshot', snapshot }).selectedSessionId).toBeNull()
+  })
+
+  it('session.event appends a new seq to a loaded session', () => {
+    const s = state({ events: { s1: [envelope(1)] } })
+    const patch = applyServerEvent(s, { type: 'session.event', sessionId: 's1', envelope: envelope(2) })
+    expect(patch.events?.s1?.map((e) => e.seq)).toEqual([1, 2])
+  })
+
+  it('session.event ignores a duplicate seq', () => {
+    const s = state({ events: { s1: [envelope(1), envelope(2)] } })
+    expect(applyServerEvent(s, { type: 'session.event', sessionId: 's1', envelope: envelope(2) })).toEqual({})
+  })
+
+  it('session.event ignores a session whose events are not loaded', () => {
+    expect(applyServerEvent(state(), { type: 'session.event', sessionId: 's1', envelope: envelope(1) })).toEqual({})
+  })
+
+  it('session.updated upserts', () => {
+    const s = state({ sessions: { s1: session('s1') } })
+    const patch = applyServerEvent(s, { type: 'session.updated', session: session('s1', { title: 'new' }) })
+    expect(patch.sessions?.s1?.title).toBe('new')
+    expect(applyServerEvent(s, { type: 'session.updated', session: session('s2') }).sessions).toHaveProperty('s2')
+  })
+
+  it('session.removed deletes the session, its events and decisions, and clears the selection', () => {
+    const s = state({
+      sessions: { s1: session('s1'), s2: session('s2') },
+      events: { s1: [envelope(1)], s2: [] },
+      decisions: [decision('d1', 's1'), decision('d2', 's2')],
+      selectedSessionId: 's1',
+    })
+    const patch = applyServerEvent(s, { type: 'session.removed', sessionId: 's1' })
+    expect(Object.keys(patch.sessions ?? {})).toEqual(['s2'])
+    expect(Object.keys(patch.events ?? {})).toEqual(['s2'])
+    expect(patch.decisions?.map((d) => d.id)).toEqual(['d2'])
+    expect(patch.selectedSessionId).toBeNull()
+  })
+
+  it('session.removed keeps another selection', () => {
+    const s = state({ sessions: { s1: session('s1') }, selectedSessionId: 's2' })
+    expect(applyServerEvent(s, { type: 'session.removed', sessionId: 's1' })).not.toHaveProperty('selectedSessionId')
+  })
+
+  it('decision.opened appends once; decision.closed removes the card', () => {
+    const opened = applyServerEvent(state(), { type: 'decision.opened', decision: decision('d1') })
+    expect(opened.decisions).toHaveLength(1)
+    expect(applyServerEvent(state({ decisions: [decision('d1')] }), { type: 'decision.opened', decision: decision('d1') })).toEqual({})
+    const closed = applyServerEvent(state({ decisions: [decision('d1'), decision('d2')] }), { type: 'decision.closed', id: 'd1' })
+    expect(closed.decisions?.map((d) => d.id)).toEqual(['d2'])
+  })
+
+  it('projects, settings and health replace their slice', () => {
+    expect(applyServerEvent(state(), { type: 'projects', projects: [] })).toEqual({ projects: [] })
+    expect(applyServerEvent(state(), { type: 'settings', settings })).toEqual({ settings })
+    expect(applyServerEvent(state(), { type: 'health', health })).toEqual({ health })
+  })
+
+  it('an unknown type returns {}', () => {
+    expect(applyServerEvent(state(), { type: 'nope' } as unknown as ServerEvent)).toEqual({})
+  })
+})

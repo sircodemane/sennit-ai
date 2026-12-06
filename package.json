@@ -12,7 +12,7 @@
   "scripts": {
     "dev:server": "node --watch server/cli.ts --no-open",
     "dev:web": "vite",
-    "build": "tsc -p tsconfig.server.json",
+    "build": "tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run"
   },

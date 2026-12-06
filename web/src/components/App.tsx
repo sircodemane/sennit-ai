@@ -1,0 +1,30 @@
+import { useSennit } from '../store.ts'
+import { Conversation } from './Conversation.tsx'
+import { HealthStrip } from './HealthStrip.tsx'
+import { Inbox } from './Inbox.tsx'
+import { StreamList } from './StreamList.tsx'
+
+/** Layout A: streams, one conversation, and the inbox. The regions take no props: each reads the store itself. */
+export function App() {
+  const connection = useSennit((s) => s.connection)
+
+  if (connection === 'restarted') {
+    return (
+      <div className="page-message" role="alert">
+        Sennit restarted: open the new link from the terminal.
+      </div>
+    )
+  }
+
+  return (
+    <div className="app">
+      {connection === 'lost' && <div className="reconnect-bar">Reconnecting…</div>}
+      <HealthStrip />
+      <div className="layout-a">
+        <StreamList />
+        <Conversation />
+        <Inbox />
+      </div>
+    </div>
+  )
+}

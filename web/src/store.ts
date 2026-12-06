@@ -1,0 +1,80 @@
+import { create } from 'zustand'
+import type { Decision, EventEnvelope, Health, ProjectInfo, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
+
+export type State = {
+  projects: ProjectInfo[]
+  sessions: Record<string, SessionSummary>
+  decisions: Decision[]
+  settings: Settings | null
+  health: Health | null
+  events: Record<string, EventEnvelope[]>
+  selectedSessionId: string | null
+  view: 'main' | 'settings'
+  connection: 'connecting' | 'open' | 'lost' | 'restarted'
+}
+
+export const initialState: State = {
+  projects: [],
+  sessions: {},
+  decisions: [],
+  settings: null,
+  health: null,
+  events: {},
+  selectedSessionId: null,
+  view: 'main',
+  connection: 'connecting',
+}
+
+const without = <T>(record: Record<string, T>, key: string): Record<string, T> => {
+  const { [key]: _gone, ...rest } = record
+  return rest
+}
+
+/** Pure: what changes in `state` when the server says `e`. Unknown or redundant events return `{}`. */
+export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
+  switch (e.type) {
+    case 'snapshot': {
+      const sessions = Object.fromEntries(e.snapshot.sessions.map((s) => [s.id, s]))
+      return {
+        projects: e.snapshot.projects,
+        sessions,
+        decisions: e.snapshot.decisions,
+        settings: e.snapshot.settings,
+        health: e.snapshot.health,
+        // Loaded conversations may have missed events while disconnected: they are refetched when shown.
+        events: {},
+        selectedSessionId: state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
+      }
+    }
+    case 'session.event': {
+      const loaded = state.events[e.sessionId]
+      if (!loaded || loaded.some((x) => x.seq === e.envelope.seq)) return {}
+      return { events: { ...state.events, [e.sessionId]: [...loaded, e.envelope] } }
+    }
+    case 'session.updated':
+      return { sessions: { ...state.sessions, [e.session.id]: e.session } }
+    case 'session.removed':
+      return {
+        sessions: without(state.sessions, e.sessionId),
+        events: without(state.events, e.sessionId),
+        decisions: state.decisions.filter((d) => d.sessionId !== e.sessionId),
+        ...(state.selectedSessionId === e.sessionId ? { selectedSessionId: null } : {}),
+      }
+    case 'decision.opened':
+      return state.decisions.some((d) => d.id === e.decision.id) ? {} : { decisions: [...state.decisions, e.decision] }
+    case 'decision.closed':
+      return { decisions: state.decisions.filter((d) => d.id !== e.id) }
+    case 'projects':
+      return { projects: e.projects }
+    case 'settings':
+      return { settings: e.settings }
+    case 'health':
+      return { health: e.health }
+    default:
+      return {}
+  }
+}
+
+export const useSennit = create<State>(() => initialState)
+
+export const handleServerEvent = (e: ServerEvent): void => useSennit.setState((s) => applyServerEvent(s, e))
