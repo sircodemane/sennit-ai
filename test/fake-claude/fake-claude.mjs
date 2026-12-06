@@ -12,7 +12,9 @@
 //        interrupt has been received (earlier unconsumed ones count).
 //   { lifecycle: 'started'|'completed'|'cancelled' }  command_lifecycle for the latest user frame with a uuid
 //   { emit: frame }                    write a frame (session_id and uuid added if absent)
-//   { hook: {...}, as?, callback_id? } hook_callback control_request (callback_id default 'gate', PreToolUse)
+//   { hook: {...}, as?, callback_id? } hook_callback control_request (callback_id default 'gate'). The input's
+//        hook_event_name defaults to PreToolUse; set it in `hook` for another event, e.g. a skill's shell
+//        command: { hook: { hook_event_name: 'PreSkillShellCommand', tool_name, tool_input: { command }, command_name } }
 //   { canUseTool: {...}, as? }         can_use_tool control_request
 //        Without `as` the step waits for the host's control_response. With `as` it does NOT wait
 //        (so later steps can run while the request stays pending); use { await: name } to wait.

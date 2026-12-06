@@ -48,8 +48,13 @@ export class StartupRefused extends Error {
   }
 }
 
-const GATE_HOOKS = { PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }] }
+// The same fail-closed gate callback for tool calls and for the shell commands a skill's text runs (`!cmd`),
+// which do not go through PreToolUse.
+const GATE_HOOK = [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }]
+const GATE_HOOKS = { PreToolUse: GATE_HOOK, PreSkillShellCommand: GATE_HOOK }
+const SKILL_EVENT = 'PreSkillShellCommand'
 const UNCLEAR = 'Sennit could not read this command with confidence.'
+const ACTION_RANK: Record<string, number> = { allow: 0, ask: 1, block: 2 }
 const DEFAULT_DENY = 'The user denied this in Sennit.'
 const STDERR_TAIL_CHARS = 2048
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
@@ -378,41 +383,63 @@ class Connection implements ClaudeConnection {
   }
 
   /**
-   * PreToolUse gate. Pass-through is an empty reply; anything unexpected fails toward ask. Our `gate` callback is
-   * gated whatever its event is called, so a renamed event can't turn gated calls into pass-throughs.
+   * The gate, for PreToolUse and PreSkillShellCommand. Pass-through is an empty reply; anything unexpected fails
+   * toward ask. Our `gate` callback is gated whatever its event is called, so a renamed event can't turn gated calls
+   * into pass-throughs. The reply names the event it was asked with.
+   *
+   * A skill's shell command has no `can_use_tool` follow-up, so there it cannot ask: an ask becomes a deny, and
+   * every deny leaves a notice so the person sees what happened.
    */
   private hookReply(req: Obj): Obj {
     const input = isObj(req.input) ? req.input : {}
     if (req.callback_id !== 'gate' && input.hook_event_name !== 'PreToolUse') return {}
+    const eventName = str(input.hook_event_name) && input.hook_event_name ? input.hook_event_name : 'PreToolUse'
+    const skill = eventName === SKILL_EVENT
     const toolName = str(input.tool_name) ? input.tool_name : ''
     const toolUseId = str(input.tool_use_id) ? input.tool_use_id : str(req.tool_use_id) ? req.tool_use_id : ''
-    let verdict: GateVerdict
+    const agentId = str(input.agent_id) ? input.agent_id : undefined
+    // A skill command names the shell that runs it; without one, check it as both and keep the stricter verdict.
+    const names = skill && !toolName ? ['Bash', 'PowerShell'] : [toolName]
+    let verdict: GateVerdict | undefined
+    let failure: string | undefined
     try {
-      verdict = this.deps.gate({ toolName, toolInput: input.tool_input, toolUseId, agentId: str(input.agent_id) ? input.agent_id : undefined })
+      for (const name of names) {
+        const v = this.deps.gate({ toolName: name, toolInput: input.tool_input, toolUseId, agentId })
+        if (verdict === undefined || (ACTION_RANK[v?.action] ?? 1) > (ACTION_RANK[verdict?.action] ?? 1)) verdict = v
+      }
     } catch (e) {
-      const text = `Sennit gate error: ${sanitizeText(e instanceof Error ? e.message : String(e))}`
-      this.emit({ type: 'notice', level: 'warning', text })
-      return this.gateAsk(toolUseId, undefined, text)
+      failure = `Sennit gate error: ${sanitizeText(e instanceof Error ? e.message : String(e))}`
+      this.emit({ type: 'notice', level: 'warning', text: failure })
+      verdict = undefined
     }
     const rule = verdict?.rule
-    const label = rule ? (rule.pattern ? `${rule.tool} ${rule.pattern}` : rule.tool) : toolName
+    const label = rule ? (rule.pattern ? `${rule.tool} ${rule.pattern}` : rule.tool) : toolName || 'shell'
     const unclear = verdict?.unclear === true
-    if (verdict?.action === 'allow') return {}
-    if (verdict?.action === 'block') {
-      return {
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason: `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`,
-        },
-      }
+    if (failure === undefined && verdict?.action === 'allow') return {}
+    if (failure === undefined && verdict?.action === 'block') {
+      return this.gateDeny(eventName, `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`, skill ? input : undefined)
     }
-    return this.gateAsk(toolUseId, rule, `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}` : ''}`)
+    if (skill) {
+      const reason = `Sennit gate: '${label}' needs approval; skill commands can't be approved interactively. Add an allow rule to run it.`
+      return this.gateDeny(eventName, unclear || !rule ? `${reason} ${UNCLEAR}` : reason, input)
+    }
+    return this.gateAsk(eventName, toolUseId, rule, failure ?? `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}` : ''}`)
   }
 
-  private gateAsk(toolUseId: string, rule: GateRule | undefined, reason: string): Obj {
+  private gateAsk(eventName: string, toolUseId: string, rule: GateRule | undefined, reason: string): Obj {
     if (toolUseId) this.gateAsks.set(toolUseId, rule)
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }
+    return { hookSpecificOutput: { hookEventName: eventName, permissionDecision: 'ask', permissionDecisionReason: reason } }
+  }
+
+  /** A deny reply; for a skill command (`skillInput` given) also a notice naming the skill and the command. */
+  private gateDeny(eventName: string, reason: string, skillInput?: Obj): Obj {
+    if (skillInput) {
+      const name = str(skillInput.command_name) && skillInput.command_name ? `the skill "${sanitizeText(skillInput.command_name)}"` : 'a skill'
+      const toolInput: Obj = isObj(skillInput.tool_input) ? skillInput.tool_input : {}
+      const command = str(toolInput.command) ? sanitizeText(toolInput.command).replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+      this.emit({ type: 'notice', level: 'warning', text: `Sennit denied a command from ${name}${command ? ` (${command})` : ''}: ${reason}` })
+    }
+    return { hookSpecificOutput: { hookEventName: eventName, permissionDecision: 'deny', permissionDecisionReason: reason } }
   }
 
   private openPermission(requestId: string, req: Obj): void {

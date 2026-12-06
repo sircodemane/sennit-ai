@@ -88,9 +88,10 @@ describe('startClaude', () => {
   it('initializes with a fail-closed gate hook and reports session.ready', async () => {
     const s = await start('hello.json')
     const t = await s.transcript()
+    const gateHook = [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }]
     expect(t[1]).toMatchObject({
       type: 'control_request',
-      request: { subtype: 'initialize', hooks: { PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }] } },
+      request: { subtype: 'initialize', hooks: { PreToolUse: gateHook, PreSkillShellCommand: gateHook } },
     })
     expect(s.events.find((e) => e.type === 'session.ready')).toEqual({
       type: 'session.ready', claudeSessionId: '', cliVersion: '2.1.337', account: { email: 'test@example.invalid' }, models: [],
@@ -179,6 +180,69 @@ describe('startClaude', () => {
     })
     expect(s.events).toContainEqual({ type: 'notice', level: 'warning', text: 'Sennit gate error: rules corrupt' })
     expect((await s.opened()).kind).toBe('gate')
+  })
+
+  describe('skill shell commands (PreSkillShellCommand, R16)', () => {
+    const NEEDS = "needs approval; skill commands can't be approved interactively. Add an allow rule to run it."
+    const notices = (s: { events: NormalizedEvent[] }) => s.events.filter((e) => e.type === 'notice')
+
+    it('ask becomes deny, echoes the event name, and leaves a notice; no card opens', async () => {
+      const calls: unknown[] = []
+      const s = await start('skill-shell.json', { gate: (call) => { calls.push(call); return { action: 'ask', rule: PUSH_RULE } } })
+      const reason = `Sennit gate: 'Bash git push' ${NEEDS}`
+      expect((await s.replyTo(1)).response).toEqual({
+        hookSpecificOutput: { hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: reason },
+      })
+      expect(calls).toEqual([{ toolName: 'Bash', toolInput: { command: 'git push' }, toolUseId: 'sk1', agentId: undefined }])
+      await waitFor(() => notices(s).length > 0, 'notice')
+      expect(notices(s)).toEqual([{ type: 'notice', level: 'warning', text: `Sennit denied a command from the skill "deploy" (git push): ${reason}` }])
+      expect(s.events.some((e) => e.type === 'decision.open')).toBe(false)
+    })
+
+    it('an unclear ask uses the unclear variant', async () => {
+      const s = await start('skill-shell.json', { gate: () => ({ action: 'ask', rule: PUSH_RULE, unclear: true }) })
+      expect((await s.replyTo(1)).response.hookSpecificOutput.permissionDecisionReason)
+        .toBe(`Sennit gate: 'Bash git push' ${NEEDS} Sennit could not read this command with confidence.`)
+    })
+
+    it('a throwing gate denies too, with both notices', async () => {
+      const s = await start('skill-shell.json', { gate: () => { throw new Error('rules corrupt') } })
+      const reply = (await s.replyTo(1)).response.hookSpecificOutput
+      expect(reply).toMatchObject({ hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny' })
+      expect(reply.permissionDecisionReason).toBe(`Sennit gate: 'Bash' ${NEEDS} Sennit could not read this command with confidence.`)
+      await waitFor(() => notices(s).length >= 2, 'notices')
+      expect(notices(s)[0]).toEqual({ type: 'notice', level: 'warning', text: 'Sennit gate error: rules corrupt' })
+    })
+
+    it('block stays a deny, with a notice', async () => {
+      const s = await start('skill-shell.json', { gate: () => ({ action: 'block', rule: { ...PUSH_RULE, action: 'block' } }) })
+      const reason = 'Blocked by your Sennit gate "Bash git push". Do not retry; ask the user.'
+      expect((await s.replyTo(1)).response).toEqual({
+        hookSpecificOutput: { hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: reason },
+      })
+      await waitFor(() => notices(s).length > 0, 'notice')
+      expect(notices(s)).toEqual([{ type: 'notice', level: 'warning', text: `Sennit denied a command from the skill "deploy" (git push): ${reason}` }])
+    })
+
+    it('allow passes through with an empty reply and no notice', async () => {
+      const s = await start('skill-shell.json', { gate: () => ({ action: 'allow' }) })
+      expect((await s.replyTo(1)).response).toEqual({})
+      expect(notices(s)).toEqual([])
+    })
+
+    it('a skill command without a tool name is checked as both Bash and PowerShell; the stricter verdict wins', async () => {
+      const seen: string[] = []
+      const s = await start('skill-shell-noname.json', {
+        gate: (call) => { seen.push(call.toolName); return call.toolName === 'PowerShell' ? { action: 'block', rule: PUSH_RULE } : { action: 'allow' } },
+      })
+      expect((await s.replyTo(1)).response.hookSpecificOutput).toMatchObject({ hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny' })
+      expect(seen).toEqual(['Bash', 'PowerShell'])
+    })
+  })
+
+  it('PreToolUse replies echo the event name they were asked with', async () => {
+    const s = await start('gate-renamed.json', { gate: () => ({ action: 'ask', rule: PUSH_RULE }) })
+    expect((await s.replyToId('h-gate')).response.hookSpecificOutput.hookEventName).toBe('PreToolUseV2')
   })
 
   it('AskUserQuestion opens a question card and returns the answers in updatedInput', async () => {
