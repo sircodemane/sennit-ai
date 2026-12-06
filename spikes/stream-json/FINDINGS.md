@@ -21,3 +21,27 @@ Consequences for the design:
 - One permission card UI covers tool approvals, gate asks and `AskUserQuestion`.
 - Startup is about 4 s (SessionStart hooks of the user's own plugins run first).
 - The user's own plugins, hooks and output style load in headless sessions (124 commands at initialize; the explanatory output style's Insight blocks showed up in replies).
+
+## Round 2 (2026-12-06): `probe2.mjs`, logs in `logs/p2-*.jsonl`
+
+Spawned `claude.exe` directly (resolved with `where.exe` / `which`), no shell. Works.
+
+| # | Check | Result |
+|---|---|---|
+| 6 | Interrupt | `control_request {subtype:"interrupt"}` replies `{still_queued:[]}`. The running tool gets a rejected `tool_result`, the turn ends with `result/error_during_execution`, and the same process takes the next message normally. |
+| 7 | Background work outlives an interrupt | A `run_in_background` Bash call kept running after the interrupt. When it finished, the session **started a turn on its own** (no user message). A session can become busy without Sennit sending anything. |
+| 8 | Mid-turn message, `priority:"next"` | Folded into the running turn at the next tool boundary (Claude added the extra command and finished in one result). This is the CLI's "type while it works" behaviour. |
+| 9 | Mid-turn message, `priority:"now"` | Cancels the in-flight tool (a `control_cancel_request` for the pending prompt, tool result "STOP what you are doing"), ends the turn, then runs the message as a new turn. Effectively "interrupt and say this". |
+| 10 | Mid-turn message, `priority:"later"` | Queued; runs as its own turn after the current one. |
+| 11 | Message lifecycle | Messages sent with a `uuid` get `command_lifecycle` frames: `queued`, `started`, `completed`. Enough to show "queued" chips in the UI. |
+| 12 | Resume | `--resume <session_id>` in a new process: same session id, Claude remembers. **No history is replayed on stdout**, so Sennit must keep its own event log to redraw a conversation after a restart. Resume start-up is ~10 s here (SessionStart hooks run again with `SessionStart:resume`). |
+| 13 | Model | `list_models` returns every model with display name and supported effort levels. `set_model` works mid-session (`{model:"claude-sonnet-5-5"}`; next `system/init` shows it). |
+| 14 | Session state | With `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, `system/session_state_changed` reports `running`, `requires_action` (a prompt is waiting) and `idle` (authoritative turn over). This is the status dot. Without the variable, none are sent. |
+| 15 | Notices | `system/notification` (key, text, priority) and `system/informational` (content, level) exist in the types, but none fired in an idle 20 s session, and the "Auto-update failed" notice seen in the terminal CLI did not appear headless. The channel exists; the triggers could not be reproduced on demand. |
+| 16 | `initialize` response | Carries `claude_code_version`, `account` (email, organization, subscription), `models`, `current_permission_mode`, `sandbox_enabled`, `session_state`, `capabilities`. Version gate and account display come for free. |
+
+Also seen: the user's own hooks shape behaviour (a PreToolUse hook blocked a foreground `sleep 30`, and Claude backgrounded it instead).
+| 17 | Gate "ask" in auto mode | `PreToolUse` `permissionDecision:"ask"` in `--permission-mode auto` still arrives as `can_use_tool`. The classifier does not take it. "Ask first" gates work in every mode. |
+| 18 | Holding a gate open | Sennit can delay its reply to the `PreToolUse` callback. Held 70 s with default matcher settings: Claude sent `tool_progress` heartbeats every 30 s, then ran the tool when allowed. The default timeout is longer than 70 s (not measured). |
+| 19 | Gate failure must block | Hook matchers default to `onFailure:"continue"`: a failed or timed-out callback **lets the tool run**. With `{timeout:10, onFailure:"block"}`, a timeout stopped the call ("PreToolUse hook did not respond before its timeout... The tool call was not executed"). Claude retried once and was blocked again. The `initialize` reply's `hook_on_failure_supported:true` confirms the CLI honours it. A host that sets "block" must refuse the session when that flag is missing. |
+| 20 | Unanswered permission prompt | An ask-gate prompt (`can_use_tool`) left unanswered for 10 minutes in auto mode: no timeout, no heartbeat needed, no retry. Answered after 600 s, the tool ran and the turn finished normally. Permission prompts wait for the user. |
