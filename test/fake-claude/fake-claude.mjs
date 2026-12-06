@@ -4,16 +4,21 @@
 // unset env vars are recorded as null).
 //
 // Scenario steps run in order:
-//   { expect: 'user' | 'interrupt' }   wait for the next such frame (interrupt is answered { still_queued: [] })
+//   { expect: 'user' | 'interrupt' }   wait for the next such frame. Interrupts are always answered
+//        { still_queued: [] } immediately on arrival; `expect: 'interrupt'` just waits until an
+//        interrupt has been received (earlier unconsumed ones count).
+//   { lifecycle: 'started'|'completed'|'cancelled' }  command_lifecycle for the latest user frame with a uuid
 //   { emit: frame }                    write a frame (session_id and uuid added if absent)
-//   { hook: {...}, as? }               hook_callback control_request (callback_id 'gate', PreToolUse)
+//   { hook: {...}, as?, callback_id? } hook_callback control_request (callback_id default 'gate', PreToolUse)
 //   { canUseTool: {...}, as? }         can_use_tool control_request
 //        Without `as` the step waits for the host's control_response. With `as` it does NOT wait
 //        (so later steps can run while the request stays pending); use { await: name } to wait.
 //   { await: name }                    wait for the response to a named request
 //   { cancel: name }                   send control_cancel_request for a named request
 //   { sleep: ms } { stderr: text } { exit: code }
-// After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3.
+// After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
+// stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
+// sleep/stderr/exit steps (a real CLI keeps running after the host closes stdin).
 import fs from 'node:fs'
 import readline from 'node:readline'
 import { randomUUID } from 'node:crypto'
@@ -54,18 +59,24 @@ const waiters = { user: [], interrupt: [] }
 const responses = new Map() // request_id -> response frame
 const responseWaiters = new Map() // request_id -> resolve
 let eof = false
-let eofRejecters = []
+let stepsDone = false
+const pendingWaits = new Set() // reject functions of waits still pending
+let lastUserUuid = null
+
+const wait = (what, register) => new Promise((resolve, reject) => {
+  if (eof) return reject(new Error(`stdin closed while waiting for ${what}`))
+  const entry = () => reject(new Error(`stdin closed while waiting for ${what}`))
+  pendingWaits.add(entry)
+  register((v) => { pendingWaits.delete(entry); resolve(v) })
+})
 
 const deliver = (kind, frame) => {
   const w = waiters[kind].shift()
   if (w) w(frame); else queues[kind].push(frame)
 }
-const nextFrame = (kind) => new Promise((resolve, reject) => {
-  if (queues[kind].length) return resolve(queues[kind].shift())
-  if (eof) return reject(new Error(`stdin closed while waiting for ${kind}`))
-  waiters[kind].push(resolve)
-  eofRejecters.push(() => reject(new Error(`stdin closed while waiting for ${kind}`)))
-})
+const nextFrame = (kind) => queues[kind].length
+  ? Promise.resolve(queues[kind].shift())
+  : wait(kind, (done) => waiters[kind].push(done))
 
 let initialized = false
 const named = new Map() // as -> request_id
@@ -90,10 +101,14 @@ const onFrame = (frame) => {
   }
   switch (frame.type) {
     case 'user':
+      if (frame.uuid) lastUserUuid = frame.uuid
       if (frame.uuid) emit({ type: 'command_lifecycle', command_uuid: frame.uuid, state: 'queued' })
       return deliver('user', frame)
     case 'control_request':
-      if (frame.request?.subtype === 'interrupt') return deliver('interrupt', frame)
+      if (frame.request?.subtype === 'interrupt') {
+        write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { still_queued: [] } } })
+        return deliver('interrupt', frame)
+      }
       // Anything else (set_model, ...) is acknowledged with an empty success.
       return write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: {} } })
     case 'control_response': {
@@ -110,7 +125,7 @@ const onFrame = (frame) => {
 
 const waitResponse = (id) => responses.has(id)
   ? Promise.resolve(responses.get(id))
-  : new Promise((resolve) => responseWaiters.set(id, resolve))
+  : wait(`response to ${id}`, (done) => responseWaiters.set(id, done))
 
 const sendRequest = (request, as) => {
   const request_id = `fake-req-${++reqN}`
@@ -128,18 +143,20 @@ async function runSteps() {
   for (const step of scenario.steps) {
     if (step.expect === 'user') await nextFrame('user')
     else if (step.expect === 'interrupt') {
-      const f = await nextFrame('interrupt')
-      write({ type: 'control_response', response: { subtype: 'success', request_id: f.request_id, response: { still_queued: [] } } })
+      await nextFrame('interrupt')
     } else if (step.expect !== undefined) throw new Error(`unknown expect "${step.expect}"`)
     else if (step.emit) emit(step.emit)
     else if (step.hook || step.canUseTool) {
       const request = step.hook
-        ? { subtype: 'hook_callback', callback_id: 'gate', input: { hook_event_name: 'PreToolUse', ...step.hook } }
+        ? { subtype: 'hook_callback', callback_id: step.callback_id ?? 'gate', input: { hook_event_name: 'PreToolUse', ...step.hook } }
         : { subtype: 'can_use_tool', ...step.canUseTool }
       const id = sendRequest(request, step.as)
       if (!step.as) await waitResponse(id)
-    } else if (step.await) await waitResponse(requestId(step.await))
-    else if (step.cancel) write({ type: 'control_cancel_request', request_id: requestId(step.cancel) })
+    } else if (step.await !== undefined) await waitResponse(requestId(step.await))
+    else if (step.lifecycle) {
+      if (!lastUserUuid) throw new Error('lifecycle step before any user frame with a uuid')
+      emit({ type: 'command_lifecycle', command_uuid: lastUserUuid, state: step.lifecycle })
+    } else if (step.cancel) write({ type: 'control_cancel_request', request_id: requestId(step.cancel) })
     else if (step.sleep !== undefined) await new Promise((r) => setTimeout(r, step.sleep))
     else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')
     else if (step.exit !== undefined) {
@@ -147,6 +164,8 @@ async function runSteps() {
     } else throw new Error(`unknown step ${JSON.stringify(step)}`)
   }
   // Out of steps: stay alive until stdin EOF (close handler below).
+  stepsDone = true
+  if (eof) process.stdout.write('', () => process.exit(0))
 }
 
 if (scenario) {
@@ -160,8 +179,10 @@ if (scenario) {
   })
   rl.on('close', () => {
     eof = true
-    const rs = eofRejecters; eofRejecters = []
-    if (rs.length) rs.forEach((r) => r())
-    else process.stdout.write('', () => process.exit(0))
+    if (stepsDone) return process.stdout.write('', () => process.exit(0))
+    if (!initialized) return fail('stdin closed before initialize')
+    // Reject waits still pending; running sleep/stderr/exit steps are left alone.
+    for (const reject of [...pendingWaits]) reject()
+    pendingWaits.clear()
   })
 }

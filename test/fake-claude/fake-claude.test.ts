@@ -103,6 +103,118 @@ describe('fake claude', () => {
     } finally { await home.cleanup(); }
   });
 
+  async function withScenario(steps: unknown[], fn: (file: string) => Promise<void>) {
+    const home = await tmpHome();
+    try {
+      const file = path.join(home.dir, 'inline.json');
+      await fs.writeFile(file, JSON.stringify({ sessionId: 's9', steps }));
+      await fn(file);
+    } finally { await home.cleanup(); }
+  }
+
+  it('waits for a named request with { await } and honours callback_id', async () => {
+    await withScenario([
+      { hook: { tool_name: 'Bash' }, as: 'h', callback_id: 'custom' },
+      { await: 'h' },
+      { emit: { type: 'system', subtype: 'after_await' } },
+    ], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await p.until((f) => f.some((x) => x.request?.subtype === 'hook_callback'));
+      const hook = p.frames.find((f) => f.request?.subtype === 'hook_callback');
+      expect(hook.request.callback_id).toBe('custom');
+      await new Promise((r) => setTimeout(r, 100));
+      expect(p.frames.some((f) => f.subtype === 'after_await')).toBe(false);
+      p.send({ type: 'control_response', response: { subtype: 'success', request_id: hook.request_id, response: {} } });
+      await p.until((f) => f.some((x) => x.subtype === 'after_await'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(0);
+    });
+  });
+
+  it('adds uuid and session_id to emitted frames', async () => {
+    await withScenario([{ emit: { type: 'system', subtype: 'x' } }, { emit: { type: 'system', subtype: 'y', uuid: 'mine' } }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await p.until((f) => f.some((x) => x.subtype === 'y'));
+      const x = p.frames.find((f) => f.subtype === 'x');
+      expect(x.session_id).toBe('s9');
+      expect(typeof x.uuid).toBe('string');
+      expect(p.frames.find((f) => f.subtype === 'y').uuid).toBe('mine');
+      p.child.stdin.end();
+      await p.exited;
+    });
+  });
+
+  it('exits 3 on EOF while waiting for a user frame', async () => {
+    await withScenario([{ expect: 'user' }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await p.until((f) => f.some((x) => x.subtype === 'init'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(3);
+      expect(p.stderr()).toContain('stdin closed');
+    });
+  });
+
+  it('exits 3 on EOF while waiting for a response', async () => {
+    await withScenario([{ hook: { tool_name: 'Bash' } }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await p.until((f) => f.some((x) => x.request?.subtype === 'hook_callback'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(3);
+    });
+  });
+
+  it('EOF during sleep does not cut the script short', async () => {
+    await withScenario([{ sleep: 100 }, { stderr: 'boom' }, { exit: 1 }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await p.until((f) => f.some((x) => x.subtype === 'init'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(1);
+      expect(p.stderr()).toContain('boom');
+    });
+  });
+
+  it('answers an early interrupt immediately and later expect:interrupt consumes it', async () => {
+    await withScenario([{ expect: 'user' }, { expect: 'interrupt' }, { emit: { type: 'system', subtype: 'after_interrupt' } }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      p.send({ type: 'control_request', request_id: 'x1', request: { subtype: 'interrupt' } });
+      await p.until((f) => f.some((x) => x.response?.request_id === 'x1'));
+      expect(p.frames.find((f) => f.response?.request_id === 'x1').response.response).toEqual({ still_queued: [] });
+      expect(p.frames.some((f) => f.subtype === 'after_interrupt')).toBe(false);
+      p.send({ type: 'user', message: { role: 'user', content: 'go' } });
+      await p.until((f) => f.some((x) => x.subtype === 'after_interrupt'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(0);
+    });
+  });
+
+  it('emits scripted command_lifecycle for the latest user uuid', async () => {
+    await withScenario([{ expect: 'user' }, { lifecycle: 'started' }, { lifecycle: 'completed' }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      p.send({ type: 'user', uuid: 'u7', message: { role: 'user', content: 'go' } });
+      await p.until((f) => f.filter((x) => x.type === 'command_lifecycle').length === 3);
+      const states = p.frames.filter((f) => f.type === 'command_lifecycle').map((f) => [f.command_uuid, f.state]);
+      expect(states).toEqual([['u7', 'queued'], ['u7', 'started'], ['u7', 'completed']]);
+      expect(p.frames.find((f) => f.state === 'started')).toMatchObject({ session_id: 's9' });
+      p.child.stdin.end();
+      await p.exited;
+    });
+  });
+
+  it('exits 3 on a lifecycle step with no user uuid', async () => {
+    await withScenario([{ lifecycle: 'started' }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      expect(await p.exited).toBe(3);
+    });
+  });
+
   it('exits 3 on a malformed scenario', async () => {
     const home = await tmpHome();
     try {
