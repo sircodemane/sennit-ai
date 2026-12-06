@@ -33,6 +33,15 @@ describe('validateSettings', () => {
     const s = defaultSettings();
     expect(validateSettings(s)).toEqual(s);
   });
+  it('removes an empty or whitespace-only pattern (same as no pattern)', () => {
+    const s = defaultSettings();
+    s.gates.personal.push({ id: 'a', tool: 'Bash', pattern: '  ', action: 'block' });
+    s.gates.projects.p = [{ id: 'b', tool: 'WebFetch', pattern: '', action: 'ask' }];
+    const out = validateSettings(s);
+    expect(out.gates.personal[4]).toEqual({ id: 'a', tool: 'Bash', action: 'block' });
+    expect('pattern' in out.gates.personal[4]).toBe(false);
+    expect(out.gates.projects.p[0]).toEqual({ id: 'b', tool: 'WebFetch', action: 'ask' });
+  });
   it('rejects an unknown gate action', () => {
     const s = defaultSettings();
     (s.gates.personal[0] as { action: string }).action = 'nope';

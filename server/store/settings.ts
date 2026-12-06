@@ -42,6 +42,11 @@ function validateRules(x: unknown, where: string): GateRule[] {
     }
     if (r.pattern !== undefined) {
       if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);
+      // An empty or whitespace-only pattern means no pattern (the rule applies to every call of the tool).
+      if (r.pattern.trim() === '') {
+        const { pattern: _empty, ...rest } = r;
+        return rest as GateRule;
+      }
       if (!isShellRuleTool(r.tool)) {
         throw new Error(`${at} has a pattern, but only shell tools (shell, ${Object.keys(SHELL_TOOLS).join(', ')}) can have one`);
       }
@@ -54,9 +59,10 @@ export function validateSettings(x: unknown): Settings {
   if (!isObject(x)) throw new Error('Settings must be an object');
   const gates = x.gates;
   if (!isObject(gates)) throw new Error('gates must be an object');
-  validateRules(gates.personal, 'gates.personal');
+  const personal = validateRules(gates.personal, 'gates.personal');
   if (!isObject(gates.projects)) throw new Error('gates.projects must be an object');
-  for (const [id, rules] of Object.entries(gates.projects)) validateRules(rules, `gates.projects.${id}`);
+  const projects: Record<string, GateRule[]> = {};
+  for (const [id, rules] of Object.entries(gates.projects)) projects[id] = validateRules(rules, `gates.projects.${id}`);
   if (!isObject(x.defaults)) throw new Error('defaults must be an object');
   if (!isObject(x.notifications) || typeof x.notifications.desktop !== 'boolean') {
     throw new Error('notifications.desktop must be true or false');
@@ -68,7 +74,7 @@ export function validateSettings(x: unknown): Settings {
     throw new Error('claudePath must be text or null');
   }
   if (!isObject(x.cache)) throw new Error('cache must be an object');
-  return x as Settings;
+  return { ...(x as Settings), gates: { ...(gates as object), personal, projects } as Settings['gates'] };
 }
 
 const file = (home: string) => path.join(home, 'settings.json');

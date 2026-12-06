@@ -3,10 +3,18 @@ import type { GateRule, Settings } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { requestDesktopPermission } from '../attention.ts'
 import { useSennit } from '../store.ts'
-import { GateRulesEditor } from './GateRulesEditor.tsx'
+import { cleanRules, GateRulesEditor } from './GateRulesEditor.tsx'
 import { useHealthCheck } from './HealthStrip.tsx'
 
+const TOOL_SUGGESTIONS = ['shell', 'Bash', 'PowerShell', 'WebFetch', 'Edit', 'Write']
+
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+/** The draft as posted: parked patterns on non-shell tools and empty patterns are dropped. */
+function toPayload(s: Settings): Settings {
+  const projects = Object.fromEntries(Object.entries(s.gates.projects).map(([id, rules]) => [id, cleanRules(rules)]))
+  return { ...s, gates: { personal: cleanRules(s.gates.personal), projects } }
+}
 
 /** Replaces the main regions while `view === 'settings'`. Edits a local draft; Save posts the whole object. */
 export function SettingsPage() {
@@ -39,6 +47,9 @@ export function SettingsPage() {
   }, [settings]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!draft) return null
+  // Banners belong to unsaved changes: drop them once the draft is clean again.
+  const showConfirm = confirmLeave && dirty
+  const showElsewhere = elsewhere && dirty
 
   const edit = (next: Settings) => {
     setDraft(next)
@@ -49,7 +60,7 @@ export function SettingsPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      const result = await post<Settings>('/api/settings', draft)
+      const result = await post<Settings>('/api/settings', toPayload(draft))
       setDraft(result)
       setBase(result)
       setElsewhere(false)
@@ -105,7 +116,7 @@ export function SettingsPage() {
         </button>
         <h1>Settings</h1>
       </header>
-      {confirmLeave && (
+      {showConfirm && (
         <div className="settings-confirm" role="alert">
           <span>Discard unsaved changes?</span>
           <button type="button" onClick={() => useSennit.setState({ view: 'main' })}>
@@ -116,7 +127,7 @@ export function SettingsPage() {
           </button>
         </div>
       )}
-      {elsewhere && (
+      {showElsewhere && (
         <div className="settings-elsewhere">
           <span>Settings changed elsewhere</span>
           <button type="button" onClick={discard}>
@@ -125,6 +136,11 @@ export function SettingsPage() {
         </div>
       )}
 
+      <datalist id="gate-tool-suggestions">
+        {TOOL_SUGGESTIONS.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
       <h2>Tool gates</h2>
       <p className="muted">
         Gates see the commands Claude runs directly. A script file Claude writes and then runs is opaque to gates; use Claude Code&apos;s sandbox and deny rules for that.
@@ -169,8 +185,9 @@ export function SettingsPage() {
         <input
           type="number"
           min={1}
+          step={1}
           value={draft.sleepAfterMinutes || ''}
-          onChange={(e) => edit({ ...draft, sleepAfterMinutes: Number(e.target.value) })}
+          onChange={(e) => edit({ ...draft, sleepAfterMinutes: Math.max(0, Math.floor(Number(e.target.value))) })}
         />
       </label>
 

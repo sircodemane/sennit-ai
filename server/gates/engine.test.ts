@@ -9,6 +9,15 @@ const r = (tool: string, action: GateRule['action'], pattern?: string): GateRule
 const starter = ['git push', 'git merge', 'git rebase', 'git reset --hard'].map((p) => r('shell', 'ask', p));
 const bash = (command: unknown, rules: GateRule[]) => evaluateGate({ toolName: 'Bash', toolInput: { command } }, rules);
 
+describe('empty pattern', () => {
+  it('blocks every Bash call, like no pattern', () => {
+    for (const pattern of ['', '  ']) {
+      expect(bash('ls -la', [r('Bash', 'block', pattern)]).action).toBe('block');
+      expect(bash('git status', [r('Bash', 'block', pattern)]).action).toBe('block');
+    }
+  });
+});
+
 describe('evaluateGate table', () => {
   it('starter rules ask on git push', () => {
     const v = bash('git push origin main', starter);

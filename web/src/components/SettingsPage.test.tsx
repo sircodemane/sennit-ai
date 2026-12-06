@@ -2,6 +2,8 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isShellRuleTool } from './GateRulesEditor.tsx'
+import { isShellRuleTool as serverIsShellRuleTool } from '../../../server/gates/shell-tools.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import * as api from '../api.ts'
 import * as attention from '../attention.ts'
@@ -47,19 +49,42 @@ describe('SettingsPage', () => {
     ).toBeTruthy()
   })
 
-  it('disables the pattern for WebFetch and clears it when the tool changes', async () => {
+  it('parks the pattern when the tool is not a shell tool, and restores it', async () => {
     render(<SettingsPage />)
     const personal = screen.getByRole('region', { name: 'Your tool gates' })
-    await userEvent.click(within(personal).getByRole('button', { name: 'Add rule' }))
-    const last = within(personal).getAllByLabelText('Tool').length - 1
-    const tool = () => within(personal).getAllByLabelText('Tool')[last]
-    await userEvent.type(tool(), 'Bash')
-    await userEvent.type(within(personal).getAllByLabelText('Pattern')[last], 'npm publish')
+    const tool = () => within(personal).getAllByLabelText('Tool')[0] as HTMLInputElement
+    const pattern = () => within(personal).getAllByLabelText('Pattern')[0] as HTMLInputElement
     await userEvent.clear(tool())
     await userEvent.type(tool(), 'WebFetch')
-    const after = within(personal).getAllByLabelText('Pattern')[last] as HTMLInputElement
-    expect(after.disabled).toBe(true)
-    expect(after.value).toBe('')
+    expect(pattern().disabled).toBe(true)
+    expect(pattern().value).toBe('git push')
+    await userEvent.clear(tool())
+    await userEvent.type(tool(), 'Bash')
+    expect(pattern().disabled).toBe(false)
+    expect(pattern().value).toBe('git push')
+  })
+
+  it('drops a parked pattern and an empty pattern from the posted payload', async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+    render(<SettingsPage />)
+    const personal = screen.getByRole('region', { name: 'Your tool gates' })
+    const tools = within(personal).getAllByLabelText('Tool')
+    await userEvent.clear(tools[0])
+    await userEvent.type(tools[0], 'WebFetch')
+    await userEvent.clear(within(personal).getAllByLabelText('Pattern')[1])
+    expect(within(personal).getByText('No pattern: applies to every shell command.')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const body = (post.mock.calls[0] as unknown as [string, Settings])[1]
+    expect('pattern' in body.gates.personal[0]).toBe(false)
+    expect(body.gates.personal[0].tool).toBe('WebFetch')
+    expect('pattern' in body.gates.personal[1]).toBe(false)
+    expect(body.gates.personal[2].pattern).toBe('git rebase')
+  })
+
+  it('keeps the web shell-tool list in step with the server', () => {
+    for (const t of ['shell', 'Bash', 'PowerShell', 'Monitor', 'WebFetch', 'Edit', 'Write', 'bash']) {
+      expect(isShellRuleTool(t)).toBe(serverIsShellRuleTool(t))
+    }
   })
 
   it('marks a project rule that overrides a personal one', async () => {
