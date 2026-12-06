@@ -439,6 +439,59 @@ describe('startClaude', () => {
     expect((await conn.exited).code).toBe(0)
   })
 
+  describe('R21: exits noticed and control requests that give up', () => {
+    const INIT_REPLY = `
+      const rl = require('readline').createInterface({ input: process.stdin })
+      rl.once('line', (l) => {
+        const id = JSON.parse(l).request_id
+        process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: id,
+          response: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337' } } }) + '\\n')
+        rl.on('line', onLine)
+      })`
+
+    it('reports the exit 2 s after the child exits even if a grandchild keeps stdout open', async () => {
+      // On 'die' the child starts a grandchild that inherits stdout/stderr (so 'close' never comes), prints its pid, exits 7.
+      const script = `${INIT_REPLY}
+        function onLine(l) {
+          const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true })
+          process.stdout.write(JSON.stringify({ type: 'system', subtype: 'informational', content: 'grandchild ' + g.pid, level: 'info' }) + '\\n', () => process.exit(7))
+        }`
+      const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+      const events: NormalizedEvent[] = []
+      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), sessionId: 's' })
+      live.push(conn)
+      conn.send('m1', 'die', 'next')
+      const note = await waitFor(() => events.find((e) => e.type === 'notice'), 'grandchild pid')
+      const grandchild = Number((note as { text: string }).text.split(' ')[1])
+      try {
+        const t0 = Date.now()
+        const exit = await Promise.race([conn.exited, new Promise<null>((r) => setTimeout(() => r(null), 6000))])
+        expect(exit).not.toBeNull()
+        expect(exit!.code).toBe(7)
+        expect(Date.now() - t0).toBeLessThan(5000)
+        expect(pidAlive(grandchild)).toBe(true) // the stream holder is still running: 'close' could not have fired
+        expect(events[events.length - 1]).toMatchObject({ type: 'session.exited', code: 7 })
+        expect(events.filter((e) => e.type === 'session.exited')).toHaveLength(1)
+        expect(() => conn.send('m2', 'x', 'next')).toThrow('session not running')
+      } finally {
+        try { process.kill(grandchild) } catch { /* already gone */ }
+      }
+    }, 15_000)
+
+    it('interrupt and cancelMessage give up when Claude never answers', async () => {
+      const script = `${INIT_REPLY}
+        function onLine() {}`
+      const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's', controlTimeoutMs: 300 })
+      live.push(conn)
+      const t0 = Date.now()
+      await expect(conn.interrupt()).rejects.toThrow('Claude did not answer the interrupt within 0.3 s')
+      await expect(conn.cancelMessage('m1')).rejects.toThrow('Claude did not answer the cancel request within 0.3 s')
+      expect(Date.now() - t0).toBeLessThan(3000)
+      expect(pidAlive(conn.pid)).toBe(true) // giving up does not kill the process
+    })
+  })
+
   it('reports a command that cannot be spawned as exited', async () => {
     const launch: ClaudeLaunch = { command: 'definitely-not-claude-xyz', cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
     const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)

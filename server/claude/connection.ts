@@ -34,6 +34,10 @@ type Deps = {
   sessionId: string
   /** How long to wait for the `initialize` reply before giving up and killing the child. Default 60 s. */
   startupTimeoutMs?: number
+  /** How long interrupt and cancelMessage wait for Claude's answer before giving up (the process is left alone). Default 10 s. */
+  controlTimeoutMs?: number
+  /** How long after the child's 'exit' to wait for its streams to close before reporting the exit anyway. Default 2 s. */
+  exitGraceMs?: number
 }
 
 export type StartupRefusal = 'hooks_not_guaranteed' | 'cli_too_old' | 'exited'
@@ -58,6 +62,8 @@ const ACTION_RANK: Record<string, number> = { allow: 0, ask: 1, block: 2 }
 const DEFAULT_DENY = 'The user denied this in Sennit.'
 const STDERR_TAIL_CHARS = 2048
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
+const DEFAULT_CONTROL_TIMEOUT_MS = 10_000
+const DEFAULT_EXIT_GRACE_MS = 2000
 const SUGGESTION_LABELS = new Map<unknown, string>([
   ['localSettings', 'saved to .claude/settings.local.json'],
   ['projectSettings', 'saved to .claude/settings.json'],
@@ -151,6 +157,7 @@ class Connection implements ClaudeConnection {
   private initRequestId: string | undefined
   private held: NormalizedEvent[] = [] // events from before session.ready
   private muted = false // start-up failed: this session emits nothing more
+  private exitTimer: NodeJS.Timeout | undefined
 
   constructor(launch: ClaudeLaunch, deps: Deps) {
     this.launch = launch
@@ -179,6 +186,17 @@ class Connection implements ClaudeConnection {
       this.finish(null, null)
     })
     this.child.on('close', (code, signal) => this.finish(code, signal))
+    // 'close' waits for every stdio stream to end; a grandchild that inherited them can hold them open long after
+    // Claude itself has gone. So once the child has exited, give the streams a short grace, then report the exit.
+    this.child.on('exit', (code, signal) => {
+      if (this.closed) return
+      this.exitTimer = setTimeout(() => {
+        this.child.stdin.destroy()
+        this.child.stdout.destroy()
+        this.child.stderr.destroy()
+        this.finish(code, signal)
+      }, this.deps.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS)
+    })
   }
 
   /**
@@ -254,12 +272,12 @@ class Connection implements ClaudeConnection {
 
   async cancelMessage(id: string): Promise<void> {
     this.assertRunning()
-    await this.request({ subtype: 'cancel_async_message', message_uuid: id })
+    await this.request({ subtype: 'cancel_async_message', message_uuid: id }, 'the cancel request')
   }
 
   async interrupt(): Promise<void> {
     this.assertRunning()
-    await this.request({ subtype: 'interrupt' })
+    await this.request({ subtype: 'interrupt' }, 'the interrupt')
   }
 
   answer(decisionId: string, answer: DecisionAnswer): void {
@@ -318,11 +336,18 @@ class Connection implements ClaudeConnection {
     this.child.stdin.write(JSON.stringify(frame) + '\n')
   }
 
-  private request(request: Obj): Promise<unknown> {
+  /** Send a control request; it fails if Claude has not answered within the control timeout (the process is left alone). */
+  private request(request: Obj, what: string): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('session not running'))
     const request_id = `sennit-${++this.reqN}`
+    const ms = this.deps.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS
     return new Promise((resolve, reject) => {
-      this.pending.set(request_id, { resolve, reject })
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(request_id)) return
+        reject(new Error(`Claude did not answer ${what} within ${ms / 1000} s`))
+      }, ms)
+      const done = (settle: () => void) => { clearTimeout(timer); settle() }
+      this.pending.set(request_id, { resolve: (v) => done(() => resolve(v)), reject: (e) => done(() => reject(e)) })
       this.write({ type: 'control_request', request_id, request })
     })
   }
@@ -489,9 +514,10 @@ class Connection implements ClaudeConnection {
     this.emit({ type: 'decision.closed', id, how: 'withdrawn' })
   }
 
-  /** Runs once, on 'close' (or a failed spawn): flush output, withdraw decisions, report the exit. */
+  /** Runs once, on 'close', 2 s after 'exit', or on a failed spawn: flush output, withdraw decisions, report the exit. */
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.closed) return
+    clearTimeout(this.exitTimer)
     this.lines.end()
     this.closed = true
     this.failStartup('exited', exitedMessage) // no-op once start-up has settled

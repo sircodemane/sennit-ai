@@ -73,6 +73,40 @@ class AlreadyRunning extends Error {
   }
 }
 
+/**
+ * What a stop signal does. SIGINT with sessions working only warns, unless it repeats within 10 s. Any stop signal
+ * while Sennit is already stopping forces the exit (`force`: release server.json, exit 1), so a hung shutdown can
+ * always be quit.
+ */
+export function signalHandler(deps: {
+  isStopping(): boolean
+  workingCount(): number
+  stop(): void
+  force(): void
+  log(message: string): void
+  now?(): number
+}): (signal: NodeJS.Signals) => void {
+  let lastSigint = -Infinity
+  return (signal) => {
+    if (deps.isStopping()) {
+      deps.log('Sennit is still stopping; quitting now.')
+      deps.force()
+      return
+    }
+    if (signal === 'SIGINT') {
+      const now = deps.now?.() ?? Date.now()
+      const recent = now - lastSigint < CONFIRM_MS
+      lastSigint = now
+      const working = deps.workingCount()
+      if (working > 0 && !recent) {
+        deps.log(`${working} sessions are working; press Ctrl+C again to stop them.`)
+        return
+      }
+    }
+    deps.stop()
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const args = parseArgs(argv)
   const home = sennitHome()
@@ -120,20 +154,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   }
   const { manager, url } = sennit
 
-  let lastSigint = 0
-  process.on('SIGINT', () => {
-    const now = Date.now()
-    const recent = now - lastSigint < CONFIRM_MS
-    lastSigint = now
-    const working = manager.workingCount()
-    if (!stopping && working > 0 && !recent) {
-      console.log(`${working} sessions are working; press Ctrl+C again to stop them.`)
-      return
-    }
-    void stop()
+  const onSignal = signalHandler({
+    isStopping: () => stopping !== undefined,
+    workingCount: () => manager.workingCount(),
+    stop: () => void stop(),
+    force: () => void releaseInstance(home).catch(() => {}).finally(() => process.exit(1)),
+    log: (m) => console.log(m),
   })
-  for (const signal of ['SIGTERM', 'SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])] as NodeJS.Signals[]) {
-    process.on(signal, () => void stop())
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])] as NodeJS.Signals[]) {
+    process.on(signal, () => onSignal(signal))
   }
 
   console.log(`Sennit is running at ${url}`)
