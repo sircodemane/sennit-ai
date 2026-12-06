@@ -60,6 +60,63 @@ describe('Composer', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
+  it('Enter with keyCode 229 (Safari IME) does not post', async () => {
+    show()
+    await userEvent.type(box(), 'x')
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 })
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('a send in flight survives switching away and back: no second post, then only that draft clears', async () => {
+    let done!: (v: unknown) => void
+    mockPost.mockReturnValue(new Promise((r) => (done = r)))
+    useSennit.setState({ sessions: { s1: summary(), s2: summary({ id: 's2' }) }, selectedSessionId: 's1' })
+    render(<Composer />)
+    await userEvent.type(box(), 'hi{Enter}')
+    act(() => useSennit.setState({ selectedSessionId: 's2' }))
+    await userEvent.type(box(), 'other')
+    act(() => useSennit.setState({ selectedSessionId: 's1' }))
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.type(box(), '{Enter}')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    await act(async () => done({ messageId: 'm' }))
+    await waitFor(() => expect(box().value).toBe(''))
+    act(() => useSennit.setState({ selectedSessionId: 's2' }))
+    expect(box().value).toBe('other')
+  })
+
+  it('a send that fails after switching away shows its error and keeps the text on return', async () => {
+    let fail!: (e: Error) => void
+    mockPost.mockReturnValue(new Promise((_, r) => (fail = r)))
+    useSennit.setState({ sessions: { s1: summary(), s2: summary({ id: 's2' }) }, selectedSessionId: 's1' })
+    render(<Composer />)
+    await userEvent.type(box(), 'hi{Enter}')
+    act(() => useSennit.setState({ selectedSessionId: 's2' }))
+    await act(async () => fail(new Error('nope')))
+    act(() => useSennit.setState({ selectedSessionId: 's1' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('nope')
+    expect(box().value).toBe('hi')
+  })
+
+  it('does not show "waking up…" later if the state changed before the send resolved', async () => {
+    let done!: (v: unknown) => void
+    mockPost.mockReturnValue(new Promise((r) => (done = r)))
+    show({ state: 'asleep' })
+    await userEvent.type(box(), 'wake{Enter}')
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'working' }) } }))
+    await act(async () => done({ messageId: 'm' }))
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'asleep' }) } }))
+    expect(screen.queryByText('waking up…')).toBeNull()
+  })
+
+  it('sends in the error and starting states', async () => {
+    show({ state: 'error' })
+    await userEvent.type(box(), 'a{Enter}')
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'starting' }) } }))
+    await userEvent.type(box(), 'b{Enter}')
+    expect(mockPost).toHaveBeenCalledTimes(2)
+  })
+
   it('never posts empty or whitespace-only text', async () => {
     show()
     await userEvent.type(box(), '  {Enter}')

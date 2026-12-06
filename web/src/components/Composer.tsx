@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { useSennit } from '../store.ts'
@@ -9,11 +9,35 @@ type SendMode = 'next' | 'now' | 'later'
 const CHIP_CHARS = 40
 const WAKE_PLACEHOLDER = 'Send a message to wake this session'
 
-/** Typed-but-unsent text per session, so switching streams keeps it. Lost on reload. */
-const drafts = new Map<string, string>()
+/** Per-session composer state. Lives outside the component so a remount (switching streams) keeps it. Lost on reload. */
+type Ui = { text: string; sending: boolean; error: string | null; waking: boolean }
+const EMPTY: Ui = { text: '', sending: false, error: null, waking: false }
 
-/** For tests: forget every draft. */
-export const resetDrafts = (): void => drafts.clear()
+const ui = new Map<string, Ui>()
+const listeners = new Set<() => void>()
+
+const getUi = (id: string): Ui => ui.get(id) ?? EMPTY
+function patchUi(id: string, patch: Partial<Ui>): void {
+  const next = { ...getUi(id), ...patch }
+  if (next.text === '' && !next.sending && next.error === null && !next.waking) ui.delete(id)
+  else ui.set(id, next)
+  for (const l of [...listeners]) l()
+}
+const subscribeUi = (l: () => void): (() => void) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+// "waking up…" ends as soon as the session is no longer asleep, mounted or not.
+useSennit.subscribe((s) => {
+  for (const [id, u] of ui) if (u.waking && s.sessions[id]?.state !== 'asleep') patchUi(id, { waking: false })
+})
+
+/** For tests: forget every session's composer state. */
+export const resetDrafts = (): void => {
+  ui.clear()
+  for (const l of [...listeners]) l()
+}
 
 const chipLabel = (text: string): string => {
   const first = text.split('\n')[0] ?? ''
@@ -115,18 +139,11 @@ function SendMenu({ disabled, onPick }: { disabled: boolean; onPick: (mode: Send
 
 function SessionComposer({ id }: { id: string }) {
   const state = useSennit((s) => s.sessions[id]?.state)
-  const [text, setText] = useState(() => drafts.get(id) ?? '')
-  const [sending, setSending] = useState(false)
-  const sendingRef = useRef(false)
+  const { text, sending, error, waking } = useSyncExternalStore(subscribeUi, () => getUi(id))
   const [stopping, setStopping] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [waking, setWaking] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
 
   const asleep = state === 'asleep'
-  useEffect(() => {
-    if (!asleep) setWaking(false)
-  }, [asleep])
 
   useLayoutEffect(() => {
     const el = area.current
@@ -135,47 +152,40 @@ function SessionComposer({ id }: { id: string }) {
     el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`
   }, [text])
 
-  const change = (value: string) => {
-    drafts.set(id, value)
-    setText(value)
-  }
+  const change = (value: string) => patchUi(id, { text: value })
 
   const send = async (mode: SendMode) => {
-    if (sendingRef.current || text.trim() === '') return
-    const sent = text
-    sendingRef.current = true
-    setSending(true)
-    setError(null)
+    const current = getUi(id)
+    if (current.sending || current.text.trim() === '') return
+    const sent = current.text
+    const wasAsleep = useSennit.getState().sessions[id]?.state === 'asleep'
+    patchUi(id, { sending: true, error: null })
     try {
       await post(`/api/sessions/${id}/send`, { text: sent, mode })
       // Keep anything typed while the send was in flight.
-      if (drafts.get(id) === sent) {
-        drafts.delete(id)
-        setText('')
-      }
-      if (asleep) setWaking(true)
+      const after = getUi(id)
+      const stillAsleep = useSennit.getState().sessions[id]?.state === 'asleep'
+      patchUi(id, { sending: false, text: after.text === sent ? '' : after.text, waking: wasAsleep && stillAsleep })
     } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      sendingRef.current = false
-      setSending(false)
+      patchUi(id, { sending: false, error: errorMessage(err) })
     }
   }
 
   const stop = async () => {
     setStopping(true)
-    setError(null)
+    patchUi(id, { error: null })
     try {
       await post(`/api/sessions/${id}/interrupt`)
     } catch (err) {
-      setError(errorMessage(err))
+      patchUi(id, { error: errorMessage(err) })
     } finally {
       setStopping(false)
     }
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+    // keyCode 229: Safari reports the Enter that confirms an IME composition with isComposing false.
+    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
     e.preventDefault()
     void send('next')
   }
