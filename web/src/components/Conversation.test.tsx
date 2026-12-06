@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
+import { get } from '../api.ts'
+import { initialState, useSennit } from '../store.ts'
+import { Conversation } from './Conversation.tsx'
+
+vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
+const mockGet = vi.mocked(get)
+
+const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
+  id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'opus', permissionMode: 'default',
+  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+})
+const envelopes = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
+
+function show(events: NormalizedEvent[], over: Partial<SessionSummary> = {}, decisions: Decision[] = []) {
+  useSennit.setState({ sessions: { s1: summary(over) }, selectedSessionId: 's1', events: { s1: envelopes(...events) }, decisions })
+  return render(<Conversation />)
+}
+
+beforeEach(() => {
+  mockGet.mockReset()
+  useSennit.setState({ ...initialState })
+})
+afterEach(cleanup)
+
+describe('Conversation', () => {
+  it('asks to pick a stream when none is selected', () => {
+    render(<Conversation />)
+    expect(screen.getByText('Pick a stream on the left, or start a new session.')).toBeTruthy()
+  })
+
+  it('renders a Bash row as Bash(command) and expands it on click', async () => {
+    show([
+      { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'git status' } },
+      { type: 'tool.result', id: 't1', ok: true, content: 'On branch main' },
+    ])
+    const row = screen.getByRole('button', { name: /Bash\(git status\)/ })
+    expect(screen.queryByText('On branch main')).toBeNull()
+    await userEvent.click(row)
+    expect(screen.getByText('On branch main')).toBeTruthy()
+  })
+
+  it('marks error results in text and truncated output', async () => {
+    show([
+      { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'x' } },
+      { type: 'tool.result', id: 't1', ok: false, content: 'nope', truncated: true },
+    ])
+    await userEvent.click(screen.getByRole('button', { name: /Bash\(x\)/ }))
+    expect(screen.getByText('Error')).toBeTruthy()
+    expect(screen.getByText(/truncated/)).toBeTruthy()
+  })
+
+  it('nests subagent actions under the Agent row and shows its task status', () => {
+    show([
+      { type: 'tool.call', id: 'a', name: 'Agent', input: { description: 'dig' } },
+      { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'x.ts' }, parentToolUseId: 'a' },
+      { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'completed', summary: 'all done' },
+    ])
+    expect(screen.getByRole('button', { name: /Agent\(dig\)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Read\(x\.ts\)/ })).toBeTruthy()
+    expect(screen.getByText(/completed/)).toBeTruthy()
+    expect(screen.getByText(/all done/)).toBeTruthy()
+  })
+
+  it('truncates long summaries and keeps the full text in the title', () => {
+    const cmd = 'echo ' + 'a'.repeat(200)
+    show([{ type: 'tool.call', id: 't1', name: 'Bash', input: { command: cmd } }])
+    const row = screen.getByRole('button', { name: /Bash\(echo/ })
+    expect(row.textContent).toContain('…')
+    expect(row.textContent!.length).toBeLessThan(120)
+    expect(row.getAttribute('title')).toBe(cmd)
+  })
+
+  it('renders a notice as a banner', () => {
+    show([{ type: 'notice', level: 'warning', text: 'Rate limited' }])
+    expect(screen.getByText('Rate limited').closest('.notice')).toBeTruthy()
+  })
+
+  it('highlights code blocks and never renders raw HTML', () => {
+    const { container } = show([
+      { type: 'assistant.text', id: 'u:0', text: 'Hi <script>window.x=1</script>\n\n```js\nconst a = 1\n```\n\n[l](https://e.com) [bad](javascript:alert(1))' },
+    ])
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.querySelector('code.hljs .hljs-keyword')).toBeTruthy()
+    const link = screen.getByRole('link', { name: 'l' })
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toContain('noopener')
+    expect(screen.getByText('bad').closest('a')?.getAttribute('href') ?? '').not.toMatch(/javascript/)
+  })
+
+  it('does not load remote images', () => {
+    const { container } = show([{ type: 'assistant.text', id: 'u:0', text: '![pic](https://e.com/a.png)' }])
+    expect(container.querySelector('img')).toBeNull()
+  })
+
+  it('collapses thinking until opened', async () => {
+    show([{ type: 'assistant.thinking', id: 'u:0', text: 'hmm secret' }])
+    const details = screen.getByText('Thinking').closest('details')!
+    expect(details.open).toBe(false)
+    await userEvent.click(screen.getByText('Thinking'))
+    expect(details.open).toBe(true)
+  })
+
+  it('shows the header with model and background task count', () => {
+    show([{ type: 'background', tasks: [{ id: '1', description: 'a' }, { id: '2', description: 'b' }] }])
+    expect(screen.getByText('My session')).toBeTruthy()
+    expect(screen.getByText(/opus/)).toBeTruthy()
+    expect(screen.getByText('2 background tasks')).toBeTruthy()
+  })
+
+  it('shows the session error in the header', () => {
+    show([], { error: 'claude crashed' })
+    expect(screen.getByText('claude crashed')).toBeTruthy()
+  })
+
+  it('renders decision items live only while the id is in decisions', () => {
+    const d = { id: 'd1', sessionId: 's1', createdAt: 't', kind: 'gate', toolName: 'Bash', input: {} } as Decision
+    const ev: NormalizedEvent[] = [{ type: 'decision.open', decision: d }]
+    const { unmount } = show(ev, {}, [d])
+    expect(screen.getByText('Waiting for your answer in Needs you')).toBeTruthy()
+    unmount()
+    show(ev)
+    expect(screen.getByText('Answered or withdrawn')).toBeTruthy()
+  })
+
+  it('shows the load error with a working Try again', async () => {
+    mockGet.mockRejectedValueOnce(new Error('boom')).mockResolvedValue([])
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1' })
+    render(<Conversation />)
+    await waitFor(() => expect(screen.getByText(/boom/)).toBeTruthy())
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText(/boom/)).toBeNull())
+  })
+})
