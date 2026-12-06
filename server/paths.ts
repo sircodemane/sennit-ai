@@ -1,0 +1,26 @@
+import os from 'node:os';
+import path from 'node:path';
+
+export function sennitHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.SENNIT_HOME ? path.resolve(env.SENNIT_HOME) : path.join(os.homedir(), '.sennit');
+}
+
+export function sessionDir(home: string, id: string): string {
+  return path.join(home, 'sessions', id);
+}
+
+export function samePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const flavor = platform === 'win32' ? path.win32 : path.posix;
+  const norm = (p: string) => {
+    let n = flavor.normalize(p);
+    while (n.length > 1 && (n.endsWith('/') || n.endsWith('\\')) && flavor.parse(n).root !== n) {
+      n = n.slice(0, -1);
+    }
+    return platform === 'win32' ? n.toLowerCase() : n;
+  };
+  return norm(a) === norm(b);
+}
