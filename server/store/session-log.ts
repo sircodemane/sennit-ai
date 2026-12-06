@@ -12,9 +12,11 @@ export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'back
   wasWorking?: boolean;
 };
 
-function openAppend(file: string): fs.WriteStream {
+export type SessionLogOptions = { onError?(err: Error): void };
+
+function openAppend(file: string, onError: (err: Error) => void): fs.WriteStream {
   const stream = fs.createWriteStream(file, { flags: 'a' });
-  stream.on('error', () => {}); // surfaced through flush/close callbacks instead of crashing the process
+  stream.on('error', onError);
   return stream;
 }
 
@@ -57,25 +59,41 @@ export class SessionLog {
   private rawBytes: number;
   private rotation: Promise<void> | null = null;
   private rawPending: string[] = [];
-  private closed = false;
+  private closing: Promise<void> | null = null;
+  private failure: Error | null = null;
+  private rawFailed = false;
+  private readonly onError: ((err: Error) => void) | undefined;
 
-  private constructor(dir: string, meta: SessionMeta, seq: number, rawBytes: number) {
+  private constructor(dir: string, meta: SessionMeta, seq: number, rawBytes: number, opts?: SessionLogOptions) {
+    this.onError = opts?.onError;
     this.dir = dir;
     this.meta = meta;
     this.seq = seq;
     this.rawBytes = rawBytes;
-    this.events = openAppend(path.join(dir, 'events.jsonl'));
-    this.rawStream = openAppend(path.join(dir, 'raw.jsonl'));
+    this.events = openAppend(path.join(dir, 'events.jsonl'), (err) => this.failEvents(err));
+    this.rawStream = openAppend(path.join(dir, 'raw.jsonl'), (err) => this.failRaw(err));
   }
 
-  static async create(home: string, meta: SessionMeta): Promise<SessionLog> {
+  private failEvents(err: Error): void {
+    if (this.failure) return;
+    this.failure = err;
+    this.onError?.(err);
+  }
+
+  private failRaw(err: Error): void {
+    if (this.rawFailed) return;
+    this.rawFailed = true;
+    this.onError?.(err);
+  }
+
+  static async create(home: string, meta: SessionMeta, opts?: SessionLogOptions): Promise<SessionLog> {
     const dir = sessionDir(home, meta.id);
     await fsp.mkdir(dir, { recursive: true });
     await writeJsonAtomic(path.join(dir, 'meta.json'), meta);
-    return new SessionLog(dir, meta, 0, 0);
+    return new SessionLog(dir, meta, 0, 0, opts);
   }
 
-  static async open(home: string, id: string): Promise<SessionLog> {
+  static async open(home: string, id: string, opts?: SessionLogOptions): Promise<SessionLog> {
     const dir = sessionDir(home, id);
     const meta = await readJson<SessionMeta | null>(path.join(dir, 'meta.json'), null);
     if (!meta) throw new Error(`Session ${id} has no meta.json`);
@@ -89,7 +107,7 @@ export class SessionLog {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    return new SessionLog(dir, meta, seq, rawBytes);
+    return new SessionLog(dir, meta, seq, rawBytes, opts);
   }
 
   static async listIds(home: string): Promise<string[]> {
@@ -108,17 +126,22 @@ export class SessionLog {
   }
 
   append(event: NormalizedEvent): EventEnvelope {
+    if (this.closing) throw new Error('session log is closed');
+    if (this.failure) throw this.failure;
     const envelope: EventEnvelope = { seq: ++this.seq, at: new Date().toISOString(), event };
     this.events.write(JSON.stringify(envelope) + '\n');
     return envelope;
   }
 
   async readAll(): Promise<EventEnvelope[]> {
+    if (this.failure) throw this.failure;
     await new Promise<void>((resolve) => this.events.write('', () => resolve()));
+    if (this.failure) throw this.failure;
     return parseLines<EventEnvelope>(await readIfExists(path.join(this.dir, 'events.jsonl')));
   }
 
   raw(dir: 'in' | 'out', frame: unknown): void {
+    if (this.closing || this.rawFailed) return; // debug log: silently best-effort
     this.writeRaw(JSON.stringify({ dir, at: new Date().toISOString(), frame }) + '\n');
   }
 
@@ -140,26 +163,28 @@ export class SessionLog {
       await endStream(this.rawStream);
       await fsp.rm(old, { force: true });
       await fsp.rename(current, old);
-    } catch {
-      // keep logging into the existing file rather than losing frames
+    } catch (err) {
+      this.onError?.(err as Error); // report, then keep logging rather than losing frames
     }
     this.rawBytes = 0;
-    this.rawStream = openAppend(current);
+    this.rawStream = openAppend(current, (e) => this.failRaw(e));
     const pending = this.rawPending;
     this.rawPending = [];
     this.rotation = null;
     for (const line of pending) this.writeRaw(line);
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    while (this.rotation) await this.rotation;
-    await Promise.all([endStream(this.events), endStream(this.rawStream)]);
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      while (this.rotation) await this.rotation;
+      await Promise.all([endStream(this.events), endStream(this.rawStream)]);
+      if (this.failure) throw this.failure;
+    })();
+    return this.closing;
   }
 
   async delete(): Promise<void> {
-    await this.close();
+    await this.close().catch(() => {}); // a failed flush must not stop the folder being removed
     await fsp.rm(this.dir, { recursive: true, force: true });
   }
 }

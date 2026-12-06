@@ -104,6 +104,58 @@ describe('SessionLog', () => {
     expect(rotated).not.toContain('aaaa');
   });
 
+  it('surfaces an events write failure through append, close and onError', async () => {
+    const dir = sessionDir(home.dir, 's1');
+    await fs.mkdir(path.join(dir, 'events.jsonl'), { recursive: true }); // opening a directory for append fails
+    const errors: Error[] = [];
+    const log = await SessionLog.create(home.dir, meta(), { onError: (e) => errors.push(e) });
+    log.append({ type: 'state', state: 'running' }); // the failing open surfaces on first write
+    await new Promise((r) => setTimeout(r, 50));
+    expect(errors).toHaveLength(1);
+    expect(() => log.append({ type: 'state', state: 'idle' })).toThrow();
+    await expect(log.readAll()).rejects.toThrow();
+    await expect(log.close()).rejects.toThrow();
+    expect(errors).toHaveLength(1);
+  });
+
+  it('keeps events working when only the raw log fails', async () => {
+    const dir = sessionDir(home.dir, 's1');
+    await fs.mkdir(path.join(dir, 'raw.jsonl'), { recursive: true });
+    const errors: Error[] = [];
+    const log = await SessionLog.create(home.dir, meta(), { onError: (e) => errors.push(e) });
+    log.raw('in', 0); // the failing open surfaces on first write
+    await new Promise((r) => setTimeout(r, 50));
+    expect(errors).toHaveLength(1);
+    log.raw('in', 1);
+    expect(log.append({ type: 'state', state: 'idle' }).seq).toBe(1);
+    await log.close();
+  });
+
+  it('throws on append after close', async () => {
+    const log = await SessionLog.create(home.dir, meta());
+    await log.close();
+    expect(() => log.append({ type: 'state', state: 'idle' })).toThrow('session log is closed');
+    expect(() => log.raw('in', 1)).not.toThrow();
+  });
+
+  it('resolves concurrent close calls only after flush', async () => {
+    const log = await SessionLog.create(home.dir, meta());
+    log.append({ type: 'state', state: 'idle' });
+    const [a, b] = [log.close(), log.close()];
+    await Promise.all([a, b]);
+    const text = await fs.readFile(path.join(sessionDir(home.dir, 's1'), 'events.jsonl'), 'utf8');
+    expect(text.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('deletes the folder while a close is pending', async () => {
+    const log = await SessionLog.create(home.dir, meta());
+    log.append({ type: 'state', state: 'idle' });
+    const closing = log.close();
+    await log.delete();
+    await closing;
+    await expect(fs.stat(sessionDir(home.dir, 's1'))).rejects.toThrow();
+  });
+
   it('lists ids and deletes the folder', async () => {
     expect(await SessionLog.listIds(home.dir)).toEqual([]);
     const a = await SessionLog.create(home.dir, meta('a'));
