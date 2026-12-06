@@ -49,6 +49,15 @@ describe('App', () => {
     expect(post).toHaveBeenCalledWith('/api/health/refresh')
   })
 
+  it('shows the settings page in place of the conversation and inbox, keeping the stream list', () => {
+    useSennit.setState({ view: 'settings', settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: null, account: null, cliVersion: null } } })
+    render(<App />)
+    expect(screen.getByRole('main', { name: 'Settings' })).toBeTruthy()
+    expect(screen.getByRole('complementary', { name: 'Streams' })).toBeTruthy()
+    expect(screen.queryByRole('main', { name: 'Conversation' })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Needs you' })).toBeNull()
+  })
+
   it('shows a read-only store warning', () => {
     useSennit.setState({ health: { ...okHealth, store: { path: 'C:/x', writable: false } } })
     render(<App />)

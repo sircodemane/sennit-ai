@@ -1,0 +1,203 @@
+import { useEffect, useState } from 'react'
+import type { GateRule, Settings } from '../../../shared/types.ts'
+import { ApiError, errorMessage, post } from '../api.ts'
+import { requestDesktopPermission } from '../attention.ts'
+import { useSennit } from '../store.ts'
+import { GateRulesEditor } from './GateRulesEditor.tsx'
+import { useHealthCheck } from './HealthStrip.tsx'
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+/** Replaces the main regions while `view === 'settings'`. Edits a local draft; Save posts the whole object. */
+export function SettingsPage() {
+  const settings = useSennit((s) => s.settings)
+  const projects = useSennit((s) => s.projects)
+  const health = useSennit((s) => s.health)
+  const [draft, setDraft] = useState<Settings | null>(settings)
+  const [base, setBase] = useState<Settings | null>(settings)
+  const [elsewhere, setElsewhere] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [projectId, setProjectId] = useState('')
+  const [confirmLeave, setConfirmLeave] = useState(false)
+  const [notifyBlocked, setNotifyBlocked] = useState(false)
+  const { busy, failed, check } = useHealthCheck()
+
+  const dirty = draft !== null && base !== null && !same(draft, base)
+
+  // Follow the store: adopt a change when there is nothing unsaved, otherwise flag it and keep the draft.
+  useEffect(() => {
+    if (!settings || same(settings, base)) return
+    if (!dirty || same(settings, draft)) {
+      setDraft(settings)
+      setBase(settings)
+      setElsewhere(false)
+    } else {
+      setElsewhere(true)
+    }
+  }, [settings]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!draft) return null
+
+  const edit = (next: Settings) => {
+    setDraft(next)
+    setSaved(false)
+  }
+
+  const save = async () => {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const result = await post<Settings>('/api/settings', draft)
+      setDraft(result)
+      setBase(result)
+      setElsewhere(false)
+      setSaved(true)
+    } catch (err) {
+      setSaveError(err instanceof ApiError || err instanceof Error ? errorMessage(err) : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const discard = () => {
+    if (!settings) return
+    setDraft(settings)
+    setBase(settings)
+    setElsewhere(false)
+    setSaveError(null)
+    setSaved(false)
+  }
+
+  const back = () => {
+    if (dirty) setConfirmLeave(true)
+    else useSennit.setState({ view: 'main' })
+  }
+
+  const toggleNotifications = async (on: boolean) => {
+    setNotifyBlocked(false)
+    if (on) {
+      const permission = await requestDesktopPermission()
+      if (permission !== 'granted') {
+        setNotifyBlocked(true)
+        return
+      }
+    }
+    setDraft((d) => (d ? { ...d, notifications: { ...d.notifications, desktop: on } } : d))
+    setSaved(false)
+  }
+
+  const project = projects.find((p) => p.id === projectId)
+  const projectRules: GateRule[] = (project && draft.gates.projects[project.id]) || []
+  const setProjectRules = (rules: GateRule[]) => {
+    if (!project) return
+    edit({ ...draft, gates: { ...draft.gates, projects: { ...draft.gates.projects, [project.id]: rules } } })
+  }
+
+  const noNotification = typeof Notification === 'undefined'
+
+  return (
+    <main className="settings-page" aria-label="Settings">
+      <header className="settings-header">
+        <button type="button" onClick={back}>
+          Back
+        </button>
+        <h1>Settings</h1>
+      </header>
+      {confirmLeave && (
+        <div className="settings-confirm" role="alert">
+          <span>Discard unsaved changes?</span>
+          <button type="button" onClick={() => useSennit.setState({ view: 'main' })}>
+            Yes
+          </button>
+          <button type="button" onClick={() => setConfirmLeave(false)}>
+            No
+          </button>
+        </div>
+      )}
+      {elsewhere && (
+        <div className="settings-elsewhere">
+          <span>Settings changed elsewhere</span>
+          <button type="button" onClick={discard}>
+            Discard my changes
+          </button>
+        </div>
+      )}
+
+      <h2>Tool gates</h2>
+      <p className="muted">
+        Gates see the commands Claude runs directly. A script file Claude writes and then runs is opaque to gates; use Claude Code&apos;s sandbox and deny rules for that.
+      </p>
+      <GateRulesEditor
+        label="Your tool gates"
+        rules={draft.gates.personal}
+        onChange={(personal) => edit({ ...draft, gates: { ...draft.gates, personal } })}
+      />
+      <h3>Per-project overrides</h3>
+      <label>
+        Project
+        <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+          <option value="">Choose a project</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {project && (
+        <GateRulesEditor label={`Rules for ${project.name}`} rules={projectRules} onChange={setProjectRules} overrides={draft.gates.personal} />
+      )}
+
+      <h2>Notifications</h2>
+      <label>
+        <input
+          type="checkbox"
+          checked={draft.notifications.desktop}
+          disabled={noNotification}
+          onChange={(e) => void toggleNotifications(e.target.checked)}
+        />
+        Desktop notifications
+      </label>
+      {noNotification && <p className="muted">This browser does not support desktop notifications.</p>}
+      {notifyBlocked && <p role="status">Your browser blocked notifications for this page.</p>}
+
+      <h2>Sessions</h2>
+      <label>
+        Sleep idle sessions after N minutes
+        <input
+          type="number"
+          min={1}
+          value={draft.sleepAfterMinutes || ''}
+          onChange={(e) => edit({ ...draft, sleepAfterMinutes: Number(e.target.value) })}
+        />
+      </label>
+
+      <h2>Claude Code</h2>
+      <label>
+        Path to claude
+        <input
+          value={draft.claudePath ?? ''}
+          placeholder="Find claude on PATH"
+          onChange={(e) => edit({ ...draft, claudePath: e.target.value === '' ? null : e.target.value })}
+        />
+      </label>
+      <div className="settings-health">
+        {health && <span>{health.claude.message}</span>}
+        {failed && <span> The check failed; try again.</span>}
+        <button type="button" onClick={() => void check()} disabled={busy}>
+          Check again
+        </button>
+      </div>
+
+      <div className="settings-actions">
+        <button type="button" onClick={() => void save()} disabled={saving}>
+          Save
+        </button>
+        {saved && !dirty && <span role="status">Saved</span>}
+        {saveError && <span role="alert">{saveError}</span>}
+      </div>
+    </main>
+  )
+}

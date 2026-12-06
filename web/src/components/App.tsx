@@ -4,12 +4,14 @@ import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
+import { SettingsPage } from './SettingsPage.tsx'
 import { StreamList } from './StreamList.tsx'
 
 /** Layout A: streams, one conversation, and the inbox. The regions take no props: each reads the store itself. */
 export function App() {
   const connection = useSennit((s) => s.connection)
   const stopped = useSennit((s) => s.stopped)
+  const view = useSennit((s) => s.view)
   useAttention()
 
   if (stopped) return <div className="page-message">Sennit has stopped.</div>
@@ -28,10 +30,16 @@ export function App() {
       <HealthStrip />
       <div className="layout-a">
         <StreamList />
-        <Conversation>
-          <Composer />
-        </Conversation>
-        <Inbox />
+        {view === 'settings' ? (
+          <SettingsPage />
+        ) : (
+          <>
+            <Conversation>
+              <Composer />
+            </Conversation>
+            <Inbox />
+          </>
+        )}
       </div>
     </div>
   )

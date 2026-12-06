@@ -595,3 +595,10 @@ button:disabled {
 .question-description {
   display: block;
 }
+
+.settings-page { grid-column: span 2; overflow-y: auto; padding: 16px 24px; max-width: 760px; }
+.settings-header { display: flex; align-items: center; gap: 12px; }
+.settings-confirm, .settings-elsewhere { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.gate-rule { display: flex; gap: 8px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.gate-override { font-size: 0.85em; opacity: 0.8; }
+.settings-actions { display: flex; gap: 12px; align-items: center; margin-top: 24px; }
