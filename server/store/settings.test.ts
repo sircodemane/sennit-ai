@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { tmpHome } from '../../test/helpers.ts';
+import { defaultSettings, loadSettings, saveSettings, validateSettings } from './settings.ts';
+
+const homes: { cleanup(): Promise<void> }[] = [];
+afterEach(async () => {
+  await Promise.all(homes.splice(0).map((h) => h.cleanup()));
+});
+
+describe('defaultSettings', () => {
+  it('has the starter gates and defaults', () => {
+    const s = defaultSettings();
+    expect(s.gates.personal.map((r) => [r.tool, r.pattern, r.action])).toEqual([
+      ['shell', 'git push', 'ask'],
+      ['shell', 'git merge', 'ask'],
+      ['shell', 'git rebase', 'ask'],
+      ['shell', 'git reset --hard', 'ask'],
+    ]);
+    expect(s.sleepAfterMinutes).toBe(30);
+    expect(s.notifications.desktop).toBe(false);
+    expect(s.claudePath).toBeNull();
+  });
+  it('returns fresh objects each call', () => {
+    expect(defaultSettings()).not.toBe(defaultSettings());
+    expect(defaultSettings().gates.personal[0].id).not.toBe(defaultSettings().gates.personal[0].id);
+  });
+});
+
+describe('validateSettings', () => {
+  it('accepts the defaults', () => {
+    const s = defaultSettings();
+    expect(validateSettings(s)).toEqual(s);
+  });
+  it('rejects an unknown gate action', () => {
+    const s = defaultSettings();
+    (s.gates.personal[0] as { action: string }).action = 'nope';
+    expect(() => validateSettings(s)).toThrow(/action/);
+  });
+  it('rejects a rule without tool', () => {
+    const s = defaultSettings();
+    s.gates.personal.push({ id: 'x', action: 'ask' } as never);
+    expect(() => validateSettings(s)).toThrow(/tool/);
+  });
+  it('rejects a non-positive sleepAfterMinutes', () => {
+    const s = defaultSettings();
+    s.sleepAfterMinutes = 0;
+    expect(() => validateSettings(s)).toThrow(/sleepAfterMinutes/);
+  });
+  it('rejects a pattern on a non-shell tool, accepts it on shell tools and wildcards', () => {
+    const s = defaultSettings();
+    s.gates.personal = [{ id: 'a', tool: 'Edit', pattern: 'x', action: 'ask' }];
+    expect(() => validateSettings(s)).toThrow(/pattern/);
+    for (const tool of ['shell', 'Bash', 'PowerShell', 'Monitor']) {
+      s.gates.personal = [{ id: 'a', tool, pattern: 'x', action: 'ask' }];
+      expect(() => validateSettings(s)).not.toThrow();
+    }
+    s.gates.personal = [{ id: 'a', tool: 'mcp__*', action: 'block' }];
+    expect(() => validateSettings(s)).not.toThrow();
+  });
+  it('validates project rules too', () => {
+    const s = defaultSettings();
+    s.gates.projects = { p: [{ id: 'a', tool: 'Edit', pattern: 'x', action: 'ask' }] };
+    expect(() => validateSettings(s)).toThrow(/pattern/);
+  });
+  it('rejects non-objects', () => {
+    expect(() => validateSettings(null)).toThrow();
+    expect(() => validateSettings('x')).toThrow();
+  });
+});
+
+describe('load/saveSettings', () => {
+  it('returns defaults when no file exists', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    const s = await loadSettings(h.dir);
+    expect(s.sleepAfterMinutes).toBe(30);
+    expect(s.gates.personal).toHaveLength(4);
+  });
+  it('fills missing keys from defaults', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
+    const s = await loadSettings(h.dir);
+    expect(s.sleepAfterMinutes).toBe(5);
+    expect(s.notifications.desktop).toBe(false);
+    expect(s.gates.personal).toHaveLength(4);
+    expect(s.cache.models).toBeNull();
+  });
+  it('round-trips', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    const s = defaultSettings();
+    s.sleepAfterMinutes = 12;
+    s.gates.personal = [];
+    await saveSettings(h.dir, s);
+    expect(await loadSettings(h.dir)).toEqual(s);
+  });
+});

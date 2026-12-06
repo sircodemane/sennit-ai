@@ -1,0 +1,90 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
+import { readJson, writeJsonAtomic } from './json-file.ts';
+
+const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
+const SHELL_TOOLS = ['shell', 'Bash', 'PowerShell', 'Monitor'];
+const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
+
+export function defaultSettings(): Settings {
+  return {
+    gates: {
+      personal: STARTER_PATTERNS.map((pattern) => ({
+        id: randomUUID(),
+        tool: 'shell',
+        pattern,
+        action: 'ask' as const,
+      })),
+      projects: {},
+    },
+    defaults: {},
+    notifications: { desktop: false },
+    sleepAfterMinutes: 30,
+    claudePath: null,
+    cache: { models: null, account: null, cliVersion: null },
+  };
+}
+
+function isObject(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null && !Array.isArray(x);
+}
+
+function validateRules(x: unknown, where: string): GateRule[] {
+  if (!Array.isArray(x)) throw new Error(`${where} must be a list of gate rules`);
+  return x.map((r, i) => {
+    const at = `${where}[${i}]`;
+    if (!isObject(r)) throw new Error(`${at} must be an object`);
+    if (typeof r.id !== 'string' || !r.id) throw new Error(`${at} needs an id`);
+    if (typeof r.tool !== 'string' || !r.tool) throw new Error(`${at} needs a tool`);
+    if (!ACTIONS.includes(r.action as GateAction)) {
+      throw new Error(`${at} has an unknown action: ${String(r.action)}`);
+    }
+    if (r.pattern !== undefined) {
+      if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);
+      if (!SHELL_TOOLS.includes(r.tool)) {
+        throw new Error(`${at} has a pattern, but only shell tools (${SHELL_TOOLS.join(', ')}) can have one`);
+      }
+    }
+    return r as GateRule;
+  });
+}
+
+export function validateSettings(x: unknown): Settings {
+  if (!isObject(x)) throw new Error('Settings must be an object');
+  const gates = x.gates;
+  if (!isObject(gates)) throw new Error('gates must be an object');
+  validateRules(gates.personal, 'gates.personal');
+  if (!isObject(gates.projects)) throw new Error('gates.projects must be an object');
+  for (const [id, rules] of Object.entries(gates.projects)) validateRules(rules, `gates.projects.${id}`);
+  if (!isObject(x.defaults)) throw new Error('defaults must be an object');
+  if (!isObject(x.notifications) || typeof x.notifications.desktop !== 'boolean') {
+    throw new Error('notifications.desktop must be true or false');
+  }
+  if (typeof x.sleepAfterMinutes !== 'number' || !Number.isFinite(x.sleepAfterMinutes) || x.sleepAfterMinutes <= 0) {
+    throw new Error('sleepAfterMinutes must be a positive number');
+  }
+  if (x.claudePath !== null && typeof x.claudePath !== 'string') {
+    throw new Error('claudePath must be text or null');
+  }
+  if (!isObject(x.cache)) throw new Error('cache must be an object');
+  return x as Settings;
+}
+
+const file = (home: string) => path.join(home, 'settings.json');
+
+export async function loadSettings(home: string): Promise<Settings> {
+  const d = defaultSettings();
+  const raw = await readJson<Partial<Settings>>(file(home), {});
+  return {
+    ...d,
+    ...raw,
+    gates: { ...d.gates, ...(raw.gates ?? {}) },
+    notifications: { ...d.notifications, ...(raw.notifications ?? {}) },
+    cache: { ...d.cache, ...(raw.cache ?? {}) },
+  };
+}
+
+export async function saveSettings(home: string, s: Settings): Promise<void> {
+  await writeJsonAtomic(file(home), s);
+}
