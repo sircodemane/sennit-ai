@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
+import { post } from '../api.ts'
+import { initialState, useSennit } from '../store.ts'
+import { Composer, resetDrafts } from './Composer.tsx'
+
+vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
+const mockPost = vi.mocked(post)
+
+const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
+  id: 's1', projectId: 'p', title: 'T', cwd: '/a', model: 'opus', permissionMode: 'default',
+  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+})
+const envelopes = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
+
+function show(over: Partial<SessionSummary> = {}, events: NormalizedEvent[] = []) {
+  useSennit.setState({ sessions: { s1: summary(over) }, selectedSessionId: 's1', events: { s1: envelopes(...events) } })
+  return render(<Composer />)
+}
+const box = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+
+beforeEach(() => {
+  resetDrafts()
+  mockPost.mockReset()
+  mockPost.mockResolvedValue({ messageId: 'm1' })
+  useSennit.setState({ ...initialState })
+})
+afterEach(cleanup)
+
+describe('Composer', () => {
+  it('renders nothing without a session or when stopped', () => {
+    const { container } = render(<Composer />)
+    expect(container.innerHTML).toBe('')
+    cleanup()
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', stopped: true })
+    expect(render(<Composer />).container.innerHTML).toBe('')
+  })
+
+  it('Enter posts mode next with the text as typed, then clears', async () => {
+    show()
+    await userEvent.type(box(), 'hello{Enter}')
+    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/send', { text: 'hello', mode: 'next' })
+    await waitFor(() => expect(box().value).toBe(''))
+  })
+
+  it('Shift+Enter adds a newline and does not post', async () => {
+    show()
+    await userEvent.type(box(), 'a{Shift>}{Enter}{/Shift}b')
+    expect(box().value).toBe('a\nb')
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('Enter while composing (IME) does not post', async () => {
+    show()
+    await userEvent.type(box(), 'x')
+    fireEvent.keyDown(box(), { key: 'Enter', isComposing: true })
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('never posts empty or whitespace-only text', async () => {
+    show()
+    await userEvent.type(box(), '  {Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('keeps the text and shows the error when the send fails', async () => {
+    mockPost.mockRejectedValue(new Error('boom'))
+    show()
+    await userEvent.type(box(), 'hi{Enter}')
+    expect((await screen.findByRole('alert')).textContent).toContain('boom')
+    expect(box().value).toBe('hi')
+  })
+
+  it('blocks a second submit while one is in flight', async () => {
+    let done!: (v: unknown) => void
+    mockPost.mockReturnValue(new Promise((r) => (done = r)))
+    show()
+    await userEvent.type(box(), 'hi{Enter}')
+    await userEvent.type(box(), 'more{Enter}')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    await act(async () => done({ messageId: 'm' }))
+  })
+
+  it('keeps one draft per session', async () => {
+    useSennit.setState({ sessions: { s1: summary(), s2: summary({ id: 's2' }) }, selectedSessionId: 's1' })
+    render(<Composer />)
+    await userEvent.type(box(), 'draft one')
+    act(() => useSennit.setState({ selectedSessionId: 's2' }))
+    await waitFor(() => expect(box().value).toBe(''))
+    act(() => useSennit.setState({ selectedSessionId: 's1' }))
+    await waitFor(() => expect(box().value).toBe('draft one'))
+  })
+
+  it('menu: Interrupt and send posts now; Send after this turn posts later; Escape closes', async () => {
+    show()
+    await userEvent.type(box(), 'go')
+    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Interrupt and send' }))
+    expect(mockPost).toHaveBeenLastCalledWith('/api/sessions/s1/send', { text: 'go', mode: 'now' })
+    await waitFor(() => expect(box().value).toBe(''))
+    await userEvent.type(box(), 'later')
+    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Send after this turn' }))
+    expect(mockPost).toHaveBeenLastCalledWith('/api/sessions/s1/send', { text: 'later', mode: 'later' })
+  })
+
+  it('shows Stop only while working or needs_you and posts /interrupt', async () => {
+    show({ state: 'idle' })
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'needs_you' }) } }))
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'working' }) } }))
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/interrupt')
+  })
+
+  it('queued chips cancel by id; other queue states show no chip', async () => {
+    show({ state: 'working' }, [
+      { type: 'user.message', mode: 'next', id: 'u1', text: 'first line\nsecond' },
+      { type: 'user.message', mode: 'next', id: 'u2', text: 'sent' },
+      { type: 'user.queue', id: 'u2', queue: 'done' },
+    ])
+    expect(screen.getAllByRole('button', { name: /Cancel queued message/ })).toHaveLength(1)
+    expect(screen.getByText('first line').getAttribute('title')).toBe('first line\nsecond')
+    await userEvent.click(screen.getByRole('button', { name: /Cancel queued message/ }))
+    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/cancel-message', { messageId: 'u1' })
+  })
+
+  it('asleep: placeholder, then "waking up…" until the state changes', async () => {
+    show({ state: 'asleep' })
+    expect(box().placeholder).toBe('Send a message to wake this session')
+    await userEvent.type(box(), 'wake{Enter}')
+    expect(await screen.findByText('waking up…')).toBeTruthy()
+    act(() => useSennit.setState({ sessions: { s1: summary({ state: 'working' }) } }))
+    expect(screen.queryByText('waking up…')).toBeNull()
+  })
+})

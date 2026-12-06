@@ -1,4 +1,5 @@
 import { useSennit } from '../store.ts'
+import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
@@ -25,7 +26,9 @@ export function App() {
       <HealthStrip />
       <div className="layout-a">
         <StreamList />
-        <Conversation />
+        <Conversation>
+          <Composer />
+        </Conversation>
         <Inbox />
       </div>
     </div>
