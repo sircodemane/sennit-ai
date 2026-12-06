@@ -79,6 +79,13 @@ describe('SettingsPage', () => {
     expect(body.gates.personal[2].pattern).toBe('git rebase')
   })
 
+  it('explains that patterns match the words as written (M6)', () => {
+    render(<SettingsPage />)
+    const personal = screen.getByRole('region', { name: 'Your tool gates' })
+    const hint = within(personal).getByText((_t, el) => el?.classList.contains('gate-pattern-hint') ?? false)
+    expect(hint.textContent).toBe('Patterns match the words as written: rm -rf does not match rm --recursive --force.')
+  })
+
   it('enables the pattern for a shell tool written in another case', async () => {
     render(<SettingsPage />)
     const personal = screen.getByRole('region', { name: 'Your tool gates' })

@@ -60,6 +60,9 @@ export function GateRulesEditor({
           {overridden.has(ruleKey(rule)) && <span className="gate-override">overrides your personal rule</span>}
         </div>
       ))}
+      <p className="muted gate-pattern-hint">
+        Patterns match the words as written: <code>rm -rf</code> does not match <code>rm --recursive --force</code>.
+      </p>
       <button type="button" onClick={() => onChange([...rules, { id: newId(), tool: '', action: 'ask' }])}>
         Add rule
       </button>
