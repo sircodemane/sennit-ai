@@ -1,3 +1,4 @@
+import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
@@ -9,6 +10,7 @@ import { StreamList } from './StreamList.tsx'
 export function App() {
   const connection = useSennit((s) => s.connection)
   const stopped = useSennit((s) => s.stopped)
+  useAttention()
 
   if (stopped) return <div className="page-message">Sennit has stopped.</div>
 

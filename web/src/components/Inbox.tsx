@@ -1,12 +1,16 @@
 import { useSennit } from '../store.ts'
+import { DecisionCard } from './DecisionCard.tsx'
 
-/** Placeholder: Task 19 replaces this with the decision cards. */
+/** Every open decision across all sessions, oldest first (the server's order). */
 export function Inbox() {
-  const count = useSennit((s) => s.decisions.length)
+  const decisions = useSennit((s) => s.decisions)
   return (
     <aside className="inbox" aria-label="Needs you">
-      <h2 className="region-title">Needs you{count > 0 ? ` · ${count}` : ''}</h2>
-      {count === 0 && <p className="muted">Nothing is waiting for you.</p>}
+      <h2 className="region-title">Needs you{decisions.length > 0 ? ` · ${decisions.length}` : ''}</h2>
+      {decisions.length === 0 && <p className="muted">Nothing needs you.</p>}
+      {decisions.map((d) => (
+        <DecisionCard key={d.id} decision={d} />
+      ))}
     </aside>
   )
 }

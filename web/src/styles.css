@@ -505,3 +505,93 @@ button:disabled {
   border-radius: var(--radius);
   white-space: nowrap;
 }
+
+/* Decision cards */
+.decision-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--need);
+  border-radius: 5px;
+  padding: 6px var(--space-2);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.decision-card.compact {
+  margin: var(--space-1) 0;
+}
+
+.decision-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.decision-link {
+  padding: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decision-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.decision-tool code,
+.raw-input {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.raw-input {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.decision-card .btns,
+.decision-deny {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.decision-deny input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.decision-card button.go {
+  background: var(--done);
+  border-color: var(--done);
+  color: #fff;
+}
+
+.question-form,
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.question {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.question-option {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.question-description {
+  display: block;
+}

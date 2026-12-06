@@ -1,6 +1,6 @@
 import type { TimelineItem } from '../timeline.ts'
 import { ActionRow } from './ActionRow.tsx'
-import { DecisionSlot } from './DecisionSlot.tsx'
+import { InlineDecision } from './DecisionCard.tsx'
 import { Markdown } from './Markdown.tsx'
 import { NoticeBanner } from './NoticeBanner.tsx'
 
@@ -23,7 +23,7 @@ export function Item({ item }: { item: TimelineItem }) {
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
     case 'decision':
-      return <DecisionSlot decisionId={item.decisionId} />
+      return <InlineDecision decisionId={item.decisionId} />
     case 'turn':
       return item.ok ? <hr className="turn-end" /> : <div className="turn-end turn-failed error-text">Turn failed{item.error ? `: ${item.error}` : ''}</div>
   }

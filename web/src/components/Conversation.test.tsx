@@ -121,7 +121,7 @@ describe('Conversation', () => {
     const d = { id: 'd1', sessionId: 's1', createdAt: 't', kind: 'gate', toolName: 'Bash', input: {} } as Decision
     const ev: NormalizedEvent[] = [{ type: 'decision.open', decision: d }]
     const { unmount } = show(ev, {}, [d])
-    expect(screen.getByText('Waiting for your answer in Needs you')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
     unmount()
     show(ev)
     expect(screen.getByText('Answered or withdrawn')).toBeTruthy()

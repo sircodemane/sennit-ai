@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Decision } from '../../../shared/types.ts'
+import { ApiError, post } from '../api.ts'
+import { initialState, useSennit } from '../store.ts'
+import { ageLabel, DecisionCard, resetDecisionUi } from './DecisionCard.tsx'
+import { Inbox } from './Inbox.tsx'
+
+vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
+const mockPost = vi.mocked(post)
+
+const decision = (over: Partial<Decision>): Decision => ({
+  id: 'd1', sessionId: 's1', createdAt: new Date().toISOString(), kind: 'permission', toolName: 'Bash', input: { command: 'npm test' }, ...over,
+})
+const questionInput = {
+  questions: [
+    { question: 'Colors?', options: [{ label: 'Red', description: 'warm' }, { label: 'Blue' }], multiSelect: true },
+    { question: 'Size?', header: 'Size', options: [{ label: 'S' }, { label: 'L' }] },
+  ],
+}
+const ANSWER = '/api/decisions/d1/answer'
+
+beforeEach(() => {
+  mockPost.mockReset()
+  mockPost.mockResolvedValue(undefined)
+  resetDecisionUi()
+  useSennit.setState({ ...initialState })
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+const open = (d: Decision, compact?: boolean) => {
+  useSennit.setState({ decisions: [d] })
+  return render(<DecisionCard decision={d} compact={compact} />)
+}
+
+describe('DecisionCard', () => {
+  it('permission: shows the tool input and reason, Allow once posts allow', async () => {
+    open(decision({ reason: 'because' }))
+    expect(screen.getByText('npm test')).toBeTruthy()
+    expect(screen.getByText('because')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'allow' })
+  })
+
+  it('Always allow posts alwaysAllow and names the place', async () => {
+    open(decision({ suggestions: [{}], suggestionLabel: 'saved to .claude/settings.local.json' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Always allow (saved to .claude/settings.local.json)' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'allow', alwaysAllow: true })
+  })
+
+  it('has no Always allow without suggestions', () => {
+    open(decision({}))
+    expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull()
+  })
+
+  it('Deny posts the note', async () => {
+    open(decision({}))
+    await userEvent.type(screen.getByLabelText('Note for Claude (optional)'), 'no thanks')
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'no thanks' })
+  })
+
+  it('gate: shows the rule and offers no Always allow', () => {
+    open(decision({ kind: 'gate', gateRule: { id: 'r', tool: 'shell', pattern: 'git push', action: 'ask' }, suggestions: [{}], suggestionLabel: 'x' }))
+    expect(screen.getByText('Your gate: shell git push')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull()
+  })
+
+  it('question: multi-select joins labels, single choice, and requires every answer', async () => {
+    open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }))
+    const submit = screen.getByRole('button', { name: 'Submit answers' }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    expect(screen.getByText('warm')).toBeTruthy()
+    await userEvent.click(screen.getByRole('checkbox', { name: /Red/ }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /Blue/ }))
+    expect(submit.disabled).toBe(true)
+    await userEvent.click(screen.getByRole('radio', { name: 'L' }))
+    expect(submit.disabled).toBe(false)
+    await userEvent.click(submit)
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'answers', answers: { 'Colors?': 'Red, Blue', 'Size?': 'L' } })
+  })
+
+  it('question: Other needs text and posts it', async () => {
+    open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: { questions: [questionInput.questions[1]] } }))
+    const submit = screen.getByRole('button', { name: 'Submit answers' }) as HTMLButtonElement
+    await userEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    expect(submit.disabled).toBe(true)
+    await userEvent.type(screen.getByLabelText('Other answer for Size?'), 'XL')
+    await userEvent.click(submit)
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'answers', answers: { 'Size?': 'XL' } })
+  })
+
+  it('plan: renders markdown, Reject sends feedback, Approve allows', async () => {
+    open(decision({ kind: 'plan', toolName: 'ExitPlanMode', input: { plan: '# The plan\n\n- step one' } }))
+    expect(screen.getByRole('heading', { name: 'The plan' })).toBeTruthy()
+    await userEvent.type(screen.getByLabelText('Feedback for Claude'), 'too big')
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'too big' })
+    cleanup()
+    resetDecisionUi()
+    open(decision({ kind: 'plan', toolName: 'ExitPlanMode', input: { plan: 'x' } }))
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'allow' })
+  })
+
+  it('other: raw input as text, long input collapses, Decline denies', async () => {
+    const input = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i]))
+    open(decision({ kind: 'other', toolName: 'mcp__x', input }))
+    expect(document.querySelector('pre')?.textContent).not.toContain('k39')
+    await userEvent.click(screen.getByRole('button', { name: /Show all 42 lines/ }))
+    expect(document.querySelector('pre')?.textContent).toContain('k39')
+    await userEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny' })
+  })
+
+  it('disables controls while in flight and re-enables with the error on failure', async () => {
+    let reject!: (e: Error) => void
+    mockPost.mockReturnValue(new Promise((_, r) => (reject = r)))
+    open(decision({}))
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect((screen.getByRole('button', { name: 'Allow once' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Deny' }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => reject(new Error('boom')))
+    expect(screen.getByRole('alert').textContent).toBe('boom')
+    expect((screen.getByRole('button', { name: 'Allow once' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('409 shows "Already answered elsewhere" and drops the decision if no close arrives', async () => {
+    mockPost.mockRejectedValue(new ApiError(409, 'already answered or withdrawn'))
+    open(decision({}))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(screen.getByText('Already answered elsewhere')).toBeTruthy()
+    expect(useSennit.getState().decisions).toHaveLength(1)
+    await act(async () => void vi.advanceTimersByTime(3100))
+    expect(useSennit.getState().decisions).toHaveLength(0)
+  })
+
+  it('the inbox and an inline copy share in-flight state', async () => {
+    mockPost.mockReturnValue(new Promise(() => undefined))
+    const d = decision({})
+    useSennit.setState({ decisions: [d] })
+    render(
+      <>
+        <Inbox />
+        <DecisionCard decision={d} compact />
+      </>,
+    )
+    await userEvent.click(screen.getAllByRole('button', { name: 'Allow once' })[0] as HTMLElement)
+    for (const b of screen.getAllByRole('button', { name: 'Allow once' })) expect((b as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('the header link selects the session', async () => {
+    const d = decision({})
+    useSennit.setState({
+      projects: [{ id: 'p', name: 'proj', path: '/a' }],
+      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, backgroundTasks: 0 } },
+      decisions: [d],
+    })
+    render(<DecisionCard decision={d} />)
+    await userEvent.click(screen.getByRole('button', { name: 'proj · My session' }))
+    expect(useSennit.getState().selectedSessionId).toBe('s1')
+  })
+})
+
+describe('Inbox', () => {
+  it('shows the empty state', () => {
+    render(<Inbox />)
+    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+  })
+
+  it('lists decisions oldest first', () => {
+    useSennit.setState({ decisions: [decision({ id: 'a', input: { command: 'first' } }), decision({ id: 'b', input: { command: 'second' } })] })
+    render(<Inbox />)
+    expect(screen.getAllByText(/first|second/).map((e) => e.textContent)).toEqual(['first', 'second'])
+  })
+})
+
+describe('ageLabel', () => {
+  it('is relative', () => {
+    const at = Date.parse('2026-01-01T12:00:00Z')
+    expect(ageLabel('2026-01-01T11:59:40Z', at)).toBe('just now')
+    expect(ageLabel('2026-01-01T11:57:00Z', at)).toBe('3 min')
+    expect(ageLabel('2026-01-01T10:00:00Z', at)).toBe('2 h')
+  })
+})
