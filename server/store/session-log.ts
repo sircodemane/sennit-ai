@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { ClaudeState, EventEnvelope, NormalizedEvent, SessionSummary } from '../../shared/types.ts';
-import { sessionDir } from '../paths.ts';
+import { PRIVATE_DIR, PRIVATE_FILE, sessionDir } from '../paths.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 export const RAW_LOG_CAP_BYTES = 10 * 1024 * 1024;
@@ -18,7 +18,7 @@ export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'back
 export type SessionLogOptions = { onError?(err: Error, source: 'events' | 'raw'): void };
 
 function openAppend(file: string, onError: (err: Error) => void): fs.WriteStream {
-  const stream = fs.createWriteStream(file, { flags: 'a' });
+  const stream = fs.createWriteStream(file, { flags: 'a', mode: PRIVATE_FILE });
   stream.on('error', onError);
   return stream;
 }
@@ -91,7 +91,7 @@ export class SessionLog {
 
   static async create(home: string, meta: SessionMeta, opts?: SessionLogOptions): Promise<SessionLog> {
     const dir = sessionDir(home, meta.id);
-    await fsp.mkdir(dir, { recursive: true });
+    await fsp.mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
     await writeJsonAtomic(path.join(dir, 'meta.json'), meta);
     return new SessionLog(dir, meta, 0, 0, opts);
   }

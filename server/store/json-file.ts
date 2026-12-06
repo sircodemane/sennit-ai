@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { PRIVATE_DIR } from '../paths.ts';
 
 export async function readJson<T>(file: string, fallback: T): Promise<T> {
   let text: string;
@@ -32,7 +33,7 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 export async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: PRIVATE_DIR });
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await fs.writeFile(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');

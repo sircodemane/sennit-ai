@@ -39,6 +39,12 @@ describe('claimInstance', () => {
     expect(await claimInstance(nested, { pid: process.pid, port: 1, token: 't' })).toEqual({ claimed: true })
   })
 
+  it.skipIf(process.platform === 'win32')('creates the home folder 0700 (M5)', async () => {
+    const nested = path.join(home, 'new-home')
+    await claimInstance(nested, { pid: process.pid, port: 1, token: 't' })
+    expect((await fs.stat(nested)).mode & 0o777).toBe(0o700)
+  })
+
   it.skipIf(process.platform === 'win32')('writes server.json readable only by the user', async () => {
     await claimInstance(home, { pid: process.pid, port: 7373, token: 't' })
     expect((await fs.stat(file())).mode & 0o777).toBe(0o600)

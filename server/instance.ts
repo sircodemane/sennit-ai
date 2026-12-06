@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { PRIVATE_DIR } from './paths.ts'
 
 export type InstanceInfo = { pid: number; port: number; token: string }
 export type ClaimResult = { claimed: true } | { claimed: false; existing: InstanceInfo }
@@ -80,7 +81,7 @@ export async function claimInstance(
   deps: { isAlive?: (existing: InstanceInfo) => Promise<boolean> } = {},
 ): Promise<ClaimResult> {
   const file = instanceFile(home)
-  await fs.mkdir(home, { recursive: true })
+  await fs.mkdir(home, { recursive: true, mode: PRIVATE_DIR })
   for (let attempt = 0; ; attempt++) {
     if (await createExclusive(file, info)) return { claimed: true }
     const existing = await readExisting(file)

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sessionDir } from '../paths.ts';
 import { tmpHome } from '../../test/helpers.ts';
+import { writeJsonAtomic } from './json-file.ts';
 import { RAW_LOG_CAP_BYTES, SessionLog } from './session-log.ts';
 import type { SessionMeta } from './session-log.ts';
 
@@ -26,6 +27,25 @@ afterEach(async () => {
 });
 
 describe('SessionLog', () => {
+  // M5: POSIX only; Windows has no such modes.
+  it.skipIf(process.platform === 'win32')('creates the home and its folders 0700 and the log files 0600', async () => {
+    const sennitHome = path.join(home.dir, 'fresh-home');
+    const log = await SessionLog.create(sennitHome, meta());
+    log.append({ type: 'notice', level: 'info', text: 'x' });
+    log.raw('in', { x: 1 });
+    await log.close();
+    const mode = async (p: string) => (await fs.stat(p)).mode & 0o777;
+    expect(await mode(sennitHome)).toBe(0o700);
+    expect(await mode(path.join(sennitHome, 'sessions'))).toBe(0o700);
+    expect(await mode(sessionDir(sennitHome, 's1'))).toBe(0o700);
+    expect(await mode(path.join(sessionDir(sennitHome, 's1'), 'events.jsonl'))).toBe(0o600);
+    expect(await mode(path.join(sessionDir(sennitHome, 's1'), 'raw.jsonl'))).toBe(0o600);
+    const other = path.join(home.dir, 'json-home');
+    await writeJsonAtomic(path.join(other, 'sub', 'settings.json'), {});
+    expect(await mode(other)).toBe(0o700);
+    expect(await mode(path.join(other, 'sub'))).toBe(0o700);
+  });
+
   it('appends ordered envelopes and reads them back after reopen', async () => {
     const log = await SessionLog.create(home.dir, meta());
     const a = log.append({ type: 'state', state: 'running' });

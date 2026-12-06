@@ -1,6 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 
+/** Modes for Sennit's own folders and log files: only the user can read them (POSIX; Windows ignores them). */
+export const PRIVATE_DIR = 0o700;
+export const PRIVATE_FILE = 0o600;
+
 export function sennitHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.SENNIT_HOME ? path.resolve(env.SENNIT_HOME) : path.join(os.homedir(), '.sennit');
 }
