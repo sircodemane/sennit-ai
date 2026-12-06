@@ -23,19 +23,20 @@ type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 type KeyedItem = Extract<TimelineItem, { id: string }>
 
 /**
- * Folds an event log into the conversation timeline in one pass. Items with a repeated id are replaced in place;
- * items whose parent action is unknown stay at top level. Linear in the number of events.
+ * Folds an event log into the conversation timeline. Frames arrive in whatever order Claude sent them, so a child,
+ * result or task may precede its action: pass 1 creates every item (a repeated id replaces the earlier one in place),
+ * pass 2 attaches queue states, results and tasks, then places each item under its parent in first-appearance order.
+ * A parent that never appears, equals the item itself or would form a cycle leaves the item at top level.
  */
 export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
-  const top: TimelineItem[] = []
   const byId = new Map<string, KeyedItem>()
   const actions = new Map<string, ActionItem>()
+  const decisions = new Set<string>()
+  const entries: { item: TimelineItem; parentId?: string }[] = []
 
-  const place = (item: TimelineItem, parentId?: string) => {
-    const parent = parentId === undefined ? undefined : actions.get(parentId)
-    ;(parent ? parent.children : top).push(item)
-  }
+  const add = (item: TimelineItem, parentId?: string) => entries.push(parentId === undefined ? { item } : { item, parentId })
 
+  // Pass 1: create items.
   for (const { event: e } of events) {
     switch (e.type) {
       case 'user.message': {
@@ -44,13 +45,8 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         else {
           const item: KeyedItem = { kind: 'user', id: e.id, text: e.text, queue: 'queued' }
           byId.set(e.id, item)
-          top.push(item)
+          add(item)
         }
-        break
-      }
-      case 'user.queue': {
-        const item = byId.get(e.id)
-        if (item?.kind === 'user') item.queue = e.queue
         break
       }
       case 'assistant.text':
@@ -61,7 +57,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         else {
           const item: KeyedItem = { kind, id: e.id, text: e.text } as Extract<TimelineItem, { kind: 'text' | 'thinking' }>
           byId.set(e.id, item)
-          place(item, e.parentToolUseId)
+          add(item, e.parentToolUseId)
         }
         break
       }
@@ -74,8 +70,33 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
           const item: ActionItem = { kind: 'action', id: e.id, name: e.name, input: e.input, children: [] }
           actions.set(e.id, item)
           byId.set(e.id, item)
-          place(item, e.parentToolUseId)
+          add(item, e.parentToolUseId)
         }
+        break
+      }
+      case 'decision.open':
+        if (!decisions.has(e.decision.id)) {
+          decisions.add(e.decision.id)
+          add({ kind: 'decision', decisionId: e.decision.id })
+        }
+        break
+      case 'notice':
+        add({ kind: 'notice', level: e.level, text: e.text })
+        break
+      case 'turn.done':
+        add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}) })
+        break
+      default:
+        break
+    }
+  }
+
+  // Pass 2a: updates that refer to items by id, now that every item exists.
+  for (const { event: e } of events) {
+    switch (e.type) {
+      case 'user.queue': {
+        const item = byId.get(e.id)
+        if (item?.kind === 'user') item.queue = e.queue
         break
       }
       case 'tool.result': {
@@ -96,18 +117,29 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         }
         break
       }
-      case 'decision.open':
-        top.push({ kind: 'decision', decisionId: e.decision.id })
-        break
-      case 'notice':
-        top.push({ kind: 'notice', level: e.level, text: e.text })
-        break
-      case 'turn.done':
-        top.push({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}) })
-        break
       default:
         break
     }
+  }
+
+  // Pass 2b: placement. `placedUnder` holds the parents actually used, so a cycle is cut where it closes.
+  const top: TimelineItem[] = []
+  const placedUnder = new Map<string, string>()
+  const closesCycle = (id: string, parentId: string): boolean => {
+    const seen = new Set<string>()
+    for (let p: string | undefined = parentId; p !== undefined && !seen.has(p); p = placedUnder.get(p)) {
+      if (p === id) return true
+      seen.add(p)
+    }
+    return false
+  }
+  for (const { item, parentId } of entries) {
+    const parent = parentId === undefined ? undefined : actions.get(parentId)
+    const id = 'id' in item ? item.id : undefined
+    if (parent && parentId !== undefined && !(id !== undefined && closesCycle(id, parentId))) {
+      if (id !== undefined) placedUnder.set(id, parentId)
+      parent.children.push(item)
+    } else top.push(item)
   }
   return top
 }

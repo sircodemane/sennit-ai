@@ -9,6 +9,7 @@ import { useSennit } from './store.ts'
 export function useSessionEvents(id: string | null) {
   const events = useSennit((s) => (id === null ? undefined : s.events[id]))
   const [failed, setFailed] = useState<{ id: string; message: string } | null>(null)
+  const loading = useSennit((s) => id !== null && s.loading[id] === true)
   const loaded = events !== undefined
   const error = failed !== null && failed.id === id ? failed.message : null
 
@@ -21,5 +22,5 @@ export function useSessionEvents(id: string | null) {
   useEffect(() => setFailed((f) => (f !== null && f.id !== id ? null : f)), [id])
 
   const retry =useCallback(() => setFailed(null), [])
-  return { events, error, retry }
+  return { events, loading, error, retry }
 }

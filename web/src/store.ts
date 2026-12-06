@@ -8,6 +8,8 @@ export type State = {
   settings: Settings | null
   health: Health | null
   events: Record<string, EventEnvelope[]>
+  /** Sessions whose event load is in flight (the log is buffered but not yet complete). */
+  loading: Record<string, boolean>
   selectedSessionId: string | null
   view: 'main' | 'settings'
   connection: 'connecting' | 'open' | 'lost' | 'restarted'
@@ -22,6 +24,7 @@ export const initialState: State = {
   settings: null,
   health: null,
   events: {},
+  loading: {},
   selectedSessionId: null,
   view: 'main',
   connection: 'connecting',
@@ -46,6 +49,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         health: e.snapshot.health,
         // Loaded conversations may have missed events while disconnected: they are refetched when shown.
         events: {},
+        loading: {},
         selectedSessionId: state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
       }
     }
@@ -60,6 +64,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
       return {
         sessions: without(state.sessions, e.sessionId),
         events: without(state.events, e.sessionId),
+        loading: without(state.loading, e.sessionId),
         decisions: state.decisions.filter((d) => d.sessionId !== e.sessionId),
         ...(state.selectedSessionId === e.sessionId ? { selectedSessionId: null } : {}),
       }

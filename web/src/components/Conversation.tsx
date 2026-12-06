@@ -30,8 +30,7 @@ const itemKey = (items: TimelineItem[], i: number): string => {
   return 'id' in it ? it.id : `${it.kind}:${i}`
 }
 
-function Timeline({ events }: { events: EventEnvelope[] }) {
-  const items = useMemo(() => buildTimeline(events), [events])
+function Timeline({ items }: { items: TimelineItem[] }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [away, setAway] = useState(false)
@@ -96,8 +95,9 @@ function Timeline({ events }: { events: EventEnvelope[] }) {
 export function Conversation({ children }: { children?: ReactNode }) {
   const id = useSennit((s) => s.selectedSessionId)
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
-  const { events, error, retry } = useSessionEvents(id)
+  const { events, loading, error, retry } = useSessionEvents(id)
   const background = useMemo(() => (events ? latestBackgroundCount(events) : 0), [events])
+  const items = useMemo(() => (events ? buildTimeline(events) : []), [events])
 
   if (id === null || !session) {
     return (
@@ -122,10 +122,12 @@ export function Conversation({ children }: { children?: ReactNode }) {
             Try again
           </button>
         </div>
-      ) : events === undefined ? (
+      ) : events === undefined || loading ? (
         <p className="muted">Loading…</p>
+      ) : items.length === 0 ? (
+        <p className="muted">No messages yet.</p>
       ) : (
-        <Timeline key={id} events={events} />
+        <Timeline key={id} items={items} />
       )}
       {children}
     </main>

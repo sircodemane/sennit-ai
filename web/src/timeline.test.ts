@@ -62,6 +62,55 @@ describe('buildTimeline', () => {
   })
 })
 
+describe('buildTimeline out-of-order and hostile input', () => {
+  it('nests a child logged before its parent, in order of first appearance', () => {
+    const t = buildTimeline(
+      log(
+        { type: 'tool.call', id: 'c', name: 'Read', input: {}, parentToolUseId: 'a' },
+        { type: 'tool.call', id: 'a', name: 'Agent', input: {} },
+      ),
+    )
+    expect(t.map((i) => ('id' in i ? i.id : i.kind))).toEqual(['a'])
+    expect(t[0]).toMatchObject({ children: [{ id: 'c' }] })
+  })
+
+  it('attaches a result and a task that precede their call', () => {
+    const t = buildTimeline(
+      log(
+        { type: 'tool.result', id: 'a', ok: false, content: 'bad' },
+        { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'failed' },
+        { type: 'tool.call', id: 'a', name: 'Agent', input: {} },
+      ),
+    )
+    expect(t[0]).toMatchObject({ id: 'a', result: { ok: false, content: 'bad' }, task: { status: 'failed' } })
+  })
+
+  it('keeps a self-parent at top level, once', () => {
+    const t = buildTimeline(log({ type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'a' }))
+    expect(t).toHaveLength(1)
+    expect(t[0]).toMatchObject({ id: 'a', children: [] })
+  })
+
+  it('cuts a two-item cycle so each item appears exactly once and the tree is finite', () => {
+    const t = buildTimeline(
+      log(
+        { type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'b' },
+        { type: 'tool.call', id: 'b', name: 'Agent', input: {}, parentToolUseId: 'a' },
+      ),
+    )
+    const ids: string[] = []
+    const walk = (items: typeof t) => items.forEach((i) => { if (i.kind === 'action') { ids.push(i.id); walk(i.children) } })
+    walk(t)
+    expect(ids.sort()).toEqual(['a', 'b'])
+    expect(() => JSON.stringify(t)).not.toThrow()
+  })
+
+  it('dedupes a repeated decision.open', () => {
+    const d = { id: 'd1', sessionId: 's', createdAt: 't', kind: 'gate', toolName: 'Bash', input: {} } as const
+    expect(buildTimeline(log({ type: 'decision.open', decision: d }, { type: 'decision.open', decision: d }))).toHaveLength(1)
+  })
+})
+
 describe('actionSummary', () => {
   it('picks the command, path, description or first string', () => {
     expect(actionSummary('Bash', { command: 'git status' })).toBe('git status')

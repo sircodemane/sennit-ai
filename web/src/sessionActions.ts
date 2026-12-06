@@ -23,8 +23,13 @@ export async function loadEvents(id: string, onError?: (message: string) => void
   if (useSennit.getState().events[id] !== undefined) return
   const token = Symbol(id)
   currentLoad.set(id, token)
-  useSennit.setState((s) => ({ events: { ...s.events, [id]: [] } }))
+  useSennit.setState((s) => ({ events: { ...s.events, [id]: [] }, loading: { ...s.loading, [id]: true } }))
   const isCurrent = () => currentLoad.get(id) === token
+  // Only the current load clears the flag: a newer load for the same session owns it.
+  const done = (s: ReturnType<typeof useSennit.getState>) => {
+    const { [id]: _loading, ...loading } = s.loading
+    return { loading }
+  }
   try {
     const fetched = await get<EventEnvelope[]>(`/api/sessions/${encodeURIComponent(id)}/events`)
     if (!isCurrent()) return
@@ -32,7 +37,7 @@ export async function loadEvents(id: string, onError?: (message: string) => void
     useSennit.setState((s) => {
       const buffered = s.events[id]
       // undefined: the session was removed or a snapshot cleared the buffer; the next load starts over.
-      return buffered === undefined ? {} : { events: { ...s.events, [id]: mergeEvents(fetched, buffered) } }
+      return buffered === undefined ? done(s) : { ...done(s), events: { ...s.events, [id]: mergeEvents(fetched, buffered) } }
     })
   } catch (err) {
     if (!isCurrent()) return
@@ -41,7 +46,7 @@ export async function loadEvents(id: string, onError?: (message: string) => void
     onError?.(errorMessage(err))
     useSennit.setState((s) => {
       const { [id]: _failed, ...rest } = s.events
-      return { events: rest }
+      return { ...done(s), events: rest }
     })
   }
 }

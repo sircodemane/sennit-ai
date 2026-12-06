@@ -127,6 +127,23 @@ describe('Conversation', () => {
     expect(screen.getByText('Answered or withdrawn')).toBeTruthy()
   })
 
+  it('shows Loading… while the load is in flight and "No messages yet." once loaded empty', async () => {
+    let resolve!: (v: EventEnvelope[]) => void
+    mockGet.mockReturnValue(new Promise((r) => (resolve = r)))
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1' })
+    render(<Conversation />)
+    expect(await screen.findByText('Loading…')).toBeTruthy()
+    expect(screen.queryByText('No messages yet.')).toBeNull()
+    resolve([])
+    expect(await screen.findByText('No messages yet.')).toBeTruthy()
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
+
+  it('renders a self-parented action without recursing forever', () => {
+    show([{ type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'a' }])
+    expect(screen.getAllByRole('button', { name: /Agent\(/ })).toHaveLength(1)
+  })
+
   it('shows the load error with a working Try again', async () => {
     mockGet.mockRejectedValueOnce(new Error('boom')).mockResolvedValue([])
     useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1' })
