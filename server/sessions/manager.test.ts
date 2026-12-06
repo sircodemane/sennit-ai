@@ -153,6 +153,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     const busy = await h.manager.create(h.request({ prompt: 'two' }))
     await h.stateIs(busy.id, 'working')
     expect(h.manager.workingCount()).toBe(1)
+    h.manager.markViewed(done.id)
 
     await h.manager.shutdown()
     expect(() => h.manager.send(done.id, 'late', 'next')).toThrow('Sennit is shutting down')
@@ -216,6 +217,13 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect((await h.userFrames(1)).map((f) => [f.message.content, f.priority])).toEqual([['first', 'next'], ['second', 'later']])
   })
 
+  it('reports Claude exiting during start-up as one line plus the stderr tail', async () => {
+    const h = await setup(['startup-crash.json'])
+    const created = await h.manager.create(h.request({ prompt: 'hi' }))
+    const failed = await h.stateIs(created.id, 'error')
+    expect(failed.error).toBe('Claude exited during start-up (code 1): first line\nlast line')
+  })
+
   it('sleeps an idle session after the idle time, but not one with background tasks or an open decision', async () => {
     const h = await setup(['turn.json', 'background.json', 'decision-idle.json'])
     const idle = await h.manager.create(h.request({ prompt: 'a' }))
@@ -227,8 +235,9 @@ describe('SessionManager', { timeout: 60_000 }, () => {
       && e.envelope.event.type === 'state' && e.envelope.event.state === 'idle'), 'decision session idle')
     expect(h.manager.get(dec.id)?.state).toBe('needs_you')
 
+    h.manager.markViewed(idle.id)
     await h.manager.tick(Date.now() + 29 * MINUTE)
-    expect(h.manager.get(idle.id)?.state).toBe('done_unread')
+    expect(h.manager.get(idle.id)?.state).toBe('idle')
 
     await h.manager.tick(Date.now() + 31 * MINUTE)
     expect(h.manager.get(idle.id)).toMatchObject({ state: 'asleep' })
@@ -236,6 +245,72 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(h.manager.get(bg.id)?.state).toBe('done_unread')
     expect(h.manager.get(dec.id)?.state).toBe('needs_you')
     expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+  })
+
+  it('keeps a finished turn unread through sleep and restart until viewed', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'a' }))
+    await h.stateIs(created.id, 'done_unread')
+    await h.manager.tick(Date.now() + 31 * MINUTE)
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+    expect(h.manager.get(created.id)?.state).toBe('done_unread') // asleep, but the turn is still unread
+    await h.manager.shutdown()
+
+    const h2 = await setup(['turn.json'], { home: h.home })
+    await h2.manager.load()
+    expect(h2.manager.get(created.id)?.state).toBe('done_unread')
+    h2.manager.markViewed(created.id)
+    expect(h2.manager.get(created.id)?.state).toBe('asleep')
+    await h2.manager.shutdown()
+
+    const h3 = await setup(['turn.json'], { home: h.home })
+    await h3.manager.load()
+    expect(h3.manager.get(created.id)?.state).toBe('asleep')
+  })
+
+  it('does not sleep a session with a start in flight or queued messages', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request())
+    const id = h.manager.send(created.id, 'hello', 'next')
+    await h.manager.tick(Date.now() + 31 * MINUTE)
+    expect(h.manager.get(created.id)?.state).toBe('starting')
+    await h.stateIs(created.id, 'done_unread')
+    expect((await h.userFrames(0)).map((f) => f.uuid)).toEqual([id])
+  })
+
+  it('cancels, visibly, a prompt still queued when Sennit shuts down during start-up', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'never sent' }))
+    expect(h.manager.workingCount()).toBe(1) // starting counts, so quitting asks first
+    await h.manager.shutdown()
+    expect((await h.userFrames(0))).toEqual([])
+
+    const h2 = await setup(['turn.json'], { home: h.home })
+    await h2.manager.load()
+    expect(h2.manager.get(created.id)).toMatchObject({ state: 'asleep', interruptedByShutdown: true })
+    const log = (await h2.manager.events(created.id)).map((e) => e.event)
+    const prompt = log.find((e) => e.type === 'user.message')
+    expect(prompt).toMatchObject({ text: 'never sent' })
+    expect(log).toContainEqual({ type: 'user.queue', id: (prompt as { id: string }).id, queue: 'cancelled' })
+  })
+
+  it('cancels, visibly, messages queued behind a refused start when Sennit shuts down', async () => {
+    const h = await setup(['refuse-no-block.json'])
+    const created = await h.manager.create(h.request({ prompt: 'first' }))
+    await h.stateIs(created.id, 'error')
+    expect(h.manager.workingCount()).toBe(1) // the queued prompt counts
+    await h.manager.shutdown()
+
+    const h2 = await setup(['turn.json'], { home: h.home })
+    await h2.manager.load()
+    expect(h2.manager.get(created.id)).toMatchObject({ state: 'asleep', interruptedByShutdown: true })
+    const log = (await h2.manager.events(created.id)).map((e) => e.event)
+    const first = log.find((e) => e.type === 'user.message') as { id: string }
+    expect(log).toContainEqual({ type: 'user.queue', id: first.id, queue: 'cancelled' })
+
+    h2.manager.send(created.id, 'second', 'next')
+    await h2.stateIs(created.id, 'done_unread')
+    expect((await h2.userFrames(0)).map((f) => f.message.content)).toEqual(['second'])
   })
 
   it('counts working and needs_you sessions as working', async () => {
@@ -297,7 +372,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
   })
 
   it('shows a log write failure as an error and keeps the session usable', async () => {
-    const onErrors: Array<(err: Error) => void> = []
+    const onErrors: Array<(err: Error, source: 'events' | 'raw') => void> = []
     const create = SessionLog.create.bind(SessionLog)
     vi.spyOn(SessionLog, 'create').mockImplementation((home, meta, opts) => {
       if (opts?.onError) onErrors.push(opts.onError)
@@ -307,8 +382,17 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     const created = await h.manager.create(h.request({ prompt: 'one' }))
     await h.stateIs(created.id, 'done_unread')
 
-    // The log's stream reports a failed write.
-    onErrors[0](new Error('ENOSPC: no space left on device'))
+    // The raw debug log failing is a warning in the conversation (once), not a session error.
+    onErrors[0](new Error('EPERM: operation not permitted'), 'raw')
+    onErrors[0](new Error('EPERM: operation not permitted'), 'raw')
+    expect(h.manager.get(created.id)?.state).toBe('done_unread')
+    const warnings = (await h.manager.events(created.id)).filter((e) => e.event.type === 'notice')
+    expect(warnings.map((e) => e.event)).toEqual([
+      { type: 'notice', level: 'warning', text: "Sennit could not write this session's debug log: EPERM: operation not permitted" },
+    ])
+
+    // The event log's stream reports a failed write.
+    onErrors[0](new Error('ENOSPC: no space left on device'), 'events')
     const failed = h.manager.get(created.id)!
     expect(failed).toMatchObject({ state: 'error', error: "Sennit could not write this session's log: ENOSPC: no space left on device" })
     expect(h.events.at(-1)).toEqual({ type: 'session.updated', session: failed })
@@ -326,6 +410,6 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     vi.mocked(SessionLog.prototype.append).mockRestore()
     h.manager.send(created.id, 'three', 'next')
     expect(h.manager.get(created.id)?.error).toBeUndefined()
-    expect(h.manager.get(created.id)?.state).toBe('done_unread')
+    expect(h.manager.get(created.id)?.state).toBe('idle') // sending also marks the finished turn read
   })
 })

@@ -9,7 +9,8 @@ describe('deriveState', () => {
   const cases: Array<[string, Partial<Input>, SessionState]> = [
     ['error beats everything', { error: 'boom', starting: true, hasProcess: false, openDecisions: 2, claudeState: 'running', unread: true }, 'error'],
     ['starting beats asleep and the rest', { starting: true, hasProcess: false, openDecisions: 1, claudeState: 'running' }, 'starting'],
-    ['no process is asleep, whatever was open or unread', { hasProcess: false, openDecisions: 1, unread: true }, 'asleep'],
+    ['no process and read is asleep, whatever was open', { hasProcess: false, openDecisions: 1 }, 'asleep'],
+    ['no process and unread is done_unread', { hasProcess: false, openDecisions: 1, unread: true }, 'done_unread'],
     ['open decisions need you, even while running', { openDecisions: 1, claudeState: 'running', unread: true }, 'needs_you'],
     ['running is working', { claudeState: 'running', unread: true }, 'working'],
     ['requires_action is working', { claudeState: 'requires_action' }, 'working'],

@@ -1,0 +1,8 @@
+{
+  "noInitReply": true,
+  "steps": [
+    { "stderr": "first line" },
+    { "stderr": "last line" },
+    { "exit": 1 }
+  ]
+}

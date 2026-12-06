@@ -10,9 +10,12 @@ export const RAW_LOG_CAP_BYTES = 10 * 1024 * 1024;
 export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'backgroundTasks'> & {
   lastClaudeState?: ClaudeState;
   wasWorking?: boolean;
+  /** A turn finished since the session was last viewed. */
+  unread?: boolean;
 };
 
-export type SessionLogOptions = { onError?(err: Error): void };
+/** `source` says which file failed: the event log (the conversation) or the raw debug log. */
+export type SessionLogOptions = { onError?(err: Error, source: 'events' | 'raw'): void };
 
 function openAppend(file: string, onError: (err: Error) => void): fs.WriteStream {
   const stream = fs.createWriteStream(file, { flags: 'a' });
@@ -62,7 +65,7 @@ export class SessionLog {
   private closing: Promise<void> | null = null;
   private failure: Error | null = null;
   private rawFailed = false;
-  private readonly onError: ((err: Error) => void) | undefined;
+  private readonly onError: ((err: Error, source: 'events' | 'raw') => void) | undefined;
 
   private constructor(dir: string, meta: SessionMeta, seq: number, rawBytes: number, opts?: SessionLogOptions) {
     this.onError = opts?.onError;
@@ -77,13 +80,13 @@ export class SessionLog {
   private failEvents(err: Error): void {
     if (this.failure) return;
     this.failure = err;
-    this.onError?.(err);
+    this.onError?.(err, 'events');
   }
 
   private failRaw(err: Error): void {
     if (this.rawFailed) return;
     this.rawFailed = true;
-    this.onError?.(err);
+    this.onError?.(err, 'raw');
   }
 
   static async create(home: string, meta: SessionMeta, opts?: SessionLogOptions): Promise<SessionLog> {
@@ -169,7 +172,7 @@ export class SessionLog {
       await fsp.rm(old, { force: true });
       await fsp.rename(current, old);
     } catch (err) {
-      this.onError?.(err as Error); // report, then keep logging rather than losing frames
+      this.onError?.(err as Error, 'raw'); // report, then keep logging rather than losing frames
     }
     this.rawBytes = 0;
     this.rawStream = openAppend(current, (e) => this.failRaw(e));

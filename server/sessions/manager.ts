@@ -47,11 +47,14 @@ type Session = {
   queue: Queued[]
   claudeState?: ClaudeState
   backgroundTasks: number
+  /** A turn finished since the session was last viewed (kept in meta, so it survives sleep and restart). */
   unread: boolean
   /** Claude refused to start or stopped unexpectedly. Cleared by the next send or a successful start. */
   error?: string
-  /** This session's log could not be written. Cleared by the next send. */
+  /** This session's event log could not be written. Cleared by the next send. */
   logError?: string
+  /** The raw debug log failed and a warning was shown. */
+  rawWarned: boolean
   interrupted: boolean
   /** Last activity (send or Claude event), for sleeping idle sessions. */
   lastActive: number
@@ -74,6 +77,13 @@ function titleFrom(prompt: string | undefined): string {
 function startError(err: unknown): string {
   if (!(err instanceof StartupRefused)) return message(err)
   const detail = err.detail.trim()
+  if (err.reason === 'exited') {
+    // The message ends with the tail's last line: give one line, then the whole tail once.
+    if (!detail) return err.message
+    const last = detail.split('\n').pop() ?? ''
+    const base = err.message.endsWith(`: ${last}`) ? err.message.slice(0, -(last.length + 2)) : err.message
+    return `${base}: ${detail}`
+  }
   return detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message
 }
 
@@ -96,12 +106,14 @@ export class SessionManager {
       if (this.sessions.has(id)) continue
       let log: SessionLog
       try {
-        log = await SessionLog.open(this.deps.home, id, { onError: (err) => this.onLogError(id, err) })
+        log = await SessionLog.open(this.deps.home, id, { onError: (err, source) => this.onLogError(id, err, source) })
       } catch (err) {
         console.warn(`Sennit skipped session ${id}: ${message(err)}`)
         continue
       }
-      this.track(log).interrupted = log.meta.wasWorking === true
+      const s = this.track(log)
+      s.interrupted = log.meta.wasWorking === true
+      s.unread = log.meta.unread === true
     }
   }
 
@@ -136,9 +148,9 @@ export class SessionManager {
       id: randomUUID(), projectId: req.projectId, title: titleFrom(req.prompt), cwd: req.cwd, model: req.model, ...effort,
       permissionMode: req.permissionMode, createdAt: now, lastActiveAt: now,
     }
-    const log = await SessionLog.create(this.deps.home, meta, { onError: (err) => this.onLogError(meta.id, err) })
+    const log = await SessionLog.create(this.deps.home, meta, { onError: (err, source) => this.onLogError(meta.id, err, source) })
     if (this.closing) {
-      await log.close().catch(() => {})
+      await log.delete()
       this.assertOpen()
     }
     const s = this.track(log)
@@ -162,6 +174,10 @@ export class SessionManager {
     if (s.interrupted) {
       s.interrupted = false
       patch.wasWorking = false
+    }
+    if (s.unread) {
+      s.unread = false
+      patch.unread = false
     }
     this.save(s, patch)
     this.record(s, { type: 'user.message', id: messageId, text, mode })
@@ -193,7 +209,10 @@ export class SessionManager {
 
   markViewed(id: string): void {
     const s = this.must(id)
-    s.unread = false
+    if (s.unread) {
+      s.unread = false
+      this.save(s, { unread: false })
+    }
     this.publish(s)
   }
 
@@ -244,8 +263,11 @@ export class SessionManager {
     await Promise.all(stops)
   }
 
+  /** Sessions a quit would interrupt: working, waiting on you, starting, or holding messages not yet sent. */
   workingCount(): number {
-    return this.list().filter((s) => s.state === 'working' || s.state === 'needs_you').length
+    let n = 0
+    for (const s of this.sessions.values()) if (this.isBusy(s)) n++
+    return n
   }
 
   /** Stop every Claude (including ones still starting), remembering which were mid-turn. Idempotent. */
@@ -257,18 +279,29 @@ export class SessionManager {
 
   // --- internals ---
 
+  /**
+   * Messages still queued here are not re-sent after a restart (that could surprise the user hours later): they are
+   * logged as cancelled, so the conversation shows them as not sent, and the session is marked interrupted.
+   */
   private async stopForShutdown(s: Session): Promise<void> {
+    const busy = this.isBusy(s)
     if (s.starting) await s.starting
+    for (const m of s.queue.splice(0)) this.record(s, { type: 'user.queue', id: m.id, queue: 'cancelled' })
+    if (busy) this.save(s, { wasWorking: true })
     const conn = s.conn
     if (conn) {
-      if (s.claudeState === 'running' || s.claudeState === 'requires_action' || this.deps.inbox.countFor(s.id) > 0) {
-        this.save(s, { wasWorking: true })
-      }
       s.stopping = conn
       await conn.stop()
     }
     await s.metaWrite
     await s.log.close().catch(() => {}) // a failed flush was already reported through onError
+  }
+
+  /** Working, waiting on a decision, starting, or holding messages not yet written to Claude. */
+  private isBusy(s: Session): boolean {
+    if (s.starting || s.queue.length > 0) return true
+    if (!s.conn) return false
+    return s.claudeState === 'running' || s.claudeState === 'requires_action' || this.deps.inbox.countFor(s.id) > 0
   }
 
   private assertOpen(): void {
@@ -283,7 +316,7 @@ export class SessionManager {
 
   private track(log: SessionLog): Session {
     const s: Session = {
-      id: log.meta.id, log, queue: [], backgroundTasks: 0, unread: false, interrupted: false,
+      id: log.meta.id, log, queue: [], backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
     }
     this.sessions.set(s.id, s)
@@ -291,7 +324,7 @@ export class SessionManager {
   }
 
   private summary(s: Session): SessionSummary {
-    const { lastClaudeState: _l, wasWorking: _w, error: _e, interruptedByShutdown: _i, ...meta } = s.log.meta
+    const { lastClaudeState: _l, wasWorking: _w, unread: _u, error: _e, interruptedByShutdown: _i, ...meta } = s.log.meta
     const openDecisions = this.deps.inbox.countFor(s.id)
     const error = s.error ?? s.logError
     const summary: SessionSummary = {
@@ -330,9 +363,14 @@ export class SessionManager {
     this.deps.broadcast({ type: 'session.event', sessionId: s.id, envelope })
   }
 
-  private onLogError(id: string, err: Error): void {
+  /** Event-log failures are session errors. The raw log is for debugging only: warn once in the conversation. */
+  private onLogError(id: string, err: Error, source: 'events' | 'raw'): void {
     const s = this.sessions.get(id)
-    if (s) this.logFailed(s, err)
+    if (!s) return
+    if (source !== 'raw') return this.logFailed(s, err)
+    if (s.rawWarned) return
+    s.rawWarned = true
+    this.record(s, { type: 'notice', level: 'warning', text: `Sennit could not write this session's debug log: ${message(err)}` })
   }
 
   private logFailed(s: Session, err: unknown): void {
@@ -461,7 +499,7 @@ export class SessionManager {
           break
         case 'turn.done':
           s.unread = true
-          this.save(s, { lastActiveAt: new Date(s.lastActive).toISOString() })
+          this.save(s, { lastActiveAt: new Date(s.lastActive).toISOString(), unread: true })
           break
         case 'decision.open': {
           const id = e.decision.id
