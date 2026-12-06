@@ -16,18 +16,26 @@ Use a scratch git project. Note the Claude Code version and the OS at the top of
 - [ ] `next` (#8). Do: while Claude works on a multi-step task, send a message with Send next. / See: it is folded into the running turn at the next tool step and one result comes back.
 - [ ] `now` (#9). Do: while a long command runs, use interrupt-and-send. / See: the command is cancelled, the turn ends, and your message runs as a new turn.
 - [ ] `later` (#10). Do: while Claude works, send a message with Send later. / See: it waits, then runs as its own turn after the current one.
-- [ ] Queued chips (#11). Do: send two messages while Claude is busy. / See: each shows a queued chip, then started, then done as its turn runs; cancelling a queued one removes it.
-- [ ] Resume after restart (#12). Do: finish a turn, quit Sennit, start it again, open the session and send "What did I ask first?". / See: the full old history is drawn from Sennit's log, the status is asleep, and Claude's answer shows it remembers (start-up may take about 10 seconds).
-- [ ] Model list (#13). Do: open the new-session dialog. / See: the models and effort levels Claude reports; after a first session they are also listed when no session is running.
+- [ ] Queued chips (#11). Do: send two messages while Claude is busy. / See: each shows a queued chip, then started, then done as its turn runs.
+- [ ] Cancel a queued message. Do: send a message with Send later while Claude is busy, then cancel its chip before it starts. / See: the chip goes away and the message never runs.
+- [ ] Resume after restart (#12). Do: finish a turn and open the session so it is no longer unread, then quit Sennit, start it again, open the session and send "What did I ask first?". / See: the full old history is drawn from Sennit's log, the status is asleep before you send, and Claude's answer shows it remembers (start-up may take about 10 seconds).
+- [ ] Model list (#13). Do: open the new-session dialog. / See: the models and effort levels Claude reports.
+- [ ] Model list with no session running. Do: after a first session has started, quit every session (or restart Sennit) and open the new-session dialog. / See: the models are still listed, from Sennit's cache.
 - [ ] Status dot (#14). Do: watch one session through a turn that asks for approval. / See: working, then needs you while a card is open, then done (unread) at the end, then idle after you view it.
 - [ ] Notices (#15). Do: leave a session idle for a minute and watch for any notice (for example an auto-update message). / See: any notice shows as one plain line without escape characters. If none appears, write that down; the trigger has never been reproduced.
 - [ ] Version and account (#16). Do: open Settings. / See: the Claude Code version, the account email, and no warning at the supported version. With `claudePath` pointed at an older Claude, a "too old" message and no new sessions.
-- [ ] Gate fails closed (#19). Do: start a gate (for example `git push`) and, while the card is open, kill the Sennit process (Ctrl+C twice, or end the process). / See: after about 30 seconds the call is blocked and the push does not run. Check `git log origin` or the remote: nothing was pushed.
+- [ ] Gate fails closed when the hook times out (#19). Do: with a `git push` gate set, ask Claude to run `git push`, and stop Sennit's process right after sending, **before** the gate hook is answered: on macOS or Linux `kill -STOP <sennit pid>`; on Windows start Sennit under `node --inspect` and pause it in the debugger (or suspend it in Process Explorer). Keep it stopped for a minute, then resume it (`kill -CONT <pid>`, or resume the debugger). / See: about 30 seconds after Claude asked, the call is blocked (Claude reports the hook failed) and the push did not run. Check `git log origin` or the remote: nothing was pushed.
+- [ ] stdin EOF while a card is open. Do: start a gate (for example `git push`) and, while the card is open, end the Sennit process (Ctrl+C twice, or end the process). / See: the push does not run. Check `git log origin` or the remote: nothing was pushed.
 - [ ] Card left open 10 minutes (#20). Do: leave a permission or gate card unanswered for 10 minutes, then Allow it. / See: the card stays, no error or retry happens, and after Allow the tool runs and the turn finishes.
 
-## Open question: skill shell commands
+## Skill shell commands (R16)
 
-- [ ] Skill `!` commands and gates. Do: create a skill whose body runs a shell command with the `!` syntax (for example a `git push --dry-run`), add a gate rule that covers it, and run the skill in a Sennit session. / See: whether a gate card appears (`PreToolUse` sees the command) or the command runs without one. Write the answer in the release notes. If no card appears, file this as the first part 1 follow-up: register `PreSkillShellCommand` in the initialize hooks with the same gate.
+Sennit registers its gate for `PreSkillShellCommand` too. A skill's `!` command has no approval prompt, so an ask rule denies it like a block rule does.
+
+- [ ] Sessions start. Do: start any session. / See: it starts; Claude accepts the `PreSkillShellCommand` hook (a refusal would show as a start-up error naming the hook).
+- [ ] Block rule. Do: create a skill whose body runs `!git push --dry-run`, add a personal gate `shell` / `git push` = block, and run the skill in a Sennit session. / See: the command does not run; a notice in the conversation names the skill, the command and the rule.
+- [ ] Ask rule. Do: the same with the rule set to ask. / See: the command does not run, and the notice says skill commands can't be approved interactively and an allow rule is needed.
+- [ ] Allow. Do: add a project rule `shell` / `git push --dry-run` = allow (or remove the rule) and run the skill again. / See: the command runs and no notice appears.
 
 ## macOS
 
