@@ -374,7 +374,7 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
     const name = programName(p.text);
     if (name === 'sudo') {
       a = stripOptions(rest, PS_SUDO, out); // Windows sudo
-      call = false;
+      call = true; // what follows sudo is a command name, never an expression statement
       continue;
     }
     const dynamicArgs = rest.some((w) => w.expands);

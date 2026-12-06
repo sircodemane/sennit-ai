@@ -627,7 +627,7 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
       }
       case 'powershell':
       case 'pwsh':
-        powershellArgs(rest, piped, out, depth);
+        powershellArgs(rest, piped || stdin, out, depth);
         break;
       case 'cmd':
         cmdExe(rest, out, depth);

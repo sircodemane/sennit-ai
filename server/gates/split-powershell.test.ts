@@ -95,6 +95,8 @@ const rows: Row[] = [
   { name: 'sudo', cmd: 'sudo git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'sudo --inline', cmd: 'sudo --inline git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'unknown sudo option', cmd: 'sudo -Z git push', unclear: 'partial' },
+  { name: 'sudo with variable program', cmd: 'sudo $git push', unclear: 'partial', noProgram: ['$git'] },
+  { name: 'sudo with parenthesized program', cmd: 'sudo (git) push', unclear: 'partial' },
   { name: 'piped into bash', cmd: 'echo x | bash', unclear: 'partial' },
 
   // dynamicArgs (ruling R9)

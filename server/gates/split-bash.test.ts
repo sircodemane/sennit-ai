@@ -119,6 +119,8 @@ const rows: Row[] = [
   { name: 'powershell encoded from bash', cmd: 'powershell.exe -NoProfile -EncodedCommand ZwBpAHQA', unclear: 'opaque' },
   { name: 'powershell -Command from bash', cmd: 'powershell -Command "git push"', contains: [['git', 'push']] },
   { name: 'pwsh path from bash', cmd: "/usr/bin/pwsh -c 'git push'", contains: [['git', 'push']] },
+  { name: 'heredoc into powershell', cmd: 'powershell <<EOF\ngit push\nEOF', unclear: 'partial' },
+  { name: 'file redirect into pwsh', cmd: 'pwsh -NoProfile < x.ps1', unclear: 'partial' },
   { name: 'cmd //c', cmd: 'cmd //c git push', unclear: 'partial', contains: [['git', 'push']] },
   { name: 'cmd /c attached', cmd: 'cmd.exe /cgit push', unclear: 'partial', contains: [['git', 'push']] },
 
