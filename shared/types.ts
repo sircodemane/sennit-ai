@@ -1,0 +1,83 @@
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
+export const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
+export type SendMode = 'next' | 'now' | 'later'
+export type ClaudeState = 'running' | 'requires_action' | 'idle'
+export type SessionState = 'starting' | 'working' | 'needs_you' | 'done_unread' | 'idle' | 'asleep' | 'error'
+export type NoticeLevel = 'info' | 'notice' | 'suggestion' | 'warning' | 'error'
+
+export type AccountInfo = { email?: string; organization?: string; subscriptionType?: string }
+export type ModelInfo = { value: string; displayName: string; description?: string; supportedEffortLevels?: string[] }
+
+export type NormalizedEvent =
+  | { type: 'session.ready'; claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
+  | { type: 'session.info'; claudeSessionId: string; model: string; permissionMode: string; cwd: string }
+  | { type: 'state'; state: ClaudeState }
+  | { type: 'user.message'; id: string; text: string; mode: SendMode }
+  | { type: 'user.queue'; id: string; queue: 'queued' | 'started' | 'done' | 'cancelled' }
+  | { type: 'assistant.text'; id: string; text: string; parentToolUseId?: string }
+  | { type: 'assistant.thinking'; id: string; text: string; parentToolUseId?: string }
+  | { type: 'tool.call'; id: string; name: string; input: unknown; parentToolUseId?: string }
+  | { type: 'tool.result'; id: string; ok: boolean; content: string; truncated?: boolean }
+  | { type: 'task'; taskId: string; toolUseId?: string; kind: string; status: string; description?: string; summary?: string }
+  | { type: 'background'; tasks: { id: string; description: string }[] }
+  | { type: 'decision.open'; decision: Decision }
+  | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn' }
+  | { type: 'notice'; level: NoticeLevel; text: string; key?: string }
+  | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number }
+  | { type: 'session.exited'; code: number | null; reason: string }
+
+export type EventEnvelope = { seq: number; at: string; event: NormalizedEvent }
+
+export type GateAction = 'allow' | 'ask' | 'block'
+export type GateRule = { id: string; tool: string; pattern?: string; action: GateAction }
+export type GateVerdict = { action: GateAction; rule?: GateRule; unclear?: boolean }
+
+export type DecisionKind = 'permission' | 'gate' | 'question' | 'plan' | 'other'
+export type Decision = {
+  id: string; sessionId: string; createdAt: string; kind: DecisionKind
+  toolName: string; input: Record<string, unknown>; reason?: string
+  gateRule?: GateRule
+  suggestions?: unknown[]          // Claude's permission_suggestions, returned unchanged
+  suggestionLabel?: string         // e.g. "saved to .claude/settings.local.json"; absent = no "always allow"
+}
+export type DecisionAnswer =
+  | { kind: 'allow'; alwaysAllow?: boolean }
+  | { kind: 'deny'; message?: string }
+  | { kind: 'answers'; answers: Record<string, string> }   // question text -> label; multi-select comma-separated
+
+export type ProjectInfo = { id: string; name: string; path: string; gitRoot?: string; branch?: string }
+export type NewSessionDefaults = { model: string; effort?: string; permissionMode: PermissionMode }
+export type NewSessionRequest = { projectId: string; cwd: string; model: string; effort?: string; permissionMode: PermissionMode; prompt?: string }
+export type SessionSummary = {
+  id: string; projectId: string; title: string; cwd: string; model: string; effort?: string
+  permissionMode: PermissionMode; claudeSessionId?: string; createdAt: string; lastActiveAt: string
+  state: SessionState; openDecisions: number; backgroundTasks: number
+  interruptedByShutdown?: boolean; error?: string
+}
+
+export type Settings = {
+  gates: { personal: GateRule[]; projects: Record<string, GateRule[]> }
+  defaults: Record<string, NewSessionDefaults>      // by project id
+  notifications: { desktop: boolean }
+  sleepAfterMinutes: number
+  claudePath: string | null
+  cache: { models: ModelInfo[] | null; account: AccountInfo | null; cliVersion: string | null }
+}
+
+export type Health = {
+  claude: { status: 'ok' | 'newer' | 'too_old' | 'missing'; path?: string; version?: string; message: string }
+  account: AccountInfo | null
+  store: { path: string; writable: boolean }
+}
+
+export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health }
+export type ServerEvent =
+  | { type: 'snapshot'; snapshot: Snapshot }
+  | { type: 'session.event'; sessionId: string; envelope: EventEnvelope }
+  | { type: 'session.updated'; session: SessionSummary }
+  | { type: 'session.removed'; sessionId: string }
+  | { type: 'projects'; projects: ProjectInfo[] }
+  | { type: 'decision.opened'; decision: Decision }
+  | { type: 'decision.closed'; id: string }
+  | { type: 'settings'; settings: Settings }
+  | { type: 'health'; health: Health }

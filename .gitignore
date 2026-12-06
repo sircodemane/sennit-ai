@@ -9,3 +9,5 @@ spikes/stream-json/sandbox/
 
 # Git worktrees for isolated work
 .claude/worktrees/
+dist/
+coverage/
