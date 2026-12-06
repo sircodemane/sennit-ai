@@ -1,0 +1,122 @@
+import { describe, it, expect } from 'vitest'
+import { translateFrame, MAX_TOOL_RESULT_CHARS } from './translate.ts'
+
+describe('translateFrame', () => {
+  it('system/init -> session.info', () => {
+    expect(translateFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'm', permissionMode: 'default', cwd: '/w' }))
+      .toEqual([{ type: 'session.info', claudeSessionId: 's1', model: 'm', permissionMode: 'default', cwd: '/w' }])
+  })
+  it('session_state_changed -> state', () => {
+    expect(translateFrame({ type: 'system', subtype: 'session_state_changed', state: 'running' }))
+      .toEqual([{ type: 'state', state: 'running' }])
+  })
+  it('command_lifecycle -> user.queue, completed maps to done', () => {
+    expect(translateFrame({ type: 'command_lifecycle', command_uuid: 'c1', state: 'completed' }))
+      .toEqual([{ type: 'user.queue', id: 'c1', queue: 'done' }])
+    expect(translateFrame({ type: 'command_lifecycle', command_uuid: 'c1', state: 'queued' }))
+      .toEqual([{ type: 'user.queue', id: 'c1', queue: 'queued' }])
+  })
+  it('assistant blocks in order with ids and parent', () => {
+    const out = translateFrame({
+      type: 'assistant', uuid: 'u1', parent_tool_use_id: 'p1',
+      message: { content: [
+        { type: 'thinking', thinking: 'hmm' },
+        { type: 'text', text: 'hi **x**\n\u001b[31mred\u001b[0m' },
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } },
+      ] },
+    })
+    expect(out).toEqual([
+      { type: 'assistant.thinking', id: 'u1:0', text: 'hmm', parentToolUseId: 'p1' },
+      { type: 'assistant.text', id: 'u1:1', text: 'hi **x**\nred', parentToolUseId: 'p1' },
+      { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'ls' }, parentToolUseId: 'p1' },
+    ])
+  })
+  it('assistant with null parent omits parentToolUseId; thinking defaults to empty', () => {
+    const out = translateFrame({ type: 'assistant', uuid: 'u', parent_tool_use_id: null, message: { content: [{ type: 'thinking' }] } })
+    expect(out).toEqual([{ type: 'assistant.thinking', id: 'u:0', text: '' }])
+  })
+  it('assistant text keeps control characters other than ANSI', () => {
+    const out = translateFrame({ type: 'assistant', uuid: 'u', message: { content: [{ type: 'text', text: 'a\tb\u0007' }] } })
+    expect(out).toEqual([{ type: 'assistant.text', id: 'u:0', text: 'a\tb\u0007' }])
+  })
+  it('user tool_result -> tool.result (string, arrays, error)', () => {
+    const out = translateFrame({
+      type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 't1', content: 'ok\u001b[0m' },
+        { type: 'tool_result', tool_use_id: 't2', is_error: true, content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }, { type: 'doc' }] },
+      ] },
+    })
+    expect(out).toEqual([
+      { type: 'tool.result', id: 't1', ok: true, content: 'ok' },
+      { type: 'tool.result', id: 't2', ok: false, content: 'a\n[image]\nb\n[doc]' },
+    ])
+  })
+  it('truncates huge tool results', () => {
+    const [e] = translateFrame({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'x'.repeat(200000) }] } })
+    expect(e).toMatchObject({ type: 'tool.result', truncated: true })
+    expect((e as { content: string }).content.length).toBe(MAX_TOOL_RESULT_CHARS)
+    expect(MAX_TOOL_RESULT_CHARS).toBe(65536)
+  })
+  it('replayed/synthetic user text -> notice without local-command tags', () => {
+    const out = translateFrame({ type: 'user', isReplay: true, message: { content: '<local-command-stdout>done</local-command-stdout>' } })
+    expect(out).toEqual([{ type: 'notice', level: 'info', text: 'done' }])
+    const out2 = translateFrame({ type: 'user', isSynthetic: true, message: { content: [{ type: 'text', text: 'hello' }] } })
+    expect(out2).toEqual([{ type: 'notice', level: 'info', text: 'hello' }])
+  })
+  it('our own echoed user message -> nothing', () => {
+    expect(translateFrame({ type: 'user', message: { content: 'hi' } })).toEqual([])
+  })
+  it('task frames -> task', () => {
+    expect(translateFrame({ type: 'system', subtype: 'task_started', task_id: 'k', tool_use_id: 'tu', task_type: 'bash', description: 'd' }))
+      .toEqual([{ type: 'task', taskId: 'k', toolUseId: 'tu', kind: 'bash', status: 'started', description: 'd' }])
+    expect(translateFrame({ type: 'system', subtype: 'task_progress', task_id: 'k', description: 'd2' }))
+      .toEqual([{ type: 'task', taskId: 'k', kind: 'agent', status: 'progress', description: 'd2' }])
+    expect(translateFrame({ type: 'system', subtype: 'task_updated', task_id: 'k', patch: { status: 'completed', end_time: 5 } }))
+      .toEqual([{ type: 'task', taskId: 'k', kind: 'agent', status: 'completed' }])
+    expect(translateFrame({ type: 'system', subtype: 'task_notification', task_id: 'k', tool_use_id: 'tu', status: 'completed', summary: 's', output_file: 'f' }))
+      .toEqual([{ type: 'task', taskId: 'k', toolUseId: 'tu', kind: 'agent', status: 'completed', summary: 's' }])
+  })
+  it('background_tasks_changed -> background', () => {
+    expect(translateFrame({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a', description: 'x', other: 1 }] }))
+      .toEqual([{ type: 'background', tasks: [{ id: 'a', description: 'x' }] }])
+  })
+  it('notification -> notice with priority mapping and clean text', () => {
+    expect(translateFrame({ type: 'system', subtype: 'notification', key: 'k', text: '\u001b[31mbad\u001b[0m', priority: 'high' }))
+      .toEqual([{ type: 'notice', level: 'warning', text: 'bad', key: 'k' }])
+    expect(translateFrame({ type: 'system', subtype: 'notification', key: 'k', text: 't', priority: 'low' }))
+      .toEqual([{ type: 'notice', level: 'notice', text: 't', key: 'k' }])
+  })
+  it('informational -> notice with level', () => {
+    expect(translateFrame({ type: 'system', subtype: 'informational', content: 'c', level: 'suggestion' }))
+      .toEqual([{ type: 'notice', level: 'suggestion', text: 'c' }])
+  })
+  it('status compacting / compact failure', () => {
+    expect(translateFrame({ type: 'system', subtype: 'status', status: 'compacting' }))
+      .toEqual([{ type: 'notice', level: 'info', text: 'Compacting the conversation…' }])
+    expect(translateFrame({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'boom' }))
+      .toEqual([{ type: 'notice', level: 'warning', text: 'boom' }])
+    expect(translateFrame({ type: 'system', subtype: 'status', status: null })).toEqual([])
+  })
+  it('api_retry -> notice', () => {
+    expect(translateFrame({ type: 'system', subtype: 'api_retry', attempt: 1 }))
+      .toEqual([{ type: 'notice', level: 'info', text: 'Retrying the API request…' }])
+  })
+  it('plugin_install failed -> warning; other statuses ignored', () => {
+    expect(translateFrame({ type: 'system', subtype: 'plugin_install', status: 'failed', name: 'p', error: 'e' }))
+      .toEqual([{ type: 'notice', level: 'warning', text: 'Plugin p failed to install: e' }])
+    expect(translateFrame({ type: 'system', subtype: 'plugin_install', status: 'installed', name: 'p' })).toEqual([])
+  })
+  it('result -> turn.done', () => {
+    expect(translateFrame({ type: 'result', subtype: 'success', total_cost_usd: 0.5 }))
+      .toEqual([{ type: 'turn.done', ok: true, error: undefined, costUsd: 0.5 }])
+    expect(translateFrame({ type: 'result', subtype: 'error_during_execution', total_cost_usd: 0.1 }))
+      .toEqual([{ type: 'turn.done', ok: false, error: 'error_during_execution', costUsd: 0.1 }])
+  })
+  it('unknown or malformed frames -> []', () => {
+    for (const f of [null, undefined, 'x', 1, {}, { type: 'mystery' }, { type: 'system' }, { type: 'system', subtype: 'init' },
+      { type: 'assistant' }, { type: 'assistant', uuid: 'u', message: {} }, { type: 'user' }, { type: 'command_lifecycle' },
+      { type: 'system', subtype: 'background_tasks_changed' }, { type: 'result' }, { type: 'system', subtype: 'task_updated', task_id: 'k' }]) {
+      expect(translateFrame(f)).toEqual([])
+    }
+  })
+})
