@@ -12,6 +12,9 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
+    // dev:server allows exactly this origin (--dev-origin), so the port must not drift.
+    port: 5173,
+    strictPort: true,
     proxy: {
       // changeOrigin sets Host to the Sennit port, which its request checks expect.
       // Server-sent events pass through as long as nothing compresses or buffers them.

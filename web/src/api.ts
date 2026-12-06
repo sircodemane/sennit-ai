@@ -15,12 +15,14 @@ export function setToken(value: string | null): void {
 export function initToken(location: Location, storage: Storage): string | null {
   const url = new URL(location.href)
   const fromUrl = url.searchParams.get('t')
-  if (fromUrl) {
-    storage.setItem(TOKEN_KEY, fromUrl)
+  if (fromUrl !== null) {
     url.searchParams.delete('t')
     history.replaceState(null, '', url.pathname + url.search + url.hash)
-    token = fromUrl
-    return fromUrl
+    if (fromUrl) {
+      storage.setItem(TOKEN_KEY, fromUrl)
+      token = fromUrl
+      return fromUrl
+    }
   }
   token = storage.getItem(TOKEN_KEY)
   return token
@@ -74,17 +76,21 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (s: C
   let retryMs: number | null = null
 
   const dispatch = (data: string) => {
+    let event: ServerEvent
     try {
-      onEvent(JSON.parse(data) as ServerEvent)
+      event = JSON.parse(data) as ServerEvent
     } catch {
-      // a malformed event must not kill the stream
+      return // a malformed event must not kill the stream
     }
+    // Only a stream that delivers something counts as healthy; accept-then-close keeps backing off.
+    failures = 0
+    onEvent(event)
   }
 
   const lost = () => {
     if (stopped) return
     onStatus('lost')
-    const delay = Math.min(MAX_DELAY_MS, (retryMs ?? BASE_DELAY_MS) * 2 ** failures)
+    const delay = Math.min(MAX_DELAY_MS, Math.max(BASE_DELAY_MS, retryMs ?? 0) * 2 ** failures)
     failures += 1
     timer = setTimeout(() => void run(), delay)
   }
@@ -103,7 +109,6 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (s: C
         void res.body?.cancel()
         return lost()
       }
-      failures = 0
       onStatus('open')
       const reader = res.body.getReader()
       const decoder = new TextDecoder()

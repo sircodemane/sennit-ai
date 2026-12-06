@@ -10,7 +10,7 @@
     "sennit": "dist/server/cli.js"
   },
   "scripts": {
-    "dev:server": "node --watch server/cli.ts --no-open",
+    "dev:server": "node --watch server/cli.ts --no-open --dev-origin http://localhost:5173",
     "dev:web": "vite",
     "build": "tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",

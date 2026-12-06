@@ -6,6 +6,7 @@ import { useSennit } from '../store.ts'
 export function HealthStrip() {
   const health = useSennit((s) => s.health)
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   if (!health) return null
 
   const claudeOk = health.claude.status === 'ok'
@@ -18,10 +19,11 @@ export function HealthStrip() {
 
   const check = async () => {
     setBusy(true)
+    setFailed(false)
     try {
       await post('/api/health/refresh')
     } catch {
-      // the strip stays; the next health event or click tries again
+      setFailed(true)
     } finally {
       setBusy(false)
     }
@@ -29,7 +31,10 @@ export function HealthStrip() {
 
   return (
     <div className="health-strip" role="alert">
-      <span className="health-message">{messages.join(' ')}</span>
+      <span className="health-message">
+        {messages.join(' ')}
+        {failed && ' The check failed; try again.'}
+      </span>
       <button type="button" onClick={() => void check()} disabled={busy}>
         Check again
       </button>

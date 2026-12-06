@@ -151,6 +151,61 @@ describe('connectEvents', () => {
     stop()
   })
 
+  it('retry: 0 with an immediate end still waits at least 1 s between attempts', async () => {
+    const fetchMock = vi.fn(async () => {
+      const s = stream()
+      s.push('retry: 0\n\n')
+      s.end()
+      return s.response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = connectEvents(() => {}, () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(900)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('repeated accept-then-close grows the backoff', async () => {
+    const fetchMock = vi.fn(async () => {
+      const s = stream()
+      s.end()
+      return s.response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = connectEvents(() => {}, () => {})
+    await vi.advanceTimersByTimeAsync(0) // attempt 1
+    await vi.advanceTimersByTimeAsync(1000) // attempt 2 after 1 s
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1500) // 2 s needed for attempt 3
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    stop()
+  })
+
+  it('a stream that delivers an event resets the backoff', async () => {
+    let n = 0
+    const fetchMock = vi.fn(async () => {
+      const s = stream()
+      if (++n === 3) s.push(`data: ${JSON.stringify(healthEvent)}\n\n`)
+      s.end()
+      return s.response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = connectEvents(() => {}, () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1000) // attempt 2
+    await vi.advanceTimersByTimeAsync(2000) // attempt 3 delivers an event
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1000) // reset: next delay is 1 s again
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    stop()
+  })
+
   it('reports restarted on 401 and stops reconnecting', async () => {
     const first = stream()
     const fetchMock = vi.fn().mockResolvedValueOnce(first.response).mockResolvedValue(new Response('no', { status: 401 }))
