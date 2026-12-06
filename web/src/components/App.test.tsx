@@ -29,6 +29,19 @@ describe('App', () => {
     expect(screen.getByText('Sennit restarted: open the new link from the terminal.')).toBeTruthy()
   })
 
+  it('marks the session on screen viewed when its turn finishes (R20)', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue(undefined)
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    const s = (state: 'working' | 'done_unread') => ({
+      id: 'a', projectId: 'p', title: 'A', cwd: '/x', model: 'm', permissionMode: 'default' as const,
+      createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state, openDecisions: 0, backgroundTasks: 0,
+    })
+    useSennit.setState({ sessions: { a: s('working') }, selectedSessionId: 'a' })
+    render(<App />)
+    useSennit.setState({ sessions: { a: s('done_unread') } })
+    expect(post).toHaveBeenCalledWith('/api/sessions/a/viewed', {})
+  })
+
   it('shows a Reconnecting bar when the connection is lost', () => {
     useSennit.setState({ connection: 'lost' })
     render(<App />)

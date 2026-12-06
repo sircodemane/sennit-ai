@@ -51,9 +51,42 @@ export async function loadEvents(id: string, onError?: (message: string) => void
   }
 }
 
+const postViewed = (id: string): void => {
+  void post(`/api/sessions/${encodeURIComponent(id)}/viewed`, {}).catch(() => undefined)
+}
+
 /** Show a session: select it, load its events if needed, and tell the server it was seen. */
 export function selectSession(id: string): void {
   useSennit.setState({ selectedSessionId: id, view: 'main' })
   void loadEvents(id)
-  void post(`/api/sessions/${encodeURIComponent(id)}/viewed`, {}).catch(() => undefined)
+  postViewed(id)
+}
+
+/**
+ * R20: the session on screen is being watched, so a turn that finishes there is seen. When the selected session
+ * turns `done_unread` while the tab is visible, or the tab becomes visible with it `done_unread`, tell the server.
+ * Returns the function that stops watching.
+ */
+export function watchViewed(): () => void {
+  const visible = () => document.visibilityState === 'visible'
+  const selectedUnread = (): string | null => {
+    const { selectedSessionId: id, sessions } = useSennit.getState()
+    return id !== null && sessions[id]?.state === 'done_unread' ? id : null
+  }
+  const unsubscribe = useSennit.subscribe((s, prev) => {
+    const id = s.selectedSessionId
+    if (id === null || s.sessions[id]?.state !== 'done_unread') return
+    // Only a finish in the session already on screen: selecting one posts /viewed itself (selectSession).
+    if (prev.selectedSessionId !== id || prev.sessions[id]?.state === 'done_unread') return
+    if (visible()) postViewed(id)
+  })
+  const onVisibility = () => {
+    const id = selectedUnread()
+    if (id !== null && visible()) postViewed(id)
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  return () => {
+    unsubscribe()
+    document.removeEventListener('visibilitychange', onVisibility)
+  }
 }
