@@ -1,0 +1,458 @@
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import type http from 'node:http'
+import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import type { DecisionAnswer, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
+import { PERMISSION_MODES } from '../../shared/types.ts'
+import { samePath } from '../paths.ts'
+import { InboxGone } from '../sessions/inbox.ts'
+import type { Inbox } from '../sessions/inbox.ts'
+import type { SessionManager } from '../sessions/manager.ts'
+import type { ProjectStore } from '../store/projects.ts'
+import { validateSettings } from '../store/settings.ts'
+import type { SseHub } from './sse.ts'
+
+export type App = {
+  manager: SessionManager
+  projects: ProjectStore
+  inbox: Inbox
+  hub: SseHub
+  getSettings(): Settings
+  setSettings(s: Settings): Promise<void>
+  refreshHealth(): Promise<Health>
+  quit(): void
+}
+
+/** The request target as checkRequest returned it: the only place routing reads from (R14). */
+export type Target = { path: string; query: URLSearchParams }
+export type RouteHandler = (req: http.IncomingMessage, res: http.ServerResponse, target: Target) => Promise<void>
+
+const MAX_BODY = 1024 * 1024
+/** How much of an oversized body is read and thrown away before replying 413, and for how long. */
+const DISCARD_LIMIT = 8 * MAX_BODY
+const DISCARD_MS = 5_000
+const SEND_MODES: SendMode[] = ['next', 'now', 'later']
+const NOSNIFF = { 'x-content-type-options': 'nosniff' }
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+}
+
+class HttpError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** The client went away while its body was being read: nothing to reply to. */
+class ClientGone extends Error {}
+
+/** A reply other than 200 that is not an error, e.g. quit's `409 { working }`. */
+class Reply {
+  readonly status: number
+  readonly body: unknown
+  constructor(status: number, body: unknown) {
+    this.status = status
+    this.body = body
+  }
+}
+
+/** The route wrote its own response (the event stream). */
+const HANDLED = Symbol('handled')
+
+const bad = (message: string) => new HttpError(400, message)
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+export function sendJson(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(Buffer.byteLength(text)),
+    'cache-control': 'no-store',
+    ...NOSNIFF,
+    ...headers,
+  })
+  res.end(text)
+}
+
+// --- bodies ---
+
+/** At most 1 MiB. Past that it stops reading and rejects with 413. */
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (Number(req.headers['content-length']) > MAX_BODY) return reject(new HttpError(413, 'The request body is too large.'))
+    const chunks: Buffer[] = []
+    let size = 0
+    const done = () => {
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('error', onGone)
+      req.off('close', onGone)
+    }
+    const onData = (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY) {
+        done()
+        req.pause()
+        reject(new HttpError(413, 'The request body is too large.'))
+        return
+      }
+      chunks.push(chunk)
+    }
+    const onEnd = () => {
+      done()
+      resolve(Buffer.concat(chunks).toString('utf8'))
+    }
+    const onGone = () => {
+      done()
+      reject(new ClientGone())
+    }
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onGone)
+    req.on('close', onGone)
+  })
+}
+
+function parseJson(text: string): unknown {
+  if (text.trim() === '') return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw bad('The request body is not valid JSON.')
+  }
+}
+
+type Fields = Record<string, unknown>
+
+function object(body: unknown): Fields {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw bad('The request body must be a JSON object.')
+  return body as Fields
+}
+
+/** Routes whose body is optional: nothing, or an object. */
+function optionalObject(body: unknown): Fields {
+  return body === undefined ? {} : object(body)
+}
+
+function text(o: Fields, key: string): string {
+  const v = o[key]
+  if (typeof v !== 'string') throw bad(`${key} must be text.`)
+  return v
+}
+
+function optionalText(o: Fields, key: string): string | undefined {
+  return o[key] === undefined ? undefined : text(o, key)
+}
+
+function optionalBoolean(o: Fields, key: string): boolean | undefined {
+  const v = o[key]
+  if (v !== undefined && typeof v !== 'boolean') throw bad(`${key} must be true or false.`)
+  return v
+}
+
+function oneOf<T extends string>(o: Fields, key: string, values: readonly T[]): T {
+  const v = o[key]
+  if (typeof v !== 'string' || !values.includes(v as T)) throw bad(`${key} must be one of: ${values.join(', ')}.`)
+  return v as T
+}
+
+function decisionAnswer(o: Fields): DecisionAnswer {
+  const kind = oneOf(o, 'kind', ['allow', 'deny', 'answers'] as const)
+  if (kind === 'allow') {
+    const alwaysAllow = optionalBoolean(o, 'alwaysAllow')
+    return alwaysAllow === undefined ? { kind } : { kind, alwaysAllow }
+  }
+  if (kind === 'deny') {
+    const msg = optionalText(o, 'message')
+    return msg === undefined ? { kind } : { kind, message: msg }
+  }
+  const answers = object(o.answers)
+  if (!Object.values(answers).every((v) => typeof v === 'string')) throw bad('answers must map each question to text.')
+  return { kind, answers: answers as Record<string, string> }
+}
+
+// --- static files ---
+
+export type StaticResult = { kind: 'file'; file: string; size: number } | { kind: 'fallback' } | { kind: 'error'; status: 400 | 404 }
+
+/**
+ * Map a canonical request path to a regular file inside `staticDir`. Decoded once; NUL, backslash and bad escapes
+ * are 400; anything resolving outside the folder is 404; anything else that is not a regular file falls back to index.html.
+ */
+export async function resolveStatic(staticDir: string, urlPath: string): Promise<StaticResult> {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(urlPath)
+  } catch {
+    return { kind: 'error', status: 400 }
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return { kind: 'error', status: 400 }
+  const root = path.resolve(staticDir)
+  const resolved = path.join(root, decoded)
+  const rel = path.relative(root, resolved)
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return { kind: 'error', status: 404 }
+  if (rel === '') return { kind: 'fallback' }
+  const stat = await fsp.lstat(resolved).catch(() => null)
+  return stat?.isFile() ? { kind: 'file', file: resolved, size: stat.size } : { kind: 'fallback' }
+}
+
+async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, staticDir: string | null, urlPath: string): Promise<void> {
+  const method = req.method ?? 'GET'
+  if (method !== 'GET' && method !== 'HEAD') return sendJson(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD' })
+  if (!staticDir) return sendJson(res, 404, { error: 'Not found.' })
+  const found = await resolveStatic(staticDir, urlPath)
+  if (found.kind === 'error') return sendJson(res, found.status, { error: found.status === 400 ? 'Bad request path.' : 'Not found.' })
+  let file: string
+  let size: number
+  if (found.kind === 'file') {
+    file = found.file
+    size = found.size
+  } else {
+    file = path.join(path.resolve(staticDir), 'index.html')
+    const stat = await fsp.lstat(file).catch(() => null)
+    if (!stat?.isFile()) return sendJson(res, 404, { error: 'Not found.' })
+    size = stat.size
+  }
+  res.writeHead(200, {
+    'content-type': CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+    'content-length': String(size),
+    'cache-control': 'no-cache',
+    ...NOSNIFF,
+  })
+  if (method === 'HEAD') return void res.end()
+  await pipeline(fs.createReadStream(file), res)
+}
+
+// --- API ---
+
+type Ctx = { req: http.IncomingMessage; res: http.ServerResponse; params: string[]; query: URLSearchParams; body: unknown }
+type Route = { method: 'GET' | 'POST'; pattern: string[]; run(ctx: Ctx): unknown }
+
+function matchPattern(pattern: string[], segments: string[]): string[] | null {
+  if (pattern.length !== segments.length) return null
+  const params: string[] = []
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i].startsWith(':')) {
+      try {
+        params.push(decodeURIComponent(segments[i]))
+      } catch {
+        return null
+      }
+    } else if (pattern[i] !== segments[i]) {
+      return null
+    }
+  }
+  return params
+}
+
+function apiRoutes(app: App): Route[] {
+  const session = (id: string): string => {
+    if (!app.manager.get(id)) throw new HttpError(404, `Unknown session: ${id}`)
+    return id
+  }
+  const project = (id: string) => {
+    const p = app.projects.get(id)
+    if (!p) throw new HttpError(404, `Unknown project: ${id}`)
+    return p
+  }
+  const broadcastProjects = () => app.hub.broadcast({ type: 'projects', projects: app.projects.list() })
+  const route = (spec: string, run: Route['run']): Route => {
+    const [method, p] = spec.split(' ') as [Route['method'], string]
+    return { method, pattern: p.split('/').slice(1), run }
+  }
+
+  return [
+    route('GET /api/events', ({ res }) => {
+      res.setHeader('x-content-type-options', 'nosniff')
+      app.hub.attach(res)
+      return HANDLED
+    }),
+
+    route('GET /api/sessions/:id/events', ({ params: [id] }) => app.manager.events(session(id))),
+
+    route('POST /api/projects', async ({ body }) => {
+      const added = await app.projects.add(text(object(body), 'path'))
+      broadcastProjects()
+      return added
+    }),
+
+    route('POST /api/projects/:id/remove', async ({ params: [id] }) => {
+      await app.projects.remove(project(id).id)
+      broadcastProjects()
+      return {}
+    }),
+
+    route('GET /api/projects/:id/worktrees', ({ params: [id] }) => app.projects.worktrees(project(id).id)),
+
+    route('POST /api/sessions', async ({ body }) => {
+      const o = object(body)
+      const projectId = text(o, 'projectId')
+      const cwd = text(o, 'cwd')
+      const model = text(o, 'model')
+      const permissionMode = oneOf(o, 'permissionMode', PERMISSION_MODES)
+      const effort = optionalText(o, 'effort')
+      const prompt = optionalText(o, 'prompt')
+      const p = project(projectId)
+      const folders = samePath(cwd, p.path) ? [p.path] : (await app.projects.worktrees(p.id)).map((w) => w.path)
+      const folder = folders.find((f) => samePath(f, cwd))
+      if (!folder) throw bad('Pick the project folder or one of its worktrees.')
+      const request: NewSessionRequest = {
+        projectId, cwd: folder, model, permissionMode, ...(effort ? { effort } : {}), ...(prompt !== undefined ? { prompt } : {}),
+      }
+      return app.manager.create(request)
+    }),
+
+    route('POST /api/sessions/:id/send', ({ params: [id], body }) => {
+      const o = object(body)
+      const t = text(o, 'text')
+      const mode = oneOf(o, 'mode', SEND_MODES)
+      return { messageId: app.manager.send(session(id), t, mode) }
+    }),
+
+    route('POST /api/sessions/:id/cancel-message', async ({ params: [id], body }) => {
+      const messageId = text(object(body), 'messageId')
+      await app.manager.cancelMessage(session(id), messageId)
+      return {}
+    }),
+
+    route('POST /api/sessions/:id/interrupt', async ({ params: [id] }) => {
+      await app.manager.interrupt(session(id))
+      return {}
+    }),
+
+    route('POST /api/sessions/:id/viewed', ({ params: [id] }) => {
+      app.manager.markViewed(session(id))
+      return {}
+    }),
+
+    route('POST /api/sessions/:id/rename', async ({ params: [id], body }) => {
+      const title = text(object(body), 'title')
+      await app.manager.rename(session(id), title)
+      return {}
+    }),
+
+    route('POST /api/sessions/:id/delete', async ({ params: [id] }) => {
+      await app.manager.remove(session(id)) // the manager broadcasts session.removed
+      return {}
+    }),
+
+    route('POST /api/decisions/:id/answer', ({ params: [id], body }) => {
+      app.inbox.answer(id, decisionAnswer(object(body))) // unknown or already answered: InboxGone, 409
+      return {}
+    }),
+
+    route('POST /api/settings', async ({ body }) => {
+      const settings = validateSettings(body)
+      await app.setSettings(settings)
+      app.hub.broadcast({ type: 'settings', settings })
+      return settings
+    }),
+
+    route('POST /api/health/refresh', async () => {
+      const health = await app.refreshHealth()
+      app.hub.broadcast({ type: 'health', health })
+      return health
+    }),
+
+    route('POST /api/quit', ({ res, body }) => {
+      const confirm = optionalBoolean(optionalObject(body), 'confirm')
+      const working = app.manager.workingCount()
+      if (working > 0 && confirm !== true) return new Reply(409, { working })
+      res.once('finish', () => app.quit()) // reply first, so the tab hears back
+      return {}
+    }),
+  ]
+}
+
+/**
+ * Reply 413 and close the connection. The rest of the body is discarded (never stored) first, up to a limit:
+ * closing a socket with unread bytes resets it, and the client would see a reset instead of the 413.
+ */
+function tooLarge(req: http.IncomingMessage, res: http.ServerResponse, error: string): void {
+  let discarded = 0
+  let replied = false
+  const reply = (thenDestroy: boolean) => {
+    if (replied) return
+    replied = true
+    clearTimeout(timer)
+    req.off('data', onData)
+    req.off('end', onEnd)
+    if (res.destroyed) return
+    if (thenDestroy) res.once('finish', () => req.destroy())
+    sendJson(res, 413, { error }, { connection: 'close' })
+  }
+  const onData = (chunk: Buffer) => {
+    discarded += chunk.length
+    if (discarded > DISCARD_LIMIT) reply(true)
+  }
+  const onEnd = () => reply(false)
+  const timer = setTimeout(() => reply(true), DISCARD_MS)
+  timer.unref()
+  req.on('data', onData)
+  req.on('end', onEnd)
+  req.once('close', () => reply(true))
+  if (req.complete) reply(false)
+  else req.resume()
+}
+
+function sendError(req: http.IncomingMessage, res: http.ServerResponse, err: unknown): void {
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  if (err instanceof HttpError && err.status === 413) return tooLarge(req, res, err.message)
+  if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message })
+  if (err instanceof InboxGone) return sendJson(res, 409, { error: 'already answered or withdrawn' })
+  sendJson(res, 400, { error: message(err) })
+}
+
+/**
+ * Every route behind checkRequest: the JSON API under /api, and the built UI (when `staticDir` is set) for the rest.
+ * Unknown API paths are 404, known paths with another method 405. Handler errors are 400 `{ error }`, unknown ids 404.
+ */
+export function createRoutes(app: App, opts: { staticDir: string | null }): RouteHandler {
+  const routes = apiRoutes(app)
+  return async (req, res, target) => {
+    const isApi = target.path === '/api' || target.path.startsWith('/api/')
+    if (!isApi) return serveStatic(req, res, opts.staticDir, target.path)
+
+    const segments = target.path.split('/').slice(1)
+    const matches = routes.flatMap((r) => {
+      const params = matchPattern(r.pattern, segments)
+      return params ? [{ r, params }] : []
+    })
+    if (matches.length === 0) return sendJson(res, 404, { error: 'Not found.' })
+    const match = matches.find((m) => m.r.method === req.method)
+    if (!match) return sendJson(res, 405, { error: 'Method not allowed.' }, { allow: matches.map((m) => m.r.method).join(', ') })
+
+    let body: unknown
+    try {
+      body = match.r.method === 'POST' ? parseJson(await readBody(req)) : undefined
+    } catch (err) {
+      if (err instanceof ClientGone) return void res.destroy()
+      return sendError(req, res, err)
+    }
+    try {
+      const result = await match.r.run({ req, res, params: match.params, query: target.query, body })
+      if (result === HANDLED) return
+      if (result instanceof Reply) return sendJson(res, result.status, result.body)
+      sendJson(res, 200, result)
+    } catch (err) {
+      sendError(req, res, err)
+    }
+  }
+}

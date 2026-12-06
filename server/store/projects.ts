@@ -8,10 +8,11 @@ import { samePath } from '../paths.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 const run = promisify(execFile);
+const GIT_TIMEOUT_MS = 5_000;
 
 async function git(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await run('git', args, { cwd });
+    const { stdout } = await run('git', args, { cwd, timeout: GIT_TIMEOUT_MS });
     return stdout.trim();
   } catch {
     return null;

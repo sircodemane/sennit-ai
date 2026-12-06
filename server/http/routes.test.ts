@@ -1,0 +1,337 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ServerEvent, SessionSummary } from '../../shared/types.ts'
+import { startTestServer, waitFor } from '../../test/http-harness.ts'
+import type { TestServer } from '../../test/http-harness.ts'
+import { tmpHome } from '../../test/helpers.ts'
+import { samePath } from '../paths.ts'
+import { resolveStatic } from './routes.ts'
+
+const run = promisify(execFile)
+
+const servers: TestServer[] = []
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => s.close()))
+  for (const c of cleanups.splice(0).reverse()) await c()
+})
+
+async function start(opts: Parameters<typeof startTestServer>[0] = {}): Promise<TestServer> {
+  const s = await startTestServer(opts)
+  servers.push(s)
+  return s
+}
+
+type Of<T extends ServerEvent['type']> = Extract<ServerEvent, { type: T }>
+const is = <T extends ServerEvent['type']>(type: T, pred: (e: Of<T>) => boolean = () => true) =>
+  (e: ServerEvent): e is Of<T> => e.type === type && pred(e as Of<T>)
+
+async function addProject(s: TestServer, dir = s.projectDir) {
+  const res = await s.api('POST', '/api/projects', { path: dir })
+  expect(res.status).toBe(200)
+  return res.body as { id: string; path: string }
+}
+
+async function newSession(s: TestServer, projectId: string, cwd: string, prompt?: string): Promise<SessionSummary> {
+  const res = await s.api('POST', '/api/sessions', { projectId, cwd, model: 'haiku', permissionMode: 'default', ...(prompt ? { prompt } : {}) })
+  expect(res.status).toBe(200)
+  return res.body as SessionSummary
+}
+
+describe('HTTP API', { timeout: 60_000 }, () => {
+  it('full flow: add a project, start a session with a prompt, follow it over SSE', async () => {
+    const s = await start()
+    const sse = await s.events()
+    await sse.next(is('snapshot'), 'snapshot')
+    expect(sse.events[0].type).toBe('snapshot')
+
+    const project = await addProject(s)
+    expect(project).toMatchObject({ name: 'project' })
+    expect(samePath(project.path, s.projectDir)).toBe(true)
+    const projectsEvent = await sse.next(is('projects'), 'projects event')
+    expect(projectsEvent.projects).toEqual([project])
+
+    const created = await newSession(s, project.id, project.path, 'Say hi')
+    expect(created).toMatchObject({ projectId: project.id, title: 'Say hi', state: 'starting' })
+    await sse.next(is('session.updated', (e) => e.session.id === created.id), 'session.updated')
+    const text = await sse.next(is('session.event', (e) => e.sessionId === created.id && e.envelope.event.type === 'assistant.text'), 'assistant text')
+    expect(text.envelope.event).toMatchObject({ type: 'assistant.text', text: 'hi' })
+    await sse.next(is('session.updated', (e) => e.session.id === created.id && e.session.state === 'done_unread'), 'done_unread')
+
+    const log = await s.api('GET', `/api/sessions/${created.id}/events`)
+    expect(log.status).toBe(200)
+    expect(log.body.map((e: { event: { type: string } }) => e.event.type)).toContain('assistant.text')
+
+    expect(await s.api('POST', `/api/sessions/${created.id}/viewed`)).toMatchObject({ status: 200, body: {} })
+    expect(s.manager.get(created.id)?.state).toBe('idle')
+    expect(await s.api('POST', `/api/sessions/${created.id}/rename`, { title: 'Renamed' })).toMatchObject({ status: 200, body: {} })
+    expect(s.manager.get(created.id)?.title).toBe('Renamed')
+
+    const sent = await s.api('POST', `/api/sessions/${created.id}/send`, { text: 'again', mode: 'next' })
+    expect(sent.status).toBe(200)
+    expect(typeof sent.body.messageId).toBe('string')
+
+    expect(await s.api('POST', `/api/sessions/${created.id}/delete`)).toMatchObject({ status: 200, body: {} })
+    await sse.next(is('session.removed', (e) => e.sessionId === created.id), 'session.removed')
+    expect((await s.api('GET', `/api/sessions/${created.id}/events`)).status).toBe(404)
+  })
+
+  it('two tabs answer the same decision: one 200, one 409, one decision.closed (Review Focus 3)', async () => {
+    const s = await start({ scenarios: ['decision-idle.json'] })
+    const sse = await s.events()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'build it')
+    const opened = await sse.next(is('decision.opened', (e) => e.decision.sessionId === created.id), 'decision.opened')
+    const id = opened.decision.id
+
+    const answers = await Promise.all([
+      s.api('POST', `/api/decisions/${id}/answer`, { kind: 'allow' }),
+      s.api('POST', `/api/decisions/${id}/answer`, { kind: 'deny', message: 'no' }),
+    ])
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409])
+    expect(answers.find((a) => a.status === 200)?.body).toEqual({})
+    expect(answers.find((a) => a.status === 409)?.body).toEqual({ error: 'already answered or withdrawn' })
+
+    await sse.next(is('decision.closed', (e) => e.id === id), 'decision.closed')
+    // A later broadcast is a barrier: any second decision.closed would already be in the stream.
+    expect((await s.api('POST', '/api/health/refresh')).status).toBe(200)
+    await sse.next(is('health'), 'health')
+    expect(sse.events.filter(is('decision.closed', (e) => e.id === id))).toHaveLength(1)
+    expect(s.inbox.list()).toEqual([])
+  })
+
+  it('quit asks first while a session is working; confirm quits after replying', async () => {
+    const s = await start({ scenarios: ['busy.json'] })
+    const sse = await s.events()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'work')
+    await sse.next(is('session.updated', (e) => e.session.id === created.id && e.session.state === 'working'), 'working')
+
+    expect(await s.api('POST', '/api/quit', {})).toMatchObject({ status: 409, body: { working: 1 } })
+    expect(await s.api('POST', '/api/quit')).toMatchObject({ status: 409, body: { working: 1 } })
+    expect(s.calls.quit).toBe(0)
+    expect((await s.api('POST', '/api/quit', { confirm: 'yes' })).status).toBe(400)
+
+    expect(await s.api('POST', '/api/quit', { confirm: true })).toMatchObject({ status: 200, body: {} })
+    await waitFor(() => s.calls.quit === 1, 'quit called')
+  })
+
+  it('quit with nothing working replies {} and quits', async () => {
+    const s = await start()
+    expect(await s.api('POST', '/api/quit', {})).toMatchObject({ status: 200, body: {} })
+    await waitFor(() => s.calls.quit === 1, 'quit called')
+  })
+
+  it('interrupts a working session', async () => {
+    const s = await start({ scenarios: ['busy.json'] })
+    const sse = await s.events()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'work')
+    await sse.next(is('session.updated', (e) => e.session.id === created.id && e.session.state === 'working'), 'working')
+    expect(await s.api('POST', `/api/sessions/${created.id}/interrupt`)).toMatchObject({ status: 200, body: {} })
+  })
+
+  it('settings: validated, saved, broadcast', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const bad = await s.api('POST', '/api/settings', { ...s.getSettings(), sleepAfterMinutes: -1 })
+    expect(bad).toMatchObject({ status: 400, body: { error: 'sleepAfterMinutes must be a positive number' } })
+
+    const next = { ...s.getSettings(), sleepAfterMinutes: 45 }
+    const ok = await s.api('POST', '/api/settings', next)
+    expect(ok).toMatchObject({ status: 200, body: { sleepAfterMinutes: 45 } })
+    expect(s.getSettings().sleepAfterMinutes).toBe(45)
+    const event = await sse.next(is('settings'), 'settings event')
+    expect(event.settings.sleepAfterMinutes).toBe(45)
+  })
+
+  it('health refresh returns and broadcasts health', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const res = await s.api('POST', '/api/health/refresh')
+    expect(res).toMatchObject({ status: 200, body: { claude: { status: 'ok' } } })
+    expect(s.calls.refreshHealth).toBe(1)
+    await sse.next(is('health'), 'health event')
+  })
+
+  it('removes a project and broadcasts the new list', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const project = await addProject(s)
+    await sse.next(is('projects', (e) => e.projects.length === 1), 'project added')
+    expect(await s.api('POST', `/api/projects/${project.id}/remove`)).toMatchObject({ status: 200, body: {} })
+    await sse.next(is('projects', (e) => e.projects.length === 0), 'project removed')
+    expect(s.projects.list()).toEqual([])
+  })
+
+  it('worktrees: the folder alone outside git; root and worktrees in a repo; sessions may start in either', async () => {
+    const s = await start()
+    const plain = await addProject(s)
+    expect(await s.api('GET', `/api/projects/${plain.id}/worktrees`)).toMatchObject({ status: 200, body: [{ path: plain.path }] })
+
+    const tmp = await tmpHome()
+    cleanups.push(tmp.cleanup)
+    const repo = path.join(tmp.dir, 'repo')
+    await fs.mkdir(repo)
+    const git = (args: string[]) => run('git', args, { cwd: repo })
+    await git(['init'])
+    await git(['config', 'user.name', 'Test'])
+    await git(['config', 'user.email', 'test@example.com'])
+    await git(['config', 'commit.gpgsign', 'false'])
+    await git(['commit', '--allow-empty', '-m', 'init'])
+    const wtDir = path.join(tmp.dir, 'wt')
+    await git(['worktree', 'add', '-b', 'feature', wtDir])
+
+    const project = await addProject(s, repo)
+    const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
+    expect(res.status).toBe(200)
+    const wts = res.body as { path: string; branch?: string }[]
+    expect(wts).toHaveLength(2)
+    expect(wts.some((w) => samePath(w.path, repo))).toBe(true)
+    const wt = wts.find((w) => samePath(w.path, wtDir))
+    expect(wt?.branch).toBe('feature')
+
+    const inWorktree = await newSession(s, project.id, wt!.path)
+    expect(samePath(inWorktree.cwd, wtDir)).toBe(true)
+    const elsewhere = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: tmp.dir, model: 'haiku', permissionMode: 'default' })
+    expect(elsewhere).toMatchObject({ status: 400, body: { error: 'Pick the project folder or one of its worktrees.' } })
+  })
+
+  it('unknown ids are 404; bad shapes and failed handlers are 400 without a stack', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const missing = '00000000-0000-0000-0000-000000000000'
+    for (const [method, route, body] of [
+      ['GET', `/api/sessions/${missing}/events`, undefined],
+      ['POST', `/api/sessions/${missing}/send`, { text: 'hi', mode: 'next' }],
+      ['POST', `/api/sessions/${missing}/cancel-message`, { messageId: 'm' }],
+      ['POST', `/api/sessions/${missing}/interrupt`, undefined],
+      ['POST', `/api/sessions/${missing}/viewed`, undefined],
+      ['POST', `/api/sessions/${missing}/rename`, { title: 't' }],
+      ['POST', `/api/sessions/${missing}/delete`, undefined],
+      ['POST', `/api/projects/${missing}/remove`, undefined],
+      ['GET', `/api/projects/${missing}/worktrees`, undefined],
+      ['POST', '/api/sessions', { projectId: missing, cwd: s.projectDir, model: 'haiku', permissionMode: 'default' }],
+    ] as const) {
+      const res = await s.api(method, route, body)
+      expect(res.status, `${method} ${route}`).toBe(404)
+      expect(typeof res.body.error, `${method} ${route}`).toBe('string')
+    }
+
+    const created = await newSession(s, project.id, project.path)
+    const bad = [
+      ['/api/projects', { path: 42 }],
+      ['/api/projects', { path: path.join(s.projectDir, 'nope') }],
+      ['/api/projects', [1, 2]],
+      ['/api/sessions', { projectId: project.id, cwd: project.path, model: 'haiku', permissionMode: 'bypassPermissions' }],
+      ['/api/sessions', { projectId: project.id, cwd: project.path, model: 7, permissionMode: 'default' }],
+      ['/api/sessions', { projectId: project.id, cwd: project.path, model: 'haiku', permissionMode: 'default', prompt: 5 }],
+      [`/api/sessions/${created.id}/send`, { text: 'hi', mode: 'sometime' }],
+      [`/api/sessions/${created.id}/send`, { mode: 'next' }],
+      [`/api/sessions/${created.id}/send`, { text: '   ', mode: 'next' }],
+      [`/api/sessions/${created.id}/cancel-message`, {}],
+      [`/api/sessions/${created.id}/rename`, { title: '' }],
+      [`/api/sessions/${created.id}/rename`, {}],
+      [`/api/decisions/${missing}/answer`, { kind: 'maybe' }],
+      [`/api/decisions/${missing}/answer`, { kind: 'answers', answers: { q: 1 } }],
+      ['/api/settings', 'null'],
+    ] as const
+    for (const [route, body] of bad) {
+      const res = await s.api('POST', route, body)
+      expect(res.status, `${route} ${JSON.stringify(body)}`).toBe(400)
+      expect(typeof res.body.error).toBe('string')
+      expect(res.body.error).not.toMatch(/\n\s+at /)
+    }
+    expect(await s.api('POST', `/api/decisions/${missing}/answer`, { kind: 'allow' })).toMatchObject({ status: 409 })
+  })
+
+  it('bodies: invalid JSON is 400, over 1 MiB is 413, empty is fine where none is needed', async () => {
+    const s = await start()
+    expect(await s.api('POST', '/api/projects', '{"path":')).toMatchObject({ status: 400 })
+    expect((await s.api('POST', '/api/health/refresh', '')).status).toBe(200)
+    const big = JSON.stringify({ path: 'x'.repeat(1024 * 1024) })
+    const res = await s.api('POST', '/api/projects', big)
+    expect(res.status).toBe(413)
+    expect(typeof res.body.error).toBe('string')
+    expect(s.projects.list()).toEqual([])
+    // Chunked, with no content-length: cut off while reading.
+    const chunk = new TextEncoder().encode('x'.repeat(256 * 1024))
+    let sent = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent++ < 6) c.enqueue(chunk)
+        else c.close()
+      },
+    })
+    const chunked = await fetch(`${s.base}/api/projects`, {
+      method: 'POST', headers: { 'x-sennit-token': 'test-token', 'content-type': 'application/json' }, body: stream, duplex: 'half',
+    } as RequestInit)
+    expect(chunked.status).toBe(413)
+    expect(await chunked.json()).toEqual({ error: expect.any(String) })
+    // The server is still fine afterwards.
+    expect((await s.api('POST', '/api/health/refresh')).status).toBe(200)
+  })
+
+  it('unknown API routes are 404, known paths with another method 405; API replies are no-store and nosniff', async () => {
+    const s = await start()
+    const unknown = await s.api('GET', '/api/nope')
+    expect(unknown).toMatchObject({ status: 404, body: { error: expect.any(String) } })
+    expect((await s.api('GET', '/api')).status).toBe(404)
+    expect((await s.api('POST', '/api/sessions/x/unknown-verb')).status).toBe(404)
+    const wrong = await s.api('GET', '/api/quit')
+    expect(wrong.status).toBe(405)
+    expect(wrong.headers.get('allow')).toBe('POST')
+    expect((await s.api('DELETE', '/api/settings')).status).toBe(405)
+    for (const r of [unknown, wrong, await s.api('POST', '/api/health/refresh')]) {
+      expect(r.headers.get('cache-control')).toBe('no-store')
+      expect(r.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(r.headers.get('content-type')).toMatch(/^application\/json/)
+    }
+  })
+
+  it('refuses requests that fail the security check with its status and { error }', async () => {
+    const s = await start()
+    const noToken = await fetch(`${s.base}/api/sessions/x/events`)
+    expect(noToken.status).toBe(401)
+    expect(await noToken.json()).toEqual({ error: 'Missing or wrong token.' })
+    expect(noToken.headers.get('x-content-type-options')).toBe('nosniff')
+    const wrongType = await fetch(`${s.base}/api/health/refresh`, { method: 'POST', headers: { 'x-sennit-token': 'test-token', 'content-type': 'text/plain' }, body: '{}' })
+    expect(wrongType.status).toBe(415)
+    // R4: the token may come as ?t= on the event stream only.
+    const viaQuery = await fetch(`${s.base}/api/events?t=test-token`)
+    expect(viaQuery.status).toBe(200)
+    expect(viaQuery.headers.get('content-type')).toBe('text/event-stream')
+    await viaQuery.body?.cancel()
+  })
+})
+
+describe('resolveStatic', () => {
+  it('serves regular files inside the folder, falls back for the rest, and never leaves it', async () => {
+    const tmp = await tmpHome()
+    cleanups.push(tmp.cleanup)
+    const dir = path.join(tmp.dir, 'web')
+    await fs.mkdir(path.join(dir, 'assets'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'index.html'), '<!doctype html>')
+    await fs.writeFile(path.join(dir, 'assets', 'app.js'), 'x')
+    await fs.writeFile(path.join(tmp.dir, 'secret.txt'), 'secret')
+
+    expect(await resolveStatic(dir, '/assets/app.js')).toEqual({ kind: 'file', file: path.join(dir, 'assets', 'app.js'), size: 1 })
+    expect(await resolveStatic(dir, '/assets/%61pp.js')).toMatchObject({ kind: 'file' })
+    expect(await resolveStatic(dir, '/')).toEqual({ kind: 'fallback' })
+    expect(await resolveStatic(dir, '/assets')).toEqual({ kind: 'fallback' })
+    expect(await resolveStatic(dir, '/sessions/123')).toEqual({ kind: 'fallback' })
+    expect(await resolveStatic(dir, '/secret.txt')).toEqual({ kind: 'fallback' })
+
+    expect(await resolveStatic(dir, '/../secret.txt')).toEqual({ kind: 'error', status: 404 })
+    expect(await resolveStatic(dir, '/..%2fsecret.txt')).toEqual({ kind: 'error', status: 404 })
+    expect(await resolveStatic(dir, '/assets/../../secret.txt')).toEqual({ kind: 'error', status: 404 })
+    const absolute = `/${path.join(tmp.dir, 'secret.txt').split(path.sep).join('/')}`
+    expect((await resolveStatic(dir, absolute)).kind).not.toBe('file')
+    expect(await resolveStatic(dir, '/..%5csecret.txt')).toEqual({ kind: 'error', status: 400 })
+    expect(await resolveStatic(dir, '/index.html%00')).toEqual({ kind: 'error', status: 400 })
+    expect(await resolveStatic(dir, '/%E0%A4%A')).toEqual({ kind: 'error', status: 400 })
+  })
+})
