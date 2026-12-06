@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpHome } from '../../test/helpers.ts';
-import { defaultSettings, loadSettings, saveSettings, validateSettings } from './settings.ts';
+import { defaultSettings, loadSettings, saveSettings, settingsWriter, validateSettings } from './settings.ts';
 
 const homes: { cleanup(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -91,6 +91,20 @@ describe('validateSettings', () => {
   it('rejects non-objects', () => {
     expect(() => validateSettings(null)).toThrow();
     expect(() => validateSettings('x')).toThrow();
+  });
+});
+
+describe('settingsWriter', () => {
+  it('writes one at a time, each saving the settings current when it runs', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    let current = defaultSettings();
+    const write = settingsWriter(h.dir, () => current);
+    const first = write();
+    current = { ...defaultSettings(), sleepAfterMinutes: 7 };
+    const second = write();
+    await Promise.all([first, second]);
+    expect((await loadSettings(h.dir)).sleepAfterMinutes).toBe(7);
   });
 });
 

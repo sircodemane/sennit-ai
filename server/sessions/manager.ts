@@ -9,7 +9,7 @@ import { effectiveRules, evaluateGate } from '../gates/engine.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { saveSettings } from '../store/settings.ts'
+import { settingsWriter } from '../store/settings.ts'
 import { InboxGone } from './inbox.ts'
 import type { Inbox } from './inbox.ts'
 import { deriveState } from './state.ts'
@@ -20,6 +20,8 @@ export type SessionManagerDeps = {
   home: string
   projects: ProjectStore
   settings(): Settings
+  /** Write the current settings through the one settings.json write queue. Default: a queue of the manager's own. */
+  saveSettings?(): Promise<void>
   saveCache(c: Settings['cache']): Promise<void>
   /** How to run `claude`. In production this wraps `resolveClaude(settings().claudePath)` and throws its error text. */
   claudeCommand(): Promise<ClaudeCommand>
@@ -93,6 +95,7 @@ function startError(err: unknown): string {
 export class SessionManager {
   private readonly deps: SessionManagerDeps
   private readonly start: typeof startClaude
+  private readonly saveSettings: () => Promise<void>
   private readonly sessions = new Map<string, Session>()
   private closing = false
   private stopped: Promise<void> | undefined
@@ -100,6 +103,7 @@ export class SessionManager {
   constructor(deps: SessionManagerDeps) {
     this.deps = deps
     this.start = deps.start ?? startClaude
+    this.saveSettings = deps.saveSettings ?? settingsWriter(deps.home, deps.settings)
   }
 
   /** Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted. */
@@ -142,8 +146,8 @@ export class SessionManager {
 
     const settings = this.deps.settings()
     settings.defaults[req.projectId] = { model: req.model, ...effort, permissionMode: req.permissionMode }
-    await saveSettings(this.deps.home, settings)
-    this.deps.broadcast({ type: 'settings', settings })
+    await this.saveSettings()
+    this.deps.broadcast({ type: 'settings', settings: this.deps.settings() })
 
     const now = new Date().toISOString()
     const meta: SessionMeta = {

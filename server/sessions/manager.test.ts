@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import type { NewSessionRequest, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
+import type { EventEnvelope, NewSessionRequest, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
 import { sessionDir } from '../paths.ts'
 import { ProjectStore } from '../store/projects.ts'
@@ -314,8 +314,8 @@ describe('SessionManager', { timeout: 60_000 }, () => {
   })
 
   describe('R11 extension: messages Claude had but never started', () => {
-    const queueEvents = (log: { event: { type: string } }[], id: string) =>
-      log.map((e) => e.event).filter((e) => e.type === 'user.queue' && (e as { id: string }).id === id).map((e) => (e as { queue: string }).queue)
+    const queueEvents = (log: EventEnvelope[], id: string) =>
+      log.map((e) => e.event).flatMap((e) => (e.type === 'user.queue' && e.id === id ? [e.queue] : []))
 
     it('a crash cancels, visibly, a message delivered to Claude but not started; the started one is left alone', async () => {
       const h = await setup(['crash-midturn.json', 'turn.json'])

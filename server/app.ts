@@ -9,7 +9,7 @@ import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
 import type { SessionManagerDeps } from './sessions/manager.ts'
 import { ProjectStore } from './store/projects.ts'
-import { loadSettings, saveSettings, validateSettings } from './store/settings.ts'
+import { loadSettings, settingsWriter, validateSettings } from './store/settings.ts'
 
 const TICK_MS = 60_000
 
@@ -54,13 +54,16 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
 
   const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health }))
+  // Every write of settings.json goes through this one queue and saves the settings as they are then.
+  const writeSettings = settingsWriter(home, () => settings)
   const manager: SessionManager = new SessionManager({
     home,
     projects,
     settings: () => settings,
+    saveSettings: writeSettings,
     saveCache: async (cache) => {
       settings.cache = cache
-      await saveSettings(home, settings)
+      await writeSettings()
       hub.broadcast({ type: 'settings', settings })
     },
     claudeCommand: opts.claudeCommand ?? (async () => {
@@ -94,9 +97,15 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     getSettings: () => settings,
     // The route has validated the body already and broadcasts `settings` after this resolves.
     setSettings: async (s) => {
-      const valid = validateSettings(s)
-      await saveSettings(home, valid)
-      settings = valid
+      const previous = settings
+      const next = validateSettings(s)
+      settings = next
+      try {
+        await writeSettings()
+      } catch (err) {
+        if (settings === next) settings = previous // not saved: keep what is on disk, unless changed again since
+        throw err
+      }
     },
     // The route broadcasts `health` after this resolves.
     refreshHealth: async () => {

@@ -95,3 +95,16 @@ export async function loadSettings(home: string): Promise<Settings> {
 export async function saveSettings(home: string, s: Settings): Promise<void> {
   await writeJsonAtomic(file(home), s);
 }
+
+/**
+ * One queue for every write of settings.json. Each write saves the settings current when it runs (not when it was
+ * asked for), so a slow write can never put back what a later change replaced.
+ */
+export function settingsWriter(home: string, current: () => Settings): () => Promise<void> {
+  let last: Promise<void> = Promise.resolve();
+  return () => {
+    const write = last.then(() => saveSettings(home, current()));
+    last = write.catch(() => {});
+    return write;
+  };
+}
