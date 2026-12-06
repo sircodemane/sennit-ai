@@ -1,0 +1,331 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import type { NewSessionRequest, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
+import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
+import { sessionDir } from '../paths.ts'
+import { ProjectStore } from '../store/projects.ts'
+import { SessionLog } from '../store/session-log.ts'
+import { loadSettings } from '../store/settings.ts'
+import { Inbox } from './inbox.ts'
+import { SessionManager } from './manager.ts'
+
+const MINUTE = 60_000
+
+const managers: SessionManager[] = []
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await Promise.all(managers.splice(0).map((m) => m.shutdown()))
+  for (const c of cleanups.splice(0).reverse()) await c()
+})
+
+async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what = 'condition', ms = 15_000): Promise<T> {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const v = await get()
+    if (v) return v
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+/** A manager on a temp home with one project; each Claude start takes the next scenario (the last one repeats). */
+async function setup(scenarios: string[], opts: { home?: string } = {}) {
+  let home = opts.home
+  if (!home) {
+    const tmp = await tmpHome()
+    cleanups.push(tmp.cleanup)
+    home = tmp.dir
+  }
+  const projectDir = path.join(home, 'project')
+  await fs.mkdir(projectDir, { recursive: true })
+  const projects = await ProjectStore.load(home)
+  const project = await projects.add(projectDir)
+  const settings: Settings = await loadSettings(home)
+  const inbox = new Inbox()
+  const events: ServerEvent[] = []
+  const launches: ReturnType<typeof fakeLaunch>[] = []
+  const queue = [...scenarios]
+  const manager = new SessionManager({
+    home,
+    projects,
+    settings: () => settings,
+    saveCache: async (c) => { settings.cache = c },
+    claudeCommand: async () => {
+      const fake = fakeLaunch(queue.length > 1 ? queue.shift()! : queue[0])
+      launches.push(fake)
+      cleanups.push(() => fs.rm(fake.transcript, { force: true }))
+      return fake
+    },
+    inbox,
+    broadcast: (e) => events.push(e),
+  })
+  managers.push(manager)
+  const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
+    ({ projectId: project.id, cwd: project.path, model: 'haiku', permissionMode: 'default', ...extra })
+  const stateIs = (id: string, state: SessionState) => waitFor(() => manager.get(id)?.state === state && manager.get(id), `state ${state}`)
+  /** The states broadcast for a session, with repeats collapsed. */
+  const statesSeen = (id: string) => events
+    .filter((e): e is Extract<ServerEvent, { type: 'session.updated' }> => e.type === 'session.updated' && e.session.id === id)
+    .map((e) => e.session.state)
+    .filter((s, i, all) => i === 0 || all[i - 1] !== s)
+  const transcript = (n: number) => readTranscript(launches[n].transcript)
+  const userFrames = async (n: number) => (await transcript(n)).filter((f) => f.type === 'user')
+  return { home, project, settings, inbox, events, launches, manager, request, stateIs, statesSeen, transcript, userFrames }
+}
+
+const pidAlive = (pid: number) => {
+  try { process.kill(pid, 0); return true } catch { return false }
+}
+
+describe('SessionManager', { timeout: 60_000 }, () => {
+  it('creates a session with a prompt: starting, working, done_unread; viewing makes it idle', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request({ effort: 'low', permissionMode: 'acceptEdits', prompt: 'Say hi\nplease' }))
+    expect(created).toMatchObject({ state: 'starting', title: 'Say hi', model: 'haiku', effort: 'low', permissionMode: 'acceptEdits' })
+    await h.stateIs(created.id, 'done_unread')
+
+    const seen = h.statesSeen(created.id)
+    expect(seen[0]).toBe('starting')
+    expect(seen.indexOf('working')).toBeGreaterThan(0)
+    expect(seen.indexOf('done_unread')).toBeGreaterThan(seen.indexOf('working'))
+
+    h.manager.markViewed(created.id)
+    expect(h.manager.get(created.id)?.state).toBe('idle')
+    expect(h.manager.get(created.id)?.claudeSessionId).toBe('fake-session-1')
+
+    const log = (await h.manager.events(created.id)).map((e) => e.event)
+    const userAt = log.findIndex((e) => e.type === 'user.message' && e.text === 'Say hi\nplease' && e.mode === 'next')
+    const textAt = log.findIndex((e) => e.type === 'assistant.text' && e.text === 'hi')
+    expect(userAt).toBeGreaterThanOrEqual(0)
+    expect(textAt).toBeGreaterThan(userAt)
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'session.event', sessionId: created.id, envelope: expect.objectContaining({ event: log[textAt] }) }))
+
+    const defaults = { model: 'haiku', effort: 'low', permissionMode: 'acceptEdits' }
+    expect(h.settings.defaults[h.project.id]).toEqual(defaults)
+    expect((await loadSettings(h.home)).defaults[h.project.id]).toEqual(defaults)
+    expect(h.settings.cache).toEqual({ models: [{ value: 'haiku', displayName: 'Haiku' }], account: { email: 'test@example.invalid' }, cliVersion: '2.1.337' })
+  })
+
+  it('titles a session from the first 60 characters of the first line, else "New session"', async () => {
+    const h = await setup(['turn.json'])
+    const long = await h.manager.create(h.request({ prompt: `  ${'x'.repeat(80)}  \nmore` }))
+    expect(long.title).toBe('x'.repeat(60))
+    const blank = await h.manager.create(h.request())
+    expect(blank.title).toBe('New session')
+    await h.manager.rename(blank.id, 'Renamed')
+    expect(h.manager.get(blank.id)?.title).toBe('Renamed')
+  })
+
+  it('queues a message sent while starting and writes it to Claude after initialize', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request())
+    expect(created.state).toBe('starting')
+    const id = h.manager.send(created.id, 'queued hello', 'next')
+    await h.stateIs(created.id, 'done_unread')
+
+    const frames = await h.transcript(0)
+    const initAt = frames.findIndex((f) => f.type === 'control_request' && f.request?.subtype === 'initialize')
+    const userAt = frames.findIndex((f) => f.type === 'user')
+    expect(initAt).toBeGreaterThanOrEqual(0)
+    expect(userAt).toBeGreaterThan(initAt)
+    expect(frames[userAt]).toMatchObject({ uuid: id, priority: 'next', message: { role: 'user', content: 'queued hello' } })
+  })
+
+  it('cancels a message still in the local queue without sending it', async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request())
+    const keep = h.manager.send(created.id, 'keep', 'next')
+    const drop = h.manager.send(created.id, 'drop', 'next')
+    await h.manager.cancelMessage(created.id, drop)
+    await h.stateIs(created.id, 'done_unread')
+
+    expect((await h.userFrames(0)).map((f) => f.uuid)).toEqual([keep])
+    const log = (await h.manager.events(created.id)).map((e) => e.event)
+    expect(log).toContainEqual({ type: 'user.queue', id: drop, queue: 'cancelled' })
+  })
+
+  it('comes back asleep after a shutdown and resumes with --resume on the next send', async () => {
+    const h = await setup(['turn.json', 'busy.json'])
+    const done = await h.manager.create(h.request({ prompt: 'one' }))
+    await h.stateIs(done.id, 'done_unread')
+    const busy = await h.manager.create(h.request({ prompt: 'two' }))
+    await h.stateIs(busy.id, 'working')
+    expect(h.manager.workingCount()).toBe(1)
+
+    await h.manager.shutdown()
+    expect(() => h.manager.send(done.id, 'late', 'next')).toThrow('Sennit is shutting down')
+    await expect(h.manager.create(h.request())).rejects.toThrow('Sennit is shutting down')
+    for (const n of [0, 1]) expect(pidAlive((await h.transcript(n))[0].pid)).toBe(false)
+
+    const h2 = await setup(['turn.json'], { home: h.home })
+    await h2.manager.load()
+    expect(h2.manager.list().map((s) => s.id).sort()).toEqual([done.id, busy.id].sort())
+    const doneAgain = h2.manager.get(done.id)!
+    expect(doneAgain).toMatchObject({ state: 'asleep', claudeSessionId: 'fake-session-1' })
+    expect(doneAgain.interruptedByShutdown).toBeUndefined()
+    expect(h2.manager.get(busy.id)).toMatchObject({ state: 'asleep', interruptedByShutdown: true })
+
+    h2.manager.send(done.id, 'again', 'next')
+    expect(h2.manager.get(done.id)?.state).toBe('starting')
+    await h2.stateIs(done.id, 'done_unread')
+    const argv: string[] = (await h2.transcript(0))[0].argv
+    expect(argv[argv.indexOf('--resume') + 1]).toBe('fake-session-1')
+    const texts = (await h2.manager.events(done.id)).flatMap((e) => (e.event.type === 'user.message' ? [e.event.text] : []))
+    expect(texts).toEqual(['one', 'again'])
+
+    h2.manager.send(busy.id, 'carry on', 'next')
+    expect(h2.manager.get(busy.id)?.interruptedByShutdown).toBeUndefined()
+    await h2.stateIs(busy.id, 'done_unread')
+  })
+
+  it('goes to error when Claude dies mid-turn, withdraws its decision, and resumes on the next send', async () => {
+    const h = await setup(['crash-midturn.json', 'turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'build it' }))
+    const decision = await waitFor(() => h.inbox.list()[0], 'decision')
+    expect(h.manager.get(created.id)).toMatchObject({ state: 'needs_you', openDecisions: 1 })
+    expect(h.events).toContainEqual({ type: 'decision.opened', decision })
+
+    await h.manager.interrupt(created.id) // the fake crashes after the interrupt
+    const crashed = await h.stateIs(created.id, 'error')
+    expect(crashed.error).toMatch(/^Claude stopped unexpectedly: /)
+    expect(crashed.error).toContain('boom: the API connection dropped')
+    expect(crashed.openDecisions).toBe(0)
+    expect(h.inbox.list()).toEqual([])
+    expect(h.events).toContainEqual({ type: 'decision.closed', id: decision.id })
+    const log = (await h.manager.events(created.id)).map((e) => e.event)
+    expect(log).toContainEqual({ type: 'decision.closed', id: decision.id, how: 'withdrawn' })
+
+    h.manager.send(created.id, 'try again', 'next')
+    expect(h.manager.get(created.id)?.error).toBeUndefined()
+    await h.stateIs(created.id, 'done_unread')
+    const argv: string[] = (await h.transcript(1))[0].argv
+    expect(argv[argv.indexOf('--resume') + 1]).toBe('fake-session-crash-midturn')
+  })
+
+  it('goes to error when start-up is refused, then retries and flushes every queued message in order', async () => {
+    const h = await setup(['refuse-no-block.json', 'turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'first' }))
+    const refused = await h.stateIs(created.id, 'error')
+    expect(refused.error).toContain('cannot guarantee')
+    expect(refused.error).toContain('hook_on_failure_supported')
+
+    h.manager.send(created.id, 'second', 'later')
+    await h.stateIs(created.id, 'done_unread')
+    expect((await h.userFrames(1)).map((f) => [f.message.content, f.priority])).toEqual([['first', 'next'], ['second', 'later']])
+  })
+
+  it('sleeps an idle session after the idle time, but not one with background tasks or an open decision', async () => {
+    const h = await setup(['turn.json', 'background.json', 'decision-idle.json'])
+    const idle = await h.manager.create(h.request({ prompt: 'a' }))
+    await h.stateIs(idle.id, 'done_unread')
+    const bg = await h.manager.create(h.request({ prompt: 'b' }))
+    await waitFor(() => h.manager.get(bg.id)?.state === 'done_unread' && h.manager.get(bg.id)?.backgroundTasks === 1, 'background session idle')
+    const dec = await h.manager.create(h.request({ prompt: 'c' }))
+    await waitFor(() => h.events.some((e) => e.type === 'session.event' && e.sessionId === dec.id
+      && e.envelope.event.type === 'state' && e.envelope.event.state === 'idle'), 'decision session idle')
+    expect(h.manager.get(dec.id)?.state).toBe('needs_you')
+
+    await h.manager.tick(Date.now() + 29 * MINUTE)
+    expect(h.manager.get(idle.id)?.state).toBe('done_unread')
+
+    await h.manager.tick(Date.now() + 31 * MINUTE)
+    expect(h.manager.get(idle.id)).toMatchObject({ state: 'asleep' })
+    expect(h.manager.get(idle.id)?.error).toBeUndefined()
+    expect(h.manager.get(bg.id)?.state).toBe('done_unread')
+    expect(h.manager.get(dec.id)?.state).toBe('needs_you')
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+  })
+
+  it('counts working and needs_you sessions as working', async () => {
+    const h = await setup(['busy.json', 'crash-midturn.json', 'turn.json'])
+    const busy = await h.manager.create(h.request({ prompt: 'a' }))
+    await h.stateIs(busy.id, 'working')
+    const asking = await h.manager.create(h.request({ prompt: 'b' }))
+    await h.stateIs(asking.id, 'needs_you')
+    const done = await h.manager.create(h.request({ prompt: 'c' }))
+    await h.stateIs(done.id, 'done_unread')
+    expect(h.manager.workingCount()).toBe(2)
+  })
+
+  it('reads gate settings on every callback, so changes apply to a running session', async () => {
+    const h = await setup(['gate-live.json'])
+    const created = await h.manager.create(h.request())
+    await h.stateIs(created.id, 'idle')
+    // Started under the starter rule (ask on git push); now this project allows it.
+    h.settings.gates.projects[h.project.id] = [{ id: 'p1', tool: 'shell', pattern: 'git push', action: 'allow' }]
+    h.manager.send(created.id, 'push it', 'next')
+    const decision = await waitFor(() => h.inbox.list()[0], 'decision')
+    expect(decision.kind).toBe('permission')
+    const reply = (await h.transcript(0)).find((f) => f.type === 'control_response' && f.response?.request_id === 'fake-req-1')
+    expect(reply.response.response).toEqual({})
+  })
+
+  it('answers a decision through the inbox', async () => {
+    const h = await setup(['gate-live.json'])
+    const created = await h.manager.create(h.request({ prompt: 'push it' }))
+    const decision = await waitFor(() => h.inbox.list()[0], 'decision')
+    expect(decision).toMatchObject({ kind: 'gate', sessionId: created.id })
+    h.inbox.answer(decision.id, { kind: 'deny', message: 'not today' })
+    await waitFor(() => h.manager.get(created.id)?.openDecisions === 0, 'decision closed')
+    expect(h.events).toContainEqual({ type: 'decision.closed', id: decision.id })
+    const reply = await waitFor(async () => (await h.transcript(0)).find((f) => f.type === 'control_response' && f.response?.request_id === 'fake-req-2'), 'answer')
+    expect(reply.response.response).toMatchObject({ behavior: 'deny', message: 'not today' })
+  })
+
+  it('removes a session: stops Claude, withdraws its decisions and deletes its folder', async () => {
+    const h = await setup(['crash-midturn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'build it' }))
+    const decision = await waitFor(() => h.inbox.list()[0], 'decision')
+
+    await h.manager.remove(created.id)
+    expect(h.manager.get(created.id)).toBeUndefined()
+    expect(h.manager.list()).toEqual([])
+    expect(h.inbox.list()).toEqual([])
+    expect(h.events).toContainEqual({ type: 'decision.closed', id: decision.id })
+    expect(h.events.at(-1)).toEqual({ type: 'session.removed', sessionId: created.id })
+    await expect(fs.stat(sessionDir(h.home, created.id))).rejects.toThrow()
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+  })
+
+  it('stops a Claude that is still starting when Sennit shuts down', async () => {
+    const h = await setup(['turn.json'])
+    await h.manager.create(h.request())
+    await h.manager.shutdown()
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+  })
+
+  it('shows a log write failure as an error and keeps the session usable', async () => {
+    const onErrors: Array<(err: Error) => void> = []
+    const create = SessionLog.create.bind(SessionLog)
+    vi.spyOn(SessionLog, 'create').mockImplementation((home, meta, opts) => {
+      if (opts?.onError) onErrors.push(opts.onError)
+      return create(home, meta, opts)
+    })
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'one' }))
+    await h.stateIs(created.id, 'done_unread')
+
+    // The log's stream reports a failed write.
+    onErrors[0](new Error('ENOSPC: no space left on device'))
+    const failed = h.manager.get(created.id)!
+    expect(failed).toMatchObject({ state: 'error', error: "Sennit could not write this session's log: ENOSPC: no space left on device" })
+    expect(h.events.at(-1)).toEqual({ type: 'session.updated', session: failed })
+
+    // Appends now throw; the message still reaches the tabs and Claude, and the error stays visible.
+    const seqs = h.events.flatMap((e) => (e.type === 'session.event' && e.sessionId === created.id ? [e.envelope.seq] : []))
+    vi.spyOn(SessionLog.prototype, 'append').mockImplementation(() => { throw new Error('session log is closed') })
+    const id = h.manager.send(created.id, 'two', 'next')
+    expect(h.manager.get(created.id)?.error).toBe("Sennit could not write this session's log: session log is closed")
+    const sent = h.events.find((e) => e.type === 'session.event' && e.envelope.event.type === 'user.message' && e.envelope.event.id === id)
+    expect(sent).toMatchObject({ sessionId: created.id, envelope: { seq: Math.max(...seqs) + 1 } })
+    await waitFor(async () => (await h.userFrames(0)).some((f) => f.uuid === id), 'message written to Claude')
+
+    // Once the log works again, the next send clears the error.
+    vi.mocked(SessionLog.prototype.append).mockRestore()
+    h.manager.send(created.id, 'three', 'next')
+    expect(h.manager.get(created.id)?.error).toBeUndefined()
+    expect(h.manager.get(created.id)?.state).toBe('done_unread')
+  })
+})

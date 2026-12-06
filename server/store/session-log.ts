@@ -125,6 +125,11 @@ export class SessionLog {
     await writeJsonAtomic(path.join(this.dir, 'meta.json'), this.meta);
   }
 
+  /** The seq of the last event appended (0 for an empty log). */
+  get lastSeq(): number {
+    return this.seq;
+  }
+
   append(event: NormalizedEvent): EventEnvelope {
     if (this.closing) throw new Error('session log is closed');
     if (this.failure) throw this.failure;

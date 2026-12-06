@@ -1,0 +1,499 @@
+import { randomUUID } from 'node:crypto'
+import type {
+  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, SendMode, ServerEvent, SessionSummary, Settings,
+} from '../../shared/types.ts'
+import { PERMISSION_MODES } from '../../shared/types.ts'
+import { startClaude, StartupRefused } from '../claude/connection.ts'
+import type { ClaudeConnection } from '../claude/connection.ts'
+import { effectiveRules, evaluateGate } from '../gates/engine.ts'
+import type { ProjectStore } from '../store/projects.ts'
+import { SessionLog } from '../store/session-log.ts'
+import type { SessionMeta } from '../store/session-log.ts'
+import { saveSettings } from '../store/settings.ts'
+import { InboxGone } from './inbox.ts'
+import type { Inbox } from './inbox.ts'
+import { deriveState } from './state.ts'
+
+export type ClaudeCommand = { command: string; prefixArgs?: string[]; env?: Record<string, string> }
+
+export type SessionManagerDeps = {
+  home: string
+  projects: ProjectStore
+  settings(): Settings
+  saveCache(c: Settings['cache']): Promise<void>
+  /** How to run `claude`. In production this wraps `resolveClaude(settings().claudePath)` and throws its error text. */
+  claudeCommand(): Promise<ClaudeCommand>
+  inbox: Inbox
+  broadcast(e: ServerEvent): void
+  start?: typeof startClaude
+}
+
+const MINUTE_MS = 60_000
+const TITLE_CHARS = 60
+const SEND_MODES: SendMode[] = ['next', 'now', 'later']
+
+type Queued = { id: string; text: string; mode: SendMode }
+
+type Session = {
+  readonly id: string
+  readonly log: SessionLog
+  /** The live Claude process, if any (also while it is being stopped). */
+  conn?: ClaudeConnection
+  /** A connection Sennit asked to stop (sleep, shutdown, delete): its exit is not an error. */
+  stopping?: ClaudeConnection
+  /** The one start in flight; settles after `conn` is set (or the start failed). */
+  starting?: Promise<void>
+  /** Messages logged but not yet written to Claude, in order. */
+  queue: Queued[]
+  claudeState?: ClaudeState
+  backgroundTasks: number
+  unread: boolean
+  /** Claude refused to start or stopped unexpectedly. Cleared by the next send or a successful start. */
+  error?: string
+  /** This session's log could not be written. Cleared by the next send. */
+  logError?: string
+  interrupted: boolean
+  /** Last activity (send or Claude event), for sleeping idle sessions. */
+  lastActive: number
+  /** Seq given to events that could not be written to the log. */
+  unloggedSeq: number
+  /** The last summary broadcast, to skip unchanged ones. */
+  published?: string
+  /** meta.json writes, one at a time. */
+  metaWrite: Promise<void>
+  removed: boolean
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+function titleFrom(prompt: string | undefined): string {
+  const first = (prompt ?? '').trim().split(/\r?\n/, 1)[0].trim()
+  return first ? Array.from(first).slice(0, TITLE_CHARS).join('') : 'New session'
+}
+
+function startError(err: unknown): string {
+  if (!(err instanceof StartupRefused)) return message(err)
+  const detail = err.detail.trim()
+  return detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message
+}
+
+/** Owns every session: records, Claude processes, message queues, event logs, sleep and resume. */
+export class SessionManager {
+  private readonly deps: SessionManagerDeps
+  private readonly start: typeof startClaude
+  private readonly sessions = new Map<string, Session>()
+  private closing = false
+  private stopped: Promise<void> | undefined
+
+  constructor(deps: SessionManagerDeps) {
+    this.deps = deps
+    this.start = deps.start ?? startClaude
+  }
+
+  /** Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted. */
+  async load(): Promise<void> {
+    for (const id of await SessionLog.listIds(this.deps.home)) {
+      if (this.sessions.has(id)) continue
+      let log: SessionLog
+      try {
+        log = await SessionLog.open(this.deps.home, id, { onError: (err) => this.onLogError(id, err) })
+      } catch (err) {
+        console.warn(`Sennit skipped session ${id}: ${message(err)}`)
+        continue
+      }
+      this.track(log).interrupted = log.meta.wasWorking === true
+    }
+  }
+
+  list(): SessionSummary[] {
+    return [...this.sessions.values()].map((s) => this.summary(s)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  get(id: string): SessionSummary | undefined {
+    const s = this.sessions.get(id)
+    return s && this.summary(s)
+  }
+
+  events(id: string): Promise<EventEnvelope[]> {
+    return this.must(id).log.readAll()
+  }
+
+  async create(req: NewSessionRequest): Promise<SessionSummary> {
+    this.assertOpen()
+    if (!this.deps.projects.get(req.projectId)) throw new Error(`Unknown project: ${req.projectId}`)
+    if (typeof req.cwd !== 'string' || !req.cwd) throw new Error('A session needs a working folder')
+    if (typeof req.model !== 'string' || !req.model) throw new Error('A session needs a model')
+    if (!PERMISSION_MODES.includes(req.permissionMode)) throw new Error(`Unknown permission mode: ${String(req.permissionMode)}`)
+    const effort = req.effort ? { effort: req.effort } : {}
+
+    const settings = this.deps.settings()
+    settings.defaults[req.projectId] = { model: req.model, ...effort, permissionMode: req.permissionMode }
+    await saveSettings(this.deps.home, settings)
+    this.deps.broadcast({ type: 'settings', settings })
+
+    const now = new Date().toISOString()
+    const meta: SessionMeta = {
+      id: randomUUID(), projectId: req.projectId, title: titleFrom(req.prompt), cwd: req.cwd, model: req.model, ...effort,
+      permissionMode: req.permissionMode, createdAt: now, lastActiveAt: now,
+    }
+    const log = await SessionLog.create(this.deps.home, meta, { onError: (err) => this.onLogError(meta.id, err) })
+    if (this.closing) {
+      await log.close().catch(() => {})
+      this.assertOpen()
+    }
+    const s = this.track(log)
+    this.wake(s)
+    this.publish(s)
+    if (req.prompt?.trim()) this.send(s.id, req.prompt, 'next')
+    return this.summary(s)
+  }
+
+  /** Log the message now; write it to Claude now if it is running, else queue it and wake the session. */
+  send(id: string, text: string, mode: SendMode): string {
+    this.assertOpen()
+    const s = this.must(id)
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Nothing to send')
+    if (!SEND_MODES.includes(mode)) throw new Error(`Unknown send mode: ${String(mode)}`)
+    const messageId = randomUUID()
+    s.error = undefined
+    s.logError = undefined
+    s.lastActive = Date.now()
+    const patch: Partial<SessionMeta> = { lastActiveAt: new Date(s.lastActive).toISOString() }
+    if (s.interrupted) {
+      s.interrupted = false
+      patch.wasWorking = false
+    }
+    this.save(s, patch)
+    this.record(s, { type: 'user.message', id: messageId, text, mode })
+    const m: Queued = { id: messageId, text, mode }
+    if (!this.deliver(s, m)) {
+      s.queue.push(m)
+      this.wake(s)
+    }
+    this.publish(s)
+    return messageId
+  }
+
+  async cancelMessage(id: string, messageId: string): Promise<void> {
+    const s = this.must(id)
+    const i = s.queue.findIndex((m) => m.id === messageId)
+    if (i >= 0) {
+      s.queue.splice(i, 1)
+      this.record(s, { type: 'user.queue', id: messageId, queue: 'cancelled' })
+      return
+    }
+    if (!s.conn) throw new Error('That message is no longer waiting to be sent')
+    await s.conn.cancelMessage(messageId)
+  }
+
+  async interrupt(id: string): Promise<void> {
+    const s = this.must(id)
+    if (s.conn && s.stopping !== s.conn) await s.conn.interrupt()
+  }
+
+  markViewed(id: string): void {
+    const s = this.must(id)
+    s.unread = false
+    this.publish(s)
+  }
+
+  async rename(id: string, title: string): Promise<void> {
+    const s = this.must(id)
+    const t = typeof title === 'string' ? title.trim() : ''
+    if (!t) throw new Error('A title cannot be empty')
+    const write = this.persist(s, { title: t })
+    this.publish(s)
+    await write
+  }
+
+  /** Stop Claude, withdraw the session's decisions, delete Sennit's log (not Claude's transcript). */
+  async remove(id: string): Promise<void> {
+    const s = this.must(id)
+    s.removed = true
+    this.sessions.delete(id)
+    if (s.starting) await s.starting
+    const conn = s.conn
+    if (conn) {
+      s.stopping = conn
+      await conn.stop()
+    }
+    for (const d of this.deps.inbox.list()) {
+      if (d.sessionId !== id) continue
+      this.deps.inbox.close(d.id)
+      this.deps.broadcast({ type: 'decision.closed', id: d.id })
+    }
+    await s.metaWrite
+    await s.log.delete()
+    this.deps.broadcast({ type: 'session.removed', sessionId: id })
+  }
+
+  /** Put to sleep every live session that has been idle, with nothing pending, for `sleepAfterMinutes`. */
+  async tick(now: number): Promise<void> {
+    if (this.closing) return
+    const idleMs = this.deps.settings().sleepAfterMinutes * MINUTE_MS
+    const stops: Promise<void>[] = []
+    for (const s of this.sessions.values()) {
+      const conn = s.conn
+      if (!conn || s.stopping === conn || s.starting || s.queue.length > 0) continue
+      // No state event yet means Claude has not started a turn: idle.
+      if ((s.claudeState ?? 'idle') !== 'idle' || s.backgroundTasks > 0 || this.deps.inbox.countFor(s.id) > 0) continue
+      if (now - s.lastActive < idleMs) continue
+      s.stopping = conn
+      stops.push(conn.stop())
+    }
+    await Promise.all(stops)
+  }
+
+  workingCount(): number {
+    return this.list().filter((s) => s.state === 'working' || s.state === 'needs_you').length
+  }
+
+  /** Stop every Claude (including ones still starting), remembering which were mid-turn. Idempotent. */
+  shutdown(): Promise<void> {
+    this.closing = true
+    this.stopped ??= Promise.all([...this.sessions.values()].map((s) => this.stopForShutdown(s))).then(() => {})
+    return this.stopped
+  }
+
+  // --- internals ---
+
+  private async stopForShutdown(s: Session): Promise<void> {
+    if (s.starting) await s.starting
+    const conn = s.conn
+    if (conn) {
+      if (s.claudeState === 'running' || s.claudeState === 'requires_action' || this.deps.inbox.countFor(s.id) > 0) {
+        this.save(s, { wasWorking: true })
+      }
+      s.stopping = conn
+      await conn.stop()
+    }
+    await s.metaWrite
+    await s.log.close().catch(() => {}) // a failed flush was already reported through onError
+  }
+
+  private assertOpen(): void {
+    if (this.closing) throw new Error('Sennit is shutting down')
+  }
+
+  private must(id: string): Session {
+    const s = this.sessions.get(id)
+    if (!s) throw new Error(`Unknown session: ${id}`)
+    return s
+  }
+
+  private track(log: SessionLog): Session {
+    const s: Session = {
+      id: log.meta.id, log, queue: [], backgroundTasks: 0, unread: false, interrupted: false,
+      lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
+    }
+    this.sessions.set(s.id, s)
+    return s
+  }
+
+  private summary(s: Session): SessionSummary {
+    const { lastClaudeState: _l, wasWorking: _w, error: _e, interruptedByShutdown: _i, ...meta } = s.log.meta
+    const openDecisions = this.deps.inbox.countFor(s.id)
+    const error = s.error ?? s.logError
+    const summary: SessionSummary = {
+      ...meta,
+      state: deriveState({
+        hasProcess: s.conn !== undefined, starting: s.starting !== undefined, error, claudeState: s.claudeState, openDecisions, unread: s.unread,
+      }),
+      openDecisions,
+      backgroundTasks: s.backgroundTasks,
+    }
+    if (s.interrupted) summary.interruptedByShutdown = true
+    if (error) summary.error = error
+    return summary
+  }
+
+  /** Broadcast the session's summary if it changed. */
+  private publish(s: Session): void {
+    if (s.removed) return
+    const summary = this.summary(s)
+    const key = JSON.stringify(summary)
+    if (key === s.published) return
+    s.published = key
+    this.deps.broadcast({ type: 'session.updated', session: summary })
+  }
+
+  /** Append to the log and broadcast. A log that can't be written is reported, and the event still reaches the tabs. */
+  private record(s: Session, event: NormalizedEvent): void {
+    let envelope: EventEnvelope
+    try {
+      envelope = s.log.append(event)
+    } catch (err) {
+      this.logFailed(s, err)
+      s.unloggedSeq = Math.max(s.log.lastSeq, s.unloggedSeq) + 1
+      envelope = { seq: s.unloggedSeq, at: new Date().toISOString(), event }
+    }
+    this.deps.broadcast({ type: 'session.event', sessionId: s.id, envelope })
+  }
+
+  private onLogError(id: string, err: Error): void {
+    const s = this.sessions.get(id)
+    if (s) this.logFailed(s, err)
+  }
+
+  private logFailed(s: Session, err: unknown): void {
+    s.logError = `Sennit could not write this session's log: ${message(err)}`
+    this.publish(s)
+  }
+
+  /** Update meta now and write it after any earlier write. Rejects if the write fails (also reported as a log error). */
+  private persist(s: Session, patch: Partial<SessionMeta>): Promise<void> {
+    if (s.removed) return Promise.resolve()
+    s.log.meta = { ...s.log.meta, ...patch }
+    const write = s.metaWrite.then(() => s.log.saveMeta({}))
+    s.metaWrite = write.catch((err) => this.logFailed(s, err))
+    return write
+  }
+
+  private save(s: Session, patch: Partial<SessionMeta>): void {
+    this.persist(s, patch).catch(() => {}) // reported through logFailed
+  }
+
+  /** Write a message straight to a running Claude. False when it must be queued instead. */
+  private deliver(s: Session, m: Queued): boolean {
+    const conn = s.conn
+    if (!conn || s.starting || s.stopping === conn || s.queue.length > 0) return false
+    try {
+      conn.send(m.id, m.text, m.mode)
+      return true
+    } catch {
+      return false // Claude just exited; its exit handler reports why
+    }
+  }
+
+  /** Start Claude unless a start is already in flight. Queued messages are written once it is ready. */
+  private wake(s: Session): void {
+    if (s.starting || s.removed || this.closing) return
+    s.starting = this.launch(s)
+  }
+
+  private async launch(s: Session): Promise<void> {
+    let conn: ClaudeConnection
+    try {
+      if (s.conn) await s.conn.exited // a process on its way out (sleeping, or just crashed): let it finish first
+      const cmd = await this.deps.claudeCommand()
+      if (s.removed || this.closing) throw new Error('Sennit is shutting down')
+      const meta = s.log.meta
+      conn = await this.start({
+        command: cmd.command, prefixArgs: cmd.prefixArgs, cwd: meta.cwd, model: meta.model, effort: meta.effort,
+        permissionMode: meta.permissionMode, resumeId: meta.claudeSessionId || undefined, baseEnv: { ...process.env, ...cmd.env },
+      }, {
+        // Read on every callback, so gate changes apply to running sessions.
+        gate: (call) => {
+          const { gates } = this.deps.settings()
+          return evaluateGate(call, effectiveRules(gates.personal, gates.projects[meta.projectId] ?? []))
+        },
+        onEvent: (e) => this.onEvent(s, e),
+        onRaw: (dir, frame) => s.log.raw(dir, frame),
+        sessionId: s.id,
+      })
+    } catch (err) {
+      s.starting = undefined
+      if (!s.removed && !this.closing) s.error = startError(err)
+      this.publish(s)
+      return
+    }
+    s.starting = undefined
+    s.conn = conn
+    s.error = undefined
+    s.lastActive = Date.now()
+    void conn.exited.then((exit) => this.onExit(s, conn, exit))
+    if (!s.removed && !this.closing) this.flush(s) // otherwise remove/shutdown stops it next
+    this.publish(s)
+  }
+
+  private flush(s: Session): void {
+    const conn = s.conn
+    while (conn && s.queue.length > 0) {
+      const m = s.queue[0]
+      try {
+        conn.send(m.id, m.text, m.mode)
+      } catch {
+        return // Claude died; the rest stay queued for the next send
+      }
+      s.queue.shift()
+    }
+  }
+
+  private onExit(s: Session, conn: ClaudeConnection, exit: { code: number | null; stderrTail: string }): void {
+    if (s.conn !== conn) return
+    s.conn = undefined
+    const expected = s.stopping === conn
+    if (expected) s.stopping = undefined
+    s.claudeState = undefined
+    s.backgroundTasks = 0
+    if (!expected && !s.removed) {
+      const why = exit.stderrTail.trim() || (exit.code === null ? 'no exit code' : `exit code ${exit.code}`)
+      s.error = `Claude stopped unexpectedly: ${why}`
+    }
+    // The connection withdraws its decisions as it exits; this only catches any it missed.
+    if (!s.removed) {
+      for (const d of this.deps.inbox.list()) {
+        if (d.sessionId === s.id) this.onEvent(s, { type: 'decision.closed', id: d.id, how: 'withdrawn' })
+      }
+    }
+    this.publish(s)
+  }
+
+  private onEvent(s: Session, e: NormalizedEvent): void {
+    if (s.removed) return
+    try {
+      this.record(s, e)
+      s.lastActive = Date.now()
+      switch (e.type) {
+        case 'session.ready':
+          this.setClaudeSessionId(s, e.claudeSessionId)
+          this.deps.saveCache({ models: e.models, account: e.account, cliVersion: e.cliVersion })
+            .catch((err) => console.warn(`Sennit could not save the Claude cache: ${message(err)}`))
+          break
+        case 'session.info':
+          this.setClaudeSessionId(s, e.claudeSessionId)
+          break
+        case 'state':
+          s.claudeState = e.state
+          break
+        case 'background':
+          s.backgroundTasks = e.tasks.length
+          break
+        case 'turn.done':
+          s.unread = true
+          this.save(s, { lastActiveAt: new Date(s.lastActive).toISOString() })
+          break
+        case 'decision.open': {
+          const id = e.decision.id
+          this.deps.inbox.open(e.decision, (a) => this.answer(s, id, a))
+          this.deps.broadcast({ type: 'decision.opened', decision: e.decision })
+          break
+        }
+        case 'decision.closed':
+          this.deps.inbox.close(e.id)
+          this.deps.broadcast({ type: 'decision.closed', id: e.id })
+          break
+      }
+      this.publish(s)
+    } catch (err) {
+      // Never throw into the connection: it would stop delivering this session's events.
+      console.error(`Sennit could not handle an event for session ${s.id}:`, err)
+    }
+  }
+
+  /** The inbox's answer callback. A decision Claude no longer holds is gone: close the card everywhere. */
+  private answer(s: Session, decisionId: string, a: DecisionAnswer): void {
+    try {
+      if (!s.conn) throw new Error('session not running')
+      s.conn.answer(decisionId, a)
+    } catch {
+      this.deps.broadcast({ type: 'decision.closed', id: decisionId })
+      this.publish(s)
+      throw new InboxGone()
+    }
+  }
+
+  private setClaudeSessionId(s: Session, id: string): void {
+    if (id && id !== s.log.meta.claudeSessionId) this.save(s, { claudeSessionId: id })
+  }
+}

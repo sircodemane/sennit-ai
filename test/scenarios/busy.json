@@ -1,0 +1,8 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-busy",
+  "steps": [
+    { "expect": "user" },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "running" } }
+  ]
+}

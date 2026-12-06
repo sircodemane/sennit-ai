@@ -1,0 +1,9 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-decision",
+  "steps": [
+    { "expect": "user" },
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu-idle", "input": { "command": "make" } }, "as": "c1" },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "idle" } }
+  ]
+}

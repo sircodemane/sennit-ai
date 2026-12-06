@@ -1,0 +1,9 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-gate-live",
+  "steps": [
+    { "expect": "user" },
+    { "hook": { "tool_name": "Bash", "tool_input": { "command": "git push" }, "tool_use_id": "tu-live" } },
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu-live", "input": { "command": "git push" } }, "as": "c1" }
+  ]
+}
