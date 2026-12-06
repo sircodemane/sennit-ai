@@ -1,0 +1,165 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import type { ClaudeState, EventEnvelope, NormalizedEvent, SessionSummary } from '../../shared/types.ts';
+import { sessionDir } from '../paths.ts';
+import { readJson, writeJsonAtomic } from './json-file.ts';
+
+export const RAW_LOG_CAP_BYTES = 10 * 1024 * 1024;
+
+export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'backgroundTasks'> & {
+  lastClaudeState?: ClaudeState;
+  wasWorking?: boolean;
+};
+
+function openAppend(file: string): fs.WriteStream {
+  const stream = fs.createWriteStream(file, { flags: 'a' });
+  stream.on('error', () => {}); // surfaced through flush/close callbacks instead of crashing the process
+  return stream;
+}
+
+function endStream(stream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    if (stream.destroyed || stream.writableFinished) return resolve();
+    stream.once('close', () => resolve());
+    stream.end();
+  });
+}
+
+function parseLines<T>(text: string): T[] {
+  const out: T[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line) as T);
+    } catch {
+      // truncated or corrupt line (e.g. crash mid-write): skip
+    }
+  }
+  return out;
+}
+
+async function readIfExists(file: string): Promise<string> {
+  try {
+    return await fsp.readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
+export class SessionLog {
+  meta: SessionMeta;
+  private readonly dir: string;
+  private events: fs.WriteStream;
+  private seq: number;
+  private rawStream: fs.WriteStream;
+  private rawBytes: number;
+  private rotation: Promise<void> | null = null;
+  private rawPending: string[] = [];
+  private closed = false;
+
+  private constructor(dir: string, meta: SessionMeta, seq: number, rawBytes: number) {
+    this.dir = dir;
+    this.meta = meta;
+    this.seq = seq;
+    this.rawBytes = rawBytes;
+    this.events = openAppend(path.join(dir, 'events.jsonl'));
+    this.rawStream = openAppend(path.join(dir, 'raw.jsonl'));
+  }
+
+  static async create(home: string, meta: SessionMeta): Promise<SessionLog> {
+    const dir = sessionDir(home, meta.id);
+    await fsp.mkdir(dir, { recursive: true });
+    await writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    return new SessionLog(dir, meta, 0, 0);
+  }
+
+  static async open(home: string, id: string): Promise<SessionLog> {
+    const dir = sessionDir(home, id);
+    const meta = await readJson<SessionMeta | null>(path.join(dir, 'meta.json'), null);
+    if (!meta) throw new Error(`Session ${id} has no meta.json`);
+    const eventsFile = path.join(dir, 'events.jsonl');
+    const text = await readIfExists(eventsFile);
+    if (text && !text.endsWith('\n')) await fsp.appendFile(eventsFile, '\n'); // end a truncated line so new ones start clean
+    const seq = parseLines<EventEnvelope>(text).reduce((max, e) => Math.max(max, e.seq), 0);
+    let rawBytes = 0;
+    try {
+      rawBytes = (await fsp.stat(path.join(dir, 'raw.jsonl'))).size;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    return new SessionLog(dir, meta, seq, rawBytes);
+  }
+
+  static async listIds(home: string): Promise<string[]> {
+    try {
+      const entries = await fsp.readdir(path.join(home, 'sessions'), { withFileTypes: true });
+      return entries.filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  async saveMeta(patch: Partial<SessionMeta>): Promise<void> {
+    this.meta = { ...this.meta, ...patch };
+    await writeJsonAtomic(path.join(this.dir, 'meta.json'), this.meta);
+  }
+
+  append(event: NormalizedEvent): EventEnvelope {
+    const envelope: EventEnvelope = { seq: ++this.seq, at: new Date().toISOString(), event };
+    this.events.write(JSON.stringify(envelope) + '\n');
+    return envelope;
+  }
+
+  async readAll(): Promise<EventEnvelope[]> {
+    await new Promise<void>((resolve) => this.events.write('', () => resolve()));
+    return parseLines<EventEnvelope>(await readIfExists(path.join(this.dir, 'events.jsonl')));
+  }
+
+  raw(dir: 'in' | 'out', frame: unknown): void {
+    this.writeRaw(JSON.stringify({ dir, at: new Date().toISOString(), frame }) + '\n');
+  }
+
+  private writeRaw(line: string): void {
+    if (this.rotation) {
+      this.rawPending.push(line);
+      return;
+    }
+    this.rawStream.write(line);
+    this.rawBytes += Buffer.byteLength(line);
+    if (this.rawBytes >= RAW_LOG_CAP_BYTES) this.rotation = this.rotateRaw();
+  }
+
+  // Frames arriving mid-rotation are queued and replayed into the new file, so none are lost.
+  private async rotateRaw(): Promise<void> {
+    const current = path.join(this.dir, 'raw.jsonl');
+    const old = path.join(this.dir, 'raw.1.jsonl');
+    try {
+      await endStream(this.rawStream);
+      await fsp.rm(old, { force: true });
+      await fsp.rename(current, old);
+    } catch {
+      // keep logging into the existing file rather than losing frames
+    }
+    this.rawBytes = 0;
+    this.rawStream = openAppend(current);
+    const pending = this.rawPending;
+    this.rawPending = [];
+    this.rotation = null;
+    for (const line of pending) this.writeRaw(line);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    while (this.rotation) await this.rotation;
+    await Promise.all([endStream(this.events), endStream(this.rawStream)]);
+  }
+
+  async delete(): Promise<void> {
+    await this.close();
+    await fsp.rm(this.dir, { recursive: true, force: true });
+  }
+}
