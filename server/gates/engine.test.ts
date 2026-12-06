@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { effectiveRules, evaluateGate, matchesPattern } from './engine.ts';
+import { isShellRuleTool } from './shell-tools.ts';
 import type { GateRule } from '../../shared/types.ts';
 
 const r = (tool: string, action: GateRule['action'], pattern?: string): GateRule => ({
@@ -72,7 +73,7 @@ describe('fail-toward-ask', () => {
     }
   });
   it('unclear command not mentioning the program is allowed', () => {
-    expect(bash('eval "$(echo hi)"', [r('shell', 'ask', 'git push')]).action).toBe('allow');
+    expect(bash('eval "echo hi"', [r('shell', 'ask', 'git push')]).action).toBe('allow');
   });
 });
 
@@ -95,6 +96,41 @@ describe('R9 dynamic args', () => {
     const v = bash('echo push | xargs git', rules);
     expect(v.action).toBe('ask');
     expect(v.unclear).toBe(true);
+  });
+});
+
+describe('R10 unknown program is opaque', () => {
+  const run = (toolName: string, command: string) => evaluateGate({ toolName, toolInput: { command } }, starter);
+  const probes: [string, string][] = [
+    ['Bash', '"$GIT_BIN" push origin main'],
+    ['Bash', 'G=g; ${G}it push'],
+    ['Bash', 'eval "$E push"'],
+    ['Bash', 'trap "$H" EXIT'],
+    ['Bash', 'bash -c "git $ACTION"'],
+    ['PowerShell', '& $g push'],
+    ['PowerShell', '. $p push'],
+    ['PowerShell', 'iex "$c push"'],
+    ['PowerShell', 'pwsh -Command "git $a"'],
+  ];
+  for (const [tool, cmd] of probes) {
+    it(`${tool}: ${cmd}`, () => {
+      const v = run(tool, cmd);
+      expect(v.action).toBe('ask');
+      expect(v.unclear).toBe(true);
+    });
+  }
+});
+
+it('trap with a literal handler is inspected', () => {
+  expect(bash("trap 'git push' EXIT", starter).action).toBe('ask');
+});
+
+describe('isShellRuleTool', () => {
+  it('knows shell tools only', () => {
+    expect(isShellRuleTool('shell')).toBe(true);
+    expect(isShellRuleTool('Monitor')).toBe(true);
+    expect(isShellRuleTool('constructor')).toBe(false);
+    expect(isShellRuleTool('Edit')).toBe(false);
   });
 });
 

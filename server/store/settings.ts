@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
+import { isShellRuleTool, SHELL_TOOLS } from '../gates/shell-tools.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
-const SHELL_TOOLS = ['shell', 'Bash', 'PowerShell', 'Monitor'];
 const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
 
 export function defaultSettings(): Settings {
@@ -42,8 +42,8 @@ function validateRules(x: unknown, where: string): GateRule[] {
     }
     if (r.pattern !== undefined) {
       if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);
-      if (!SHELL_TOOLS.includes(r.tool)) {
-        throw new Error(`${at} has a pattern, but only shell tools (${SHELL_TOOLS.join(', ')}) can have one`);
+      if (!isShellRuleTool(r.tool)) {
+        throw new Error(`${at} has a pattern, but only shell tools (shell, ${Object.keys(SHELL_TOOLS).join(', ')}) can have one`);
       }
     }
     return r as GateRule;

@@ -60,14 +60,14 @@ const rows: Row[] = [
   { name: 'unbalanced block', cmd: 'ForEach-Object { git push', contains: [['git', 'push']], unclear: 'partial' },
 
   // variables and call operator
-  { name: 'call with variable', cmd: '& $git push', unclear: 'partial', noProgram: ['$git'] },
+  { name: 'call with variable', cmd: '& $git push', unclear: 'opaque', noProgram: ['$git'] },
   { name: 'call with double quoted program', cmd: '& "git" push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'dot source', cmd: '. ./profile.ps1', exact: [['./profile.ps1']] },
   { name: 'assignment from command', cmd: '$out = git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'attached assignment', cmd: '$out=git push', unclear: 'partial' },
   { name: 'assignment only', cmd: '$x = 5', exact: [['5']], unclear: 'no' },
   { name: 'expression statement is not unclear', cmd: '$x.Foo()', unclear: 'no' },
-  { name: 'program with expansion', cmd: 'git$x push', unclear: 'partial', noProgram: ['git$x'] },
+  { name: 'program with expansion', cmd: 'git$x push', unclear: 'opaque', noProgram: ['git$x'] },
   { name: 'variable in argument is fine', cmd: 'git push $remote', exact: [['git', 'push', '$remote']], unclear: 'no', dynamic: [['git', true]] },
   { name: 'redirect dropped', cmd: 'git push 2>&1 > out.txt', exact: [['git', 'push']], unclear: 'no' },
 
@@ -77,7 +77,7 @@ const rows: Row[] = [
   { name: 'case-insensitive', cmd: 'IEX "x"', unclear: 'partial' },
   { name: 'pwsh -c', cmd: "pwsh -c 'git push; git merge'", contains: [['git', 'push'], ['git', 'merge']] },
   { name: 'powershell.exe path and ExecutionPolicy', cmd: 'C:\\Windows\\powershell.exe -ep Bypass -Command git push', contains: [['git', 'push']] },
-  { name: 'pwsh -Command with expansion', cmd: 'pwsh -Command "git $x"', unclear: 'partial' },
+  { name: 'pwsh -Command with expansion', cmd: 'pwsh -Command "git $x"', unclear: 'opaque' },
   { name: 'pwsh -e', cmd: 'pwsh -e ZwBpAHQA', unclear: 'opaque' },
   { name: 'pwsh -EncodedCommand', cmd: 'pwsh -NoProfile -EncodedCommand ZwBpAHQA', unclear: 'opaque' },
   { name: 'pwsh -ec', cmd: 'pwsh -ec ZwBpAHQA', unclear: 'opaque' },
@@ -89,14 +89,14 @@ const rows: Row[] = [
   // review round 1: switching shells and sudo
   { name: 'bash -c from PowerShell', cmd: 'bash -c "git push"', contains: [['git', 'push']] },
   { name: 'bash.exe -c literal', cmd: "bash.exe -lc 'git push'", contains: [['git', 'push']] },
-  { name: 'bash -c with PowerShell expansion', cmd: 'bash -c "git $x"', unclear: 'partial' },
+  { name: 'bash -c with PowerShell expansion', cmd: 'bash -c "git $x"', unclear: 'opaque' },
   { name: 'wsl', cmd: 'wsl git push', contains: [['git', 'push']], unclear: 'partial' },
   { name: 'wsl with options and bash -c', cmd: "wsl -d Ubuntu bash -c 'git push'", contains: [['git', 'push']], unclear: 'partial' },
   { name: 'sudo', cmd: 'sudo git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'sudo --inline', cmd: 'sudo --inline git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'unknown sudo option', cmd: 'sudo -Z git push', unclear: 'partial' },
-  { name: 'sudo with variable program', cmd: 'sudo $git push', unclear: 'partial', noProgram: ['$git'] },
-  { name: 'sudo with parenthesized program', cmd: 'sudo (git) push', unclear: 'partial' },
+  { name: 'sudo with variable program', cmd: 'sudo $git push', unclear: 'opaque', noProgram: ['$git'] },
+  { name: 'sudo with parenthesized program', cmd: 'sudo (git) push', unclear: 'opaque' },
   { name: 'piped into bash', cmd: 'echo x | bash', unclear: 'partial' },
 
   // dynamicArgs (ruling R9)

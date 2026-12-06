@@ -5,11 +5,9 @@ import { splitBash } from './split-bash.ts';
 import { splitPowerShell } from './split-powershell.ts';
 import type { SimpleCommand, SplitResult, Unclear } from './tokenize.ts';
 
-export const SHELL_TOOLS: Record<string, 'bash' | 'powershell' | 'both'> = {
-  Bash: 'bash',
-  PowerShell: 'powershell',
-  Monitor: 'both',
-};
+import { SHELL_TOOLS } from './shell-tools.ts';
+
+export { SHELL_TOOLS };
 
 const ACTION_RANK: Record<GateAction, number> = { allow: 0, ask: 1, block: 2 };
 const UNCLEAR_RANK: Record<Unclear, number> = { no: 0, partial: 1, opaque: 2 };

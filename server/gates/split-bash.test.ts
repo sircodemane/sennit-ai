@@ -22,9 +22,9 @@ const rows: Row[] = [
   { name: 'assign + sudo + env flag', cmd: 'FOO=1 sudo -E git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'command substitution', cmd: 'echo $(git push)', contains: [['git', 'push']] },
   { name: 'bash -c literal', cmd: "bash -c 'git push'", contains: [['git', 'push']] },
-  { name: 'bash -c with expansion', cmd: 'bash -c "git $ACTION"', unclear: 'partial' },
+  { name: 'bash -c with expansion', cmd: 'bash -c "git $ACTION"', unclear: 'opaque' },
   { name: 'eval', cmd: 'eval "git push"', unclear: 'partial' },
-  { name: 'expansion as program', cmd: '$GIT push', unclear: 'partial', noProgram: ['$GIT'] },
+  { name: 'expansion as program', cmd: '$GIT push', unclear: 'opaque', noProgram: ['$GIT'] },
   { name: 'xargs', cmd: 'ls | xargs git push', contains: [['git', 'push']] },
   { name: 'quoted operators', cmd: 'echo "a && git push"', exact: [['echo', 'a && git push']], unclear: 'no' },
   { name: 'unterminated quote', cmd: "git push 'unterminated", unclear: 'partial' },
@@ -81,7 +81,7 @@ const rows: Row[] = [
   { name: 'nice numeric', cmd: 'nice -10 git push', exact: [['git', 'push']] },
   { name: 'builtin', cmd: 'builtin cd /', exact: [['cd', '/']] },
   { name: 'xargs options', cmd: 'ls | xargs -n1 -I{} -P 4 git push {}', contains: [['git', 'push', '{}']] },
-  { name: 'wrapper then expansion', cmd: 'sudo $GIT push', unclear: 'partial', noProgram: ['$GIT', 'sudo'] },
+  { name: 'wrapper then expansion', cmd: 'sudo $GIT push', unclear: 'opaque', noProgram: ['$GIT', 'sudo'] },
   { name: 'assignment value expansion alone', cmd: 'X=$(date)', exact: [['date']], unclear: 'no' },
   { name: 'wrapper path', cmd: '/usr/bin/sudo git push', exact: [['git', 'push']] },
 
@@ -98,9 +98,9 @@ const rows: Row[] = [
   { name: 'bash script file is not unclear', cmd: 'bash build.sh', exact: [['bash', 'build.sh']], unclear: 'no' },
 
   // unclear severity
-  { name: 'dropped program keeps others', cmd: '$X a; git push', exact: [['git', 'push']], unclear: 'partial' },
+  { name: 'dropped program keeps others', cmd: '$X a; git push', exact: [['git', 'push']], unclear: 'opaque' },
   { name: 'array assignment is one word', cmd: 'a=(x y) git push', exact: [['git', 'push']], unclear: 'no' },
-  { name: 'brace expansion in program', cmd: '{git,gitk} push', unclear: 'partial', noProgram: ['{git,gitk}'] },
+  { name: 'brace expansion in program', cmd: '{git,gitk} push', unclear: 'opaque', noProgram: ['{git,gitk}'] },
   { name: 'empty', cmd: '', exact: [], unclear: 'no' },
 
   // review round 1: function definitions
@@ -137,7 +137,7 @@ const rows: Row[] = [
   { name: 'setsid', cmd: 'setsid git push', exact: [['git', 'push']] },
   { name: 'unbuffer', cmd: 'unbuffer git push', exact: [['git', 'push']] },
   { name: 'su -c', cmd: 'su -c "git push" root', contains: [['git', 'push']], unclear: 'no' },
-  { name: 'su -c expansion', cmd: 'su -c "git $X"', unclear: 'partial' },
+  { name: 'su -c expansion', cmd: 'su -c "git $X"', unclear: 'opaque' },
   { name: 'watch', cmd: 'watch -n 5 git push', contains: [['git', 'push']], unclear: 'partial' },
   { name: 'find -exec', cmd: 'find . -exec git push {} \\;', contains: [['git', 'push', '{}']], unclear: 'partial' },
   { name: 'find -execdir +', cmd: 'find . -execdir git push {} +', contains: [['git', 'push', '{}']], unclear: 'partial' },
@@ -174,7 +174,7 @@ describe('splitBash', () => {
 
   it('takes the worst unclear seen in recursion', () => {
     expect(splitBash("echo $(eval 'x')").unclear).toBe('partial');
-    expect(splitBash('echo `eval x` && $Y z').unclear).toBe('partial');
+    expect(splitBash('echo `eval x` && $Y z').unclear).toBe('opaque');
   });
 
   it('does not recurse forever on deeply nested input', () => {

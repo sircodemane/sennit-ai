@@ -367,7 +367,7 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
     if (p.expands) {
       // `$x args` / `(expr).Foo` is an expression statement, not an invocation, unless called with & or `.`
       const expression = !call && (p.lead === '$' || p.lead === '(' || p.lead === '@');
-      if (!expression) raise(out, 'partial');
+      if (!expression) raise(out, 'opaque'); // program to run is unknown
       return;
     }
     const rest = a.slice(1);
@@ -385,7 +385,7 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
       raise(out, 'partial');
       parseBash(quoteJoin(stripOptions(rest, PS_WSL, out)), out, depth + 1);
     } else if (name === 'iex' || name === 'invoke-expression') {
-      raise(out, 'partial');
+      raise(out, rest.some((w) => w.expands) ? 'opaque' : 'partial');
       parse(rest.map((w) => w.text).join(' '), out, depth + 1);
     } else if (DYNAMIC.has(name)) {
       raise(out, 'partial');
@@ -443,7 +443,7 @@ export function powershellArgs(args: Word[], piped: boolean, out: SplitResult, d
     if (piped || body.length) raise(out, 'partial'); // reads the script from stdin
     return;
   }
-  if (body.some((w) => w.expands)) raise(out, 'partial');
+  if (body.some((w) => w.expands)) raise(out, 'opaque');
   parse(body.map((w) => w.text).join(' '), out, depth + 1);
 }
 

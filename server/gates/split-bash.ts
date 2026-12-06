@@ -526,7 +526,7 @@ export function stripOptions(
 /** Run the text of a `-c` style argument as a command line; an expansion inside makes it partial. */
 function literalCommand(w: Word | undefined, out: SplitResult, depth: number): void {
   if (!w) return;
-  if (w.expands) raise(out, 'partial');
+  if (w.expands) raise(out, 'opaque');
   parse(w.text, out, depth + 1);
 }
 
@@ -554,7 +554,7 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
     if (!a.length) return;
     const p = a[0]!;
     if (p.expands) {
-      raise(out, 'partial'); // dynamic program word: cannot know what runs, so the command is dropped
+      raise(out, 'opaque'); // dynamic program word: cannot know what runs, so the command is dropped
       return;
     }
     const rest = a.slice(1);
@@ -586,9 +586,18 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
     emit(a, out, dynamic);
     switch (name) {
       case 'eval':
-        raise(out, 'partial');
+        raise(out, rest.some((w) => w.expands) ? 'opaque' : 'partial');
         parse(rest.map((w) => w.text).join(' '), out, depth + 1);
         break;
+      case 'trap': {
+        // `trap 'cmd' SIGNAL` runs cmd later; the handler is the first non-option word
+        const handler = rest.find((w) => !w.text.startsWith('-'));
+        if (handler) {
+          raise(out, handler.expands ? 'opaque' : 'partial');
+          parse(handler.text, out, depth + 1);
+        }
+        break;
+      }
       case 'su': {
         for (let k = 0; k < rest.length; k++) {
           const t = rest[k]!.text;
