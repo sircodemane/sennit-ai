@@ -12,6 +12,8 @@ class FakeRes extends EventEmitter {
   writeHead(status: number, headers: Record<string, string>) { this.head = { status, headers }; return this }
   write(s: string) { this.chunks.push(s); return true }
   end() { this.ended = true }
+  destroyed = false
+  destroy() { this.destroyed = true }
 }
 const fake = () => new FakeRes()
 const asRes = (r: FakeRes) => r as unknown as http.ServerResponse
@@ -36,6 +38,14 @@ describe('SseHub', () => {
     expect(r.chunks[1]).toBe(`data: ${JSON.stringify({ type: 'snapshot', snapshot: snap })}\n\n`)
     expect(hub.size).toBe(1)
     hub.closeAll()
+  })
+  it('answers 500 and does not attach when the snapshot throws', () => {
+    const hub = new SseHub(() => { throw new Error('boom') })
+    const r = fake()
+    hub.attach(asRes(r))
+    expect(r.head?.status).toBe(500)
+    expect(r.ended).toBe(true)
+    expect(hub.size).toBe(0)
   })
   it('broadcast reaches every response', () => {
     const hub = new SseHub(() => snap)
@@ -97,8 +107,8 @@ describe('SseHub', () => {
     hub.attach(asRes(slow)); hub.attach(asRes(ok))
     slow.writableLength = 8 * 1024 * 1024 + 1
     hub.broadcast(ev('z'))
-    expect(slow.ended).toBe(true)
-    expect(ok.ended).toBe(false)
+    expect(slow.destroyed).toBe(true)
+    expect(ok.destroyed).toBe(false)
     expect(hub.size).toBe(1)
     hub.closeAll()
   })

@@ -20,6 +20,14 @@ export class SseHub {
   }
 
   attach(res: http.ServerResponse): void {
+    let snapshot: Snapshot
+    try {
+      snapshot = this.snapshot()
+    } catch {
+      res.writeHead(500, { 'content-type': 'text/plain' })
+      res.end('Could not build snapshot.')
+      return
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache',
@@ -31,7 +39,7 @@ export class SseHub {
     res.on('error', remove)
     res.write('retry: 2000\n\n')
     this.clients.add(res)
-    this.send(res, { type: 'snapshot', snapshot: this.snapshot() })
+    this.send(res, { type: 'snapshot', snapshot })
     this.startTimer()
   }
 
@@ -55,7 +63,7 @@ export class SseHub {
     res.write(msg)
     if (res.writableLength > MAX_BUFFERED) {
       this.remove(res)
-      res.end()
+      res.destroy()
     }
   }
 

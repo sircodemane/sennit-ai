@@ -14,7 +14,29 @@ const status = (r: ReturnType<typeof checkRequest>) => (r.ok ? 'ok' : r.status)
 
 describe('checkRequest', () => {
   it('accepts a good request', () => {
-    expect(checkRequest(req(), ctx)).toEqual({ ok: true })
+    const r = checkRequest(req({ url: '/api/state?a=1' }), ctx)
+    expect(r.ok && r.path).toBe('/api/state')
+    expect(r.ok && r.query.get('a')).toBe('1')
+  })
+  it('returns path and query for static targets', () => {
+    const r = checkRequest(req({ url: '/assets/x.js?v=2', headers: { 'x-sennit-token': undefined } }), ctx)
+    expect(r.ok && r.path).toBe('/assets/x.js')
+    expect(r.ok && r.query.get('v')).toBe('2')
+  })
+  it.each([
+    '//api/sessions/x/send', '///api/sessions', '/api%2Fsessions', '/%61pi/sessions', '/API/sessions',
+    '/Api/events?t=secret-token', '/api/../x', '/api/sessions/../..', '/api/%2e%2e/x', '/api/./x',
+    '/api\\x', '//[x', '//a:b', 'http://[', 'http://127.0.0.1:7373/api/x', '/a%5Cb', '/x#/api', '/apix', '/%zz',
+  ])('rejects target %s with 400 and never throws', (url) => {
+    const base = { method: 'POST', url, headers: { origin: 'http://evil.com', 'content-type': 'text/plain', 'x-sennit-token': undefined } }
+    expect(status(checkRequest(req(base), ctx))).toBe(400)
+  })
+  it('missing token with text/plain is 401, not 415', () => {
+    const r = req({ method: 'POST', headers: { 'x-sennit-token': undefined, 'content-type': 'text/plain' } })
+    expect(status(checkRequest(r, ctx))).toBe(401)
+  })
+  it('bad target is 400 before bad host is 403', () => {
+    expect(status(checkRequest(req({ url: '//[x', headers: { host: 'evil.com:7373' } }), ctx))).toBe(400)
   })
   it('accepts localhost host, case-insensitively', () => {
     expect(status(checkRequest(req({ headers: { host: 'LocalHost:7373' } }), ctx))).toBe('ok')
