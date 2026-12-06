@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Decision, ServerEvent, SessionSummary } from '../shared/types.ts'
+import type { Decision, EventEnvelope, ProjectInfo, ServerEvent, SessionSummary } from '../shared/types.ts'
 import { createSennit } from '../server/app.ts'
 import type { Sennit } from '../server/app.ts'
 import { fakeLaunch, readTranscript, tmpHome } from './helpers.ts'
@@ -55,20 +55,21 @@ describe('end to end', () => {
         onQuit: () => { void sennit.shutdown().then(resolveQuit) },
       })
       cleanups.push(() => sennit.shutdown())
-      const api = async (method: string, route: string, body?: unknown) => {
+      /** One API call; `T` is the shape of the JSON reply. */
+      const api = async <T = unknown>(method: string, route: string, body?: unknown): Promise<{ status: number; body: T }> => {
         const res = await fetch(`http://127.0.0.1:${sennit.port}${route}`, {
           method,
           headers: { 'x-sennit-token': TOKEN, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
-        return { status: res.status, body: (await res.json()) as any }
+        return { status: res.status, body: (await res.json()) as T }
       }
       return { sennit, quit, api }
     }
 
     // First instance: project, session with a prompt, gate, answer, turn done.
     const first = await start()
-    const added = await first.api('POST', '/api/projects', { path: projectDir })
+    const added = await first.api<ProjectInfo>('POST', '/api/projects', { path: projectDir })
     expect(added.status).toBe(200)
 
     const opened = await SseReader.open(`http://127.0.0.1:${first.sennit.port}`, { token: TOKEN })
@@ -76,7 +77,7 @@ describe('end to end', () => {
     const reader = opened.reader
     cleanups.push(async () => reader.close())
 
-    const created = await first.api('POST', '/api/sessions', {
+    const created = await first.api<SessionSummary>('POST', '/api/sessions', {
       projectId: added.body.id,
       cwd: projectDir,
       model: 'haiku',
@@ -129,9 +130,9 @@ describe('end to end', () => {
     const summary = (snapshot.snapshot.sessions as SessionSummary[]).find((s) => s.id === sessionId)
     expect(summary?.state).toBe('asleep')
 
-    const history = await second.api('GET', `/api/sessions/${sessionId}/events`)
+    const history = await second.api<EventEnvelope[]>('GET', `/api/sessions/${sessionId}/events`)
     expect(history.status).toBe(200)
-    const events = (history.body as { event: { type: string; text?: string } }[]).map((e) => e.event)
+    const events = history.body.map((e) => e.event)
     const types = events.map((e) => e.type)
     for (const t of ['user.message', 'decision.open', 'decision.closed', 'assistant.text', 'turn.done']) expect(types).toContain(t)
     expect(types.indexOf('user.message')).toBeLessThan(types.indexOf('decision.open'))
