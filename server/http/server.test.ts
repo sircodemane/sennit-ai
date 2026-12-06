@@ -58,6 +58,11 @@ describe('startHttpServer', { timeout: 60_000 }, () => {
     expect(root.headers.get('content-type')).toMatch(/^text\/html/)
     expect(root.headers.get('x-content-type-options')).toBe('nosniff')
     expect(await root.text()).toBe(INDEX)
+    // M4: the page may not be framed (clickjacking)
+    for (const page of [root, await fetch(`${s.base}/sessions/abc`), await fetch(`${s.base}/index.html`)]) {
+      expect(page.headers.get('x-frame-options')).toBe('DENY')
+      expect(page.headers.get('content-security-policy')).toBe("frame-ancestors 'none'")
+    }
 
     const js = await fetch(`${s.base}/assets/app.js`)
     expect(js.headers.get('content-type')).toMatch(/^text\/javascript/)

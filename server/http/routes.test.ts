@@ -300,10 +300,9 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(noToken.headers.get('x-content-type-options')).toBe('nosniff')
     const wrongType = await fetch(`${s.base}/api/health/refresh`, { method: 'POST', headers: { 'x-sennit-token': 'test-token', 'content-type': 'text/plain' }, body: '{}' })
     expect(wrongType.status).toBe(415)
-    // R4: the token may come as ?t= on the event stream only.
+    // M4: no token in the query, even on the event stream (R4 sends it as a header).
     const viaQuery = await fetch(`${s.base}/api/events?t=test-token`)
-    expect(viaQuery.status).toBe(200)
-    expect(viaQuery.headers.get('content-type')).toBe('text/event-stream')
+    expect(viaQuery.status).toBe(401)
     await viaQuery.body?.cancel()
   })
 })

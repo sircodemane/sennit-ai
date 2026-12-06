@@ -65,8 +65,7 @@ export function checkRequest(req: Req, ctx: Ctx): CheckResult {
   }
 
   const method = req.method.toUpperCase()
-  let token = header(req.headers, 'x-sennit-token')
-  if (token === undefined && method === 'GET' && path === '/api/events') token = query.get('t') ?? undefined
+  const token = header(req.headers, 'x-sennit-token') // only the header: a token in a URL ends up in logs and history
   if (token === undefined || !tokenMatches(token, ctx.token)) return deny(401, 'Missing or wrong token.')
 
   if (method === 'POST' || method === 'PUT' || method === 'PATCH') {

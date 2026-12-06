@@ -34,6 +34,8 @@ const DISCARD_LIMIT = 8 * MAX_BODY
 const DISCARD_MS = 5_000
 const SEND_MODES: SendMode[] = ['next', 'now', 'later']
 const NOSNIFF = { 'x-content-type-options': 'nosniff' }
+/** For HTML: no other page may frame Sennit's (clickjacking a decision card's buttons). */
+const NO_FRAMING = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" }
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -227,11 +229,13 @@ async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, 
     if (!stat?.isFile()) return sendJson(res, 404, { error: 'Not found.' })
     size = stat.size
   }
+  const type = CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
   res.writeHead(200, {
-    'content-type': CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+    'content-type': type,
     'content-length': String(size),
     'cache-control': 'no-cache',
     ...NOSNIFF,
+    ...(type.startsWith('text/html') ? NO_FRAMING : {}),
   })
   if (method === 'HEAD') return void res.end()
   await pipeline(fs.createReadStream(file), res)

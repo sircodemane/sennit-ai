@@ -59,18 +59,16 @@ describe('checkRequest', () => {
     const r = req({ method: 'POST', url: '/api/events?t=secret-token', headers: { 'x-sennit-token': undefined, 'content-type': 'application/json' } })
     expect(status(checkRequest(r, ctx))).toBe(401)
   })
-  describe('query token on GET /api/events', () => {
+  describe('no query token anywhere (M4: R4 reads the event stream with the header)', () => {
     const q = (url: string, extra: Req['headers'] = {}) =>
       checkRequest(req({ url, headers: { 'x-sennit-token': undefined, ...extra } }), ctx)
-    it('works with the right token', () => expect(status(q('/api/events?t=secret-token'))).toBe('ok'))
-    it('wrong query token is 401', () => expect(status(q('/api/events?t=bad'))).toBe(401))
-    it('not for other paths', () => {
+    it('a right token in ?t= on GET /api/events is 401', () => expect(status(q('/api/events?t=secret-token'))).toBe(401))
+    it('nor on other paths', () => {
       expect(status(q('/api/events/x?t=secret-token'))).toBe(401)
-      expect(status(q('/api/eventsx?t=secret-token'))).toBe(401)
       expect(status(q('/api/state?t=secret-token'))).toBe(401)
     })
-    it('header wins over query', () => {
-      expect(status(q('/api/events?t=secret-token', { 'x-sennit-token': 'bad' }))).toBe(401)
+    it('the header still works on /api/events', () => {
+      expect(status(q('/api/events', { 'x-sennit-token': 'secret-token' }))).toBe('ok')
     })
   })
   describe('origin', () => {
