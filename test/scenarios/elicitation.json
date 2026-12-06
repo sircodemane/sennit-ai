@@ -1,0 +1,7 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "steps": [
+    { "emit": { "type": "control_request", "request_id": "el-1", "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Pick a \u001b[31mproject\u001b[0m", "requested_schema": { "type": "object" } } } },
+    { "emit": { "type": "control_request", "request_id": "m-1", "request": { "subtype": "mystery_request" } } }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-cancel",
+  "steps": [
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu5", "input": { "command": "rm -rf build" } }, "as": "c1" },
+    { "cancel": "c1" }
+  ]
+}

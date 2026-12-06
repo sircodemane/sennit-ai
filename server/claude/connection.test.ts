@@ -1,0 +1,321 @@
+import fs from 'node:fs/promises'
+import { describe, it, expect, afterEach } from 'vitest'
+import type { Decision, GateRule, NormalizedEvent } from '../../shared/types.ts'
+import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
+import { startClaude, childEnv, createLineBuffer, StartupRefused } from './connection.ts'
+import type { ClaudeConnection, ClaudeLaunch, GateFn } from './connection.ts'
+
+const PUSH_RULE: GateRule = { id: 'r1', tool: 'Bash', pattern: 'git push', action: 'ask' }
+
+const live: ClaudeConnection[] = []
+const transcripts: string[] = []
+afterEach(async () => {
+  await Promise.all(live.splice(0).map((c) => c.stop(500)))
+  await Promise.all(transcripts.splice(0).map((t) => fs.rm(t, { force: true })))
+})
+
+async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what = 'condition', ms = 8000): Promise<T> {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const v = await get()
+    if (v) return v
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+function launchFor(scenario: string, extra: Partial<ClaudeLaunch> = {}) {
+  const fake = fakeLaunch(scenario)
+  transcripts.push(fake.transcript)
+  const launch: ClaudeLaunch = {
+    command: fake.command, prefixArgs: fake.prefixArgs, cwd: process.cwd(), model: 'haiku', permissionMode: 'default',
+    baseEnv: { ...process.env, ...fake.env }, ...extra,
+  }
+  return { fake, launch }
+}
+
+async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<ClaudeLaunch> } = {}) {
+  const { fake, launch } = launchFor(scenario, opts.launch)
+  const events: NormalizedEvent[] = []
+  const raw: Array<{ dir: 'in' | 'out'; frame: unknown }> = []
+  const conn = await startClaude(launch, {
+    gate: opts.gate ?? (() => ({ action: 'allow' })),
+    onEvent: (e) => events.push(e),
+    onRaw: (dir, frame) => raw.push({ dir, frame }),
+    sessionId: 'sess-1',
+  })
+  live.push(conn)
+  const transcript = () => readTranscript(fake.transcript)
+  /** The host's reply (as the fake received it) to the fake's n-th control request. */
+  const replyTo = (n: number) => waitFor(async () => (await transcript()).find(
+    (f) => f.type === 'control_response' && f.response?.request_id === `fake-req-${n}`,
+  )?.response, `reply to fake-req-${n}`)
+  const replyToId = (id: string) => waitFor(async () => (await transcript()).find(
+    (f) => f.type === 'control_response' && f.response?.request_id === id,
+  )?.response, `reply to ${id}`)
+  const opened = (n = 1) => waitFor(() => {
+    const all = events.filter((e) => e.type === 'decision.open')
+    return all.length >= n && (all[n - 1] as { decision: Decision }).decision
+  }, `decision ${n}`)
+  return { conn, events, raw, fake, transcript, replyTo, replyToId, opened }
+}
+
+const pidAlive = (pid: number) => {
+  try { process.kill(pid, 0); return true } catch { return false }
+}
+
+describe('childEnv', () => {
+  it('drops CLAUDECODE and CLAUDE_CODE_* and turns on session state events', () => {
+    const env = childEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '0', CLAUDE_CONFIG_DIR: '/c' })
+    expect(env).toEqual({ PATH: '/bin', CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' })
+  })
+})
+
+describe('createLineBuffer', () => {
+  it('joins lines split across chunks and splits chunks holding several lines', () => {
+    const lines: string[] = []
+    const buf = createLineBuffer((l) => lines.push(l))
+    buf.push('{"a":')
+    buf.push('1}\n{"b":2}\r\n{"c"')
+    expect(lines).toEqual(['{"a":1}', '{"b":2}'])
+    buf.push(':3}')
+    buf.end()
+    expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
+  })
+})
+
+describe('startClaude', () => {
+  it('initializes with a fail-closed gate hook and reports session.ready', async () => {
+    const s = await start('hello.json')
+    const t = await s.transcript()
+    expect(t[1]).toMatchObject({
+      type: 'control_request',
+      request: { subtype: 'initialize', hooks: { PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }] } },
+    })
+    expect(s.events.find((e) => e.type === 'session.ready')).toEqual({
+      type: 'session.ready', claudeSessionId: '', cliVersion: '2.1.337', account: { email: 'test@example.invalid' }, models: [],
+    })
+    expect(s.conn.info).toMatchObject({ cliVersion: '2.1.337', account: { email: 'test@example.invalid' }, models: [] })
+    expect(s.conn.pid).toBe(t[0].pid)
+    expect(s.raw[0]).toMatchObject({ dir: 'out', frame: { type: 'control_request' } })
+    expect(s.raw.some((r) => r.dir === 'in')).toBe(true)
+  })
+
+  it('sends user messages and translates what comes back', async () => {
+    const s = await start('hello.json')
+    s.conn.send('m1', 'yo', 'next')
+    await waitFor(() => s.events.some((e) => e.type === 'turn.done'), 'turn.done')
+    const user = (await s.transcript()).find((f) => f.type === 'user')
+    expect(user).toEqual({ type: 'user', message: { role: 'user', content: 'yo' }, parent_tool_use_id: null, session_id: '', uuid: 'm1', priority: 'next' })
+    expect(s.events).toContainEqual({ type: 'user.queue', id: 'm1', queue: 'queued' })
+    expect(s.events).toContainEqual(expect.objectContaining({ type: 'assistant.text', text: 'hi' }))
+    expect(s.events).toContainEqual(expect.objectContaining({ type: 'session.info', claudeSessionId: 'fake-session-1', model: 'haiku' }))
+    expect(s.conn.info.claudeSessionId).toBe('fake-session-1')
+  })
+
+  it('passes --resume and --effort and the session environment', async () => {
+    const prev = process.env.CLAUDECODE
+    process.env.CLAUDECODE = '1'
+    try {
+      const s = await start('hello.json', { launch: { resumeId: 'fake-session-9', effort: 'high', permissionMode: 'plan' } })
+      const [head] = await s.transcript()
+      expect(head.argv).toEqual([
+        '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+        '--permission-prompt-tool', 'stdio', '--permission-mode', 'plan', '--model', 'haiku',
+        '--effort', 'high', '--resume', 'fake-session-9',
+      ])
+      expect(head.env).toEqual({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDECODE: null })
+      expect(s.conn.info.claudeSessionId).toBe('fake-session-9')
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDECODE
+      else process.env.CLAUDECODE = prev
+    }
+  })
+
+  it('gate ask: hook replies ask, the next prompt for that call is a gate card, allow returns the input', async () => {
+    const calls: unknown[] = []
+    const s = await start('gate.json', { gate: (call) => { calls.push(call); return { action: 'ask', rule: PUSH_RULE } } })
+    expect(await s.replyTo(1)).toEqual({
+      subtype: 'success', request_id: 'fake-req-1',
+      response: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Sennit gate: Bash git push' } },
+    })
+    expect(calls).toEqual([{ toolName: 'Bash', toolInput: { command: 'git push' }, toolUseId: 'tu1', agentId: undefined }])
+    const d = await s.opened()
+    expect(d).toMatchObject({ kind: 'gate', gateRule: PUSH_RULE, sessionId: 'sess-1', toolName: 'Bash', input: { command: 'git push' }, reason: 'Sennit gate: Bash git push' })
+    s.conn.answer(d.id, { kind: 'allow' })
+    expect((await s.replyTo(2)).response).toEqual({ behavior: 'allow', updatedInput: { command: 'git push' } })
+    expect(s.events).toContainEqual({ type: 'decision.closed', id: d.id, how: 'answered' })
+    expect(() => s.conn.answer(d.id, { kind: 'allow' })).toThrow('decision not open')
+  })
+
+  it('gate allow: hook reply is exactly {} and the later prompt is an ordinary permission', async () => {
+    const s = await start('gate.json', { gate: () => ({ action: 'allow' }) })
+    const reply = await s.replyTo(1)
+    expect(reply.response).toEqual({})
+    expect(JSON.stringify(reply)).not.toContain('permissionDecision')
+    expect((await s.opened()).kind).toBe('permission')
+  })
+
+  it('gate block: hook denies and names the rule', async () => {
+    const s = await start('gate.json', { gate: () => ({ action: 'block', rule: { ...PUSH_RULE, action: 'block' }, unclear: true }) })
+    expect((await s.replyTo(1)).response).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse', permissionDecision: 'deny',
+        permissionDecisionReason: 'Blocked by your Sennit gate "Bash git push". Do not retry; ask the user. Sennit could not read this command with confidence.',
+      },
+    })
+  })
+
+  it('gate ask without a pattern names the tool; unclear adds the sentence', async () => {
+    const s = await start('gate.json', { gate: () => ({ action: 'ask', rule: { id: 'r2', tool: 'Bash', action: 'ask' }, unclear: true }) })
+    expect((await s.replyTo(1)).response.hookSpecificOutput.permissionDecisionReason)
+      .toBe('Sennit gate: Bash. Sennit could not read this command with confidence.')
+  })
+
+  it('a throwing gate asks instead and warns', async () => {
+    const s = await start('gate.json', { gate: () => { throw new Error('rules corrupt') } })
+    expect((await s.replyTo(1)).response.hookSpecificOutput).toEqual({
+      hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Sennit gate error: rules corrupt',
+    })
+    expect(s.events).toContainEqual({ type: 'notice', level: 'warning', text: 'Sennit gate error: rules corrupt' })
+    expect((await s.opened()).kind).toBe('gate')
+  })
+
+  it('AskUserQuestion opens a question card and returns the answers in updatedInput', async () => {
+    const s = await start('question.json')
+    const d = await s.opened()
+    expect(d.kind).toBe('question')
+    s.conn.answer(d.id, { kind: 'answers', answers: { 'Colour?': 'Red, Blue' } })
+    const res = (await s.replyTo(1)).response
+    expect(res.behavior).toBe('allow')
+    expect(res.updatedInput.answers).toEqual({ 'Colour?': 'Red, Blue' })
+    expect(res.updatedInput.questions[0].question).toBe('Colour?')
+  })
+
+  it('permission suggestions: labelled, returned unchanged on always-allow, hidden when suppressed', async () => {
+    const s = await start('permission.json')
+    const d1 = await s.opened(1)
+    expect(d1).toMatchObject({ kind: 'permission', toolName: 'Write', reason: 'Write needs approval', suggestionLabel: 'saved to .claude/settings.local.json' })
+    const suggestions = [{ type: 'addRules', destination: 'localSettings', behavior: 'allow', rules: [{ toolName: 'Write' }] }]
+    expect(d1.suggestions).toEqual(suggestions)
+    s.conn.answer(d1.id, { kind: 'allow', alwaysAllow: true })
+    expect((await s.replyTo(1)).response).toEqual({ behavior: 'allow', updatedInput: { file_path: 'notes.txt', content: 'hi' }, updatedPermissions: suggestions })
+
+    const d2 = await s.opened(2)
+    expect(d2.suggestions).toBeUndefined()
+    expect(d2.suggestionLabel).toBeUndefined()
+    s.conn.answer(d2.id, { kind: 'deny' })
+    expect((await s.replyTo(2)).response).toEqual({ behavior: 'deny', message: 'The user denied this in Sennit.' })
+  })
+
+  it('elicitation opens an other card and always declines; unknown requests get an error', async () => {
+    const s = await start('elicitation.json')
+    const d = await s.opened()
+    expect(d).toMatchObject({ kind: 'other', reason: 'Pick a project' })
+    expect((await s.replyToId('m-1'))).toEqual({ subtype: 'error', request_id: 'm-1', error: 'Sennit does not support mystery_request' })
+    expect(s.events).toContainEqual({ type: 'notice', level: 'warning', text: 'Sennit does not support mystery_request' })
+    s.conn.answer(d.id, { kind: 'allow' })
+    expect((await s.replyToId('el-1')).response).toEqual({ action: 'decline' })
+  })
+
+  it('control_cancel_request withdraws the open decision', async () => {
+    const s = await start('cancel.json')
+    const d = await s.opened()
+    await waitFor(() => s.events.some((e) => e.type === 'decision.closed'), 'withdrawal')
+    expect(s.events).toContainEqual({ type: 'decision.closed', id: d.id, how: 'withdrawn' })
+    expect(() => s.conn.answer(d.id, { kind: 'deny' })).toThrow('decision not open')
+  })
+
+  it('a crash withdraws open decisions, then reports session.exited with the stderr tail', async () => {
+    const s = await start('crash.json')
+    const exit = await s.conn.exited
+    expect(exit.code).toBe(1)
+    expect(exit.stderrTail).toContain('boom')
+    const tail = s.events.slice(-2)
+    expect(tail[0]).toMatchObject({ type: 'decision.closed', how: 'withdrawn' })
+    expect(tail[1]).toMatchObject({ type: 'session.exited', code: 1 })
+    expect(() => s.conn.send('m2', 'hello?', 'next')).toThrow('session not running')
+    expect(() => s.conn.answer((tail[0] as { id: string }).id, { kind: 'allow' })).toThrow('session not running')
+    await expect(s.conn.interrupt()).rejects.toThrow('session not running')
+  })
+
+  it('interrupt resolves on the reply; cancelMessage sends cancel_async_message', async () => {
+    const s = await start('hello.json')
+    await s.conn.interrupt()
+    await s.conn.cancelMessage('m9')
+    const t = await s.transcript()
+    expect(t.some((f) => f.request?.subtype === 'interrupt')).toBe(true)
+    expect(t.find((f) => f.request?.subtype === 'cancel_async_message')?.request).toEqual({ subtype: 'cancel_async_message', message_uuid: 'm9' })
+  })
+
+  it('refuses a CLI that cannot guarantee blocking hooks, and stops it', async () => {
+    const { fake, launch } = launchFor('refuse-no-block.json')
+    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
+    expect(err).toBeInstanceOf(StartupRefused)
+    expect(err.reason).toBe('hooks_not_guaranteed')
+    const [head] = await readTranscript(fake.transcript)
+    expect(pidAlive(head.pid)).toBe(false)
+  })
+
+  it('refuses a CLI older than the minimum', async () => {
+    const { launch } = launchFor('old-version.json')
+    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
+    expect(err).toBeInstanceOf(StartupRefused)
+    expect(err.reason).toBe('cli_too_old')
+    expect(err.detail).toContain('2.1.300')
+  })
+
+  it('reports a child that dies before initialize as exited, with its stderr', async () => {
+    const launch: ClaudeLaunch = {
+      command: process.execPath, prefixArgs: ['-e', "process.stderr.write('\\u001b[31mnot logged in\\u001b[0m\\n'); process.exit(2)", '--'],
+      cwd: process.cwd(), model: 'haiku', permissionMode: 'default',
+    }
+    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
+    expect(err).toBeInstanceOf(StartupRefused)
+    expect(err.reason).toBe('exited')
+    expect(err.detail).toBe('not logged in\n')
+  })
+
+  it('reassembles frames split across chunks and drops non-JSON lines to onRaw', async () => {
+    const script = `
+      const rl = require('readline').createInterface({ input: process.stdin })
+      process.stdout.write('not json at all\\n')
+      rl.once('line', (l) => {
+        const id = JSON.parse(l).request_id
+        const reply = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: id,
+          response: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337' } } }) + '\\n'
+        const note = (t) => JSON.stringify({ type: 'system', subtype: 'informational', content: t, level: 'info' }) + '\\n'
+        process.stdout.write(reply.slice(0, 20))
+        setTimeout(() => process.stdout.write(reply.slice(20) + note('one') + note('two')), 50)
+      })
+      rl.on('close', () => process.exit(0))`
+    const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+    const events: NormalizedEvent[] = []
+    const raw: unknown[] = []
+    const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's' })
+    live.push(conn)
+    expect(raw).toContain('not json at all')
+    await waitFor(() => events.filter((e) => e.type === 'notice').length === 2, 'two notices')
+    expect(events.filter((e) => e.type === 'notice').map((e) => (e as { text: string }).text)).toEqual(['one', 'two'])
+    await conn.stop()
+    expect((await conn.exited).code).toBe(0)
+  })
+
+  it('reports a command that cannot be spawned as exited', async () => {
+    const launch: ClaudeLaunch = { command: 'definitely-not-claude-xyz', cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
+    expect(err).toBeInstanceOf(StartupRefused)
+    expect(err.reason).toBe('exited')
+    expect(err.detail).toContain('ENOENT')
+  })
+
+  it('stop() kills a child that ignores EOF within graceMs + 3 s', async () => {
+    const s = await start('ignore-eof.json')
+    const t0 = Date.now()
+    await s.conn.stop(500)
+    expect(Date.now() - t0).toBeLessThan(3500)
+    expect(pidAlive(s.conn.pid)).toBe(false)
+    expect(s.events[s.events.length - 1]).toMatchObject({ type: 'session.exited', reason: 'stopped' })
+    await s.conn.stop()
+  }, 10_000)
+})

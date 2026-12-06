@@ -1,0 +1,7 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-question",
+  "steps": [
+    { "canUseTool": { "tool_name": "AskUserQuestion", "tool_use_id": "tu2", "input": { "questions": [{ "question": "Colour?", "header": "Colour", "multiSelect": true, "options": [{ "label": "Red", "description": "warm" }, { "label": "Blue", "description": "cool" }] }] } } }
+  ]
+}

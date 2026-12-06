@@ -1,0 +1,8 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-permission",
+  "steps": [
+    { "canUseTool": { "tool_name": "Write", "tool_use_id": "tu3", "input": { "file_path": "notes.txt", "content": "hi" }, "decision_reason": "\u001b[1mWrite\u001b[0m needs approval", "permission_suggestions": [{ "type": "addRules", "destination": "localSettings", "behavior": "allow", "rules": [{ "toolName": "Write" }] }] } },
+    { "canUseTool": { "tool_name": "Write", "tool_use_id": "tu4", "input": { "file_path": "secret.txt", "content": "x" }, "suppress_always_allow_rule": true, "permission_suggestions": [{ "type": "addRules", "destination": "session", "behavior": "allow", "rules": [{ "toolName": "Write" }] }] } }
+  ]
+}

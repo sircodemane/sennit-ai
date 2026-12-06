@@ -1,0 +1,454 @@
+import { spawn } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import type {
+  AccountInfo, Decision, DecisionAnswer, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode,
+} from '../../shared/types.ts'
+import { killTree } from './kill-tree.ts'
+import { sanitizeText } from './sanitize.ts'
+import { translateFrame } from './translate.ts'
+import { compareVersions, MIN_CLI_VERSION, parseVersionOutput } from './version.ts'
+
+export type ClaudeLaunch = {
+  command: string; prefixArgs?: string[]; cwd: string; model: string; effort?: string
+  permissionMode: PermissionMode; resumeId?: string; baseEnv?: NodeJS.ProcessEnv
+}
+export type GateFn = (call: { toolName: string; toolInput: unknown; toolUseId: string; agentId?: string }) => GateVerdict
+export type ConnectionInfo = { claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
+
+export interface ClaudeConnection {
+  readonly pid: number
+  readonly info: ConnectionInfo
+  send(id: string, text: string, mode: SendMode): void
+  cancelMessage(id: string): Promise<void>
+  interrupt(): Promise<void>
+  answer(decisionId: string, answer: DecisionAnswer): void
+  stop(graceMs?: number): Promise<void>
+  readonly exited: Promise<{ code: number | null; stderrTail: string }>
+}
+
+type Deps = {
+  gate: GateFn
+  onEvent(e: NormalizedEvent): void
+  onRaw?(dir: 'in' | 'out', frame: unknown): void
+  sessionId: string
+}
+
+export type StartupRefusal = 'hooks_not_guaranteed' | 'cli_too_old' | 'exited'
+export class StartupRefused extends Error {
+  reason: StartupRefusal
+  detail: string
+  constructor(reason: StartupRefusal, message: string, detail: string) {
+    super(message)
+    this.name = 'StartupRefused'
+    this.reason = reason
+    this.detail = detail
+  }
+}
+
+const GATE_HOOKS = { PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }] }
+const UNCLEAR = 'Sennit could not read this command with confidence.'
+const DEFAULT_DENY = 'The user denied this in Sennit.'
+const STDERR_TAIL_CHARS = 2048
+const SUGGESTION_LABELS = new Map<unknown, string>([
+  ['localSettings', 'saved to .claude/settings.local.json'],
+  ['projectSettings', 'saved to .claude/settings.json'],
+  ['userSettings', 'saved to ~/.claude/settings.json'],
+  ['session', 'for this session'],
+])
+
+type Obj = Record<string, any>
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: unknown): v is string => typeof v === 'string'
+const lastLine = (s: string) => s.trimEnd().split('\n').pop() ?? ''
+
+/** The session's environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*`, plus session state events. */
+export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(base)) {
+    const k = process.platform === 'win32' ? key.toUpperCase() : key
+    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue
+    env[key] = value
+  }
+  env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'
+  return env
+}
+
+export function claudeArgs(launch: ClaudeLaunch): string[] {
+  const args = [
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--permission-prompt-tool', 'stdio', '--permission-mode', launch.permissionMode, '--model', launch.model,
+  ]
+  if (launch.effort) args.push('--effort', launch.effort)
+  if (launch.resumeId) args.push('--resume', launch.resumeId)
+  return args
+}
+
+/** Splits a text stream into lines; a line may span chunks and a chunk may hold several lines. */
+export function createLineBuffer(onLine: (line: string) => void): { push(chunk: string): void; end(): void } {
+  let rest = ''
+  return {
+    push(chunk) {
+      rest += chunk
+      let nl: number
+      while ((nl = rest.indexOf('\n')) >= 0) {
+        const line = rest.slice(0, nl)
+        rest = rest.slice(nl + 1)
+        onLine(line.endsWith('\r') ? line.slice(0, -1) : line)
+      }
+    },
+    end() {
+      const line = rest
+      rest = ''
+      if (line) onLine(line)
+    },
+  }
+}
+
+/** Spawn Claude, complete the `initialize` handshake (refusing CLIs that cannot guarantee the gate) and return the connection. */
+export async function startClaude(launch: ClaudeLaunch, deps: Deps): Promise<ClaudeConnection> {
+  const conn = new Connection(launch, deps)
+  await conn.start()
+  return conn
+}
+
+type OpenDecision = { requestId: string; input: Record<string, unknown>; suggestions?: unknown[]; elicitation: boolean }
+type Pending = { resolve(v: unknown): void; reject(e: Error): void }
+
+class Connection implements ClaudeConnection {
+  readonly pid: number
+  info: ConnectionInfo = { claudeSessionId: '', cliVersion: '', account: null, models: [] }
+  readonly exited: Promise<{ code: number | null; stderrTail: string }>
+
+  private readonly launch: ClaudeLaunch
+  private readonly deps: Deps
+  private readonly child: ChildProcessWithoutNullStreams
+  private readonly lines = createLineBuffer((line) => this.onLine(line))
+  private resolveExited!: (v: { code: number | null; stderrTail: string }) => void
+  private closed = false
+  private ready = false
+  private stopping = false
+  private stderr = ''
+  private lastSessionId: string | undefined
+  private reqN = 0
+  private readonly pending = new Map<string, Pending>()
+  private readonly decisions = new Map<string, OpenDecision>()
+  private readonly decisionByRequest = new Map<string, string>()
+  private readonly gateAsks = new Map<string, GateRule | undefined>() // tool_use_id -> rule that asked
+
+  constructor(launch: ClaudeLaunch, deps: Deps) {
+    this.launch = launch
+    this.deps = deps
+    this.exited = new Promise((resolve) => { this.resolveExited = resolve })
+    this.child = spawn(launch.command, [...(launch.prefixArgs ?? []), ...claudeArgs(launch)], {
+      cwd: launch.cwd,
+      shell: false,
+      detached: process.platform !== 'win32',
+      stdio: 'pipe',
+      windowsHide: true,
+      env: childEnv(launch.baseEnv ?? process.env),
+    })
+    this.pid = this.child.pid ?? -1
+    this.child.stdout.setEncoding('utf8')
+    this.child.stderr.setEncoding('utf8')
+    this.child.stdout.on('data', (chunk: string) => this.lines.push(chunk))
+    this.child.stderr.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-4 * STDERR_TAIL_CHARS) })
+    // Writes racing the child's exit fail with EPIPE; the exit itself is reported through 'close'.
+    this.child.stdin.on('error', () => {})
+    this.child.stdout.on('error', () => {})
+    this.child.stderr.on('error', () => {})
+    this.child.on('error', (err) => {
+      if (this.child.pid !== undefined) return
+      this.stderr += `${err.message}\n`
+      this.finish(null, null)
+    })
+    this.child.on('close', (code, signal) => this.finish(code, signal))
+  }
+
+  async start(): Promise<void> {
+    let reply: unknown
+    try {
+      reply = await this.request({ subtype: 'initialize', hooks: GATE_HOOKS })
+    } catch (e) {
+      if (this.closed) {
+        const { code, stderrTail } = await this.exited
+        const why = lastLine(stderrTail)
+        throw new StartupRefused('exited', `Claude exited during start-up${code === null ? '' : ` (code ${code})`}${why ? `: ${why}` : ''}`, stderrTail)
+      }
+      const detail = e instanceof Error ? e.message : String(e)
+      return this.refuse('hooks_not_guaranteed', `Claude refused Sennit's gate hook: ${detail}`, detail)
+    }
+    const r = isObj(reply) ? reply : {}
+    const version = str(r.claude_code_version) ? parseVersionOutput(r.claude_code_version) : null
+    if (!version || compareVersions(version, MIN_CLI_VERSION) < 0) {
+      return this.refuse('cli_too_old',
+        `Claude Code ${version ?? '(unknown version)'} is too old for Sennit, which needs ${MIN_CLI_VERSION} or newer. Update Claude Code.`,
+        `claude_code_version: ${JSON.stringify(r.claude_code_version ?? null)}`)
+    }
+    if (r.hook_on_failure_supported !== true || r.hooks_applied !== true) {
+      return this.refuse('hooks_not_guaranteed',
+        `Claude Code ${version} cannot guarantee that Sennit's gates block when they fail, so Sennit will not run it. Update Claude Code.`,
+        `hook_on_failure_supported: ${JSON.stringify(r.hook_on_failure_supported ?? null)}, hooks_applied: ${JSON.stringify(r.hooks_applied ?? null)}`)
+    }
+    this.info = {
+      claudeSessionId: this.lastSessionId ?? this.launch.resumeId ?? '',
+      cliVersion: version,
+      account: parseAccount(r.account),
+      models: parseModels(r.models),
+    }
+    this.ready = true
+    this.emit({ type: 'session.ready', ...this.info, models: [...this.info.models] })
+  }
+
+  send(id: string, text: string, mode: SendMode): void {
+    this.assertRunning()
+    this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid: id, priority: mode })
+  }
+
+  async cancelMessage(id: string): Promise<void> {
+    this.assertRunning()
+    await this.request({ subtype: 'cancel_async_message', message_uuid: id })
+  }
+
+  async interrupt(): Promise<void> {
+    this.assertRunning()
+    await this.request({ subtype: 'interrupt' })
+  }
+
+  answer(decisionId: string, answer: DecisionAnswer): void {
+    this.assertRunning()
+    const d = this.decisions.get(decisionId)
+    if (!d) throw new Error('decision not open')
+    let response: Obj
+    if (d.elicitation) response = { action: 'decline' }
+    else if (answer.kind === 'allow') response = { behavior: 'allow', updatedInput: d.input, updatedPermissions: answer.alwaysAllow ? d.suggestions : undefined }
+    else if (answer.kind === 'deny') response = { behavior: 'deny', message: answer.message || DEFAULT_DENY }
+    else if (answer.kind === 'answers') response = { behavior: 'allow', updatedInput: { ...d.input, answers: answer.answers } }
+    else throw new Error('unknown answer kind')
+    this.decisions.delete(decisionId)
+    this.decisionByRequest.delete(d.requestId)
+    this.reply(d.requestId, response)
+    this.emit({ type: 'decision.closed', id: decisionId, how: 'answered' })
+  }
+
+  async stop(graceMs = 3000): Promise<void> {
+    if (!this.closed) {
+      this.stopping = true
+      this.child.stdin.end()
+      let timer: NodeJS.Timeout | undefined
+      const timedOut = await Promise.race([
+        this.exited.then(() => false),
+        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), graceMs) }),
+      ])
+      clearTimeout(timer)
+      if (timedOut && !this.closed) await killTree(this.pid)
+    }
+    await this.exited
+  }
+
+  // --- internals ---
+
+  private async refuse(reason: StartupRefusal, message: string, detail: string): Promise<never> {
+    await this.stop()
+    throw new StartupRefused(reason, message, detail)
+  }
+
+  private assertRunning(): void {
+    if (this.closed || !this.child.stdin.writable) throw new Error('session not running')
+  }
+
+  private emit(e: NormalizedEvent): void {
+    this.deps.onEvent(e)
+  }
+
+  private write(frame: Obj): void {
+    if (this.closed || !this.child.stdin.writable) return
+    this.deps.onRaw?.('out', frame)
+    this.child.stdin.write(JSON.stringify(frame) + '\n')
+  }
+
+  private request(request: Obj): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error('session not running'))
+    const request_id = `sennit-${++this.reqN}`
+    return new Promise((resolve, reject) => {
+      this.pending.set(request_id, { resolve, reject })
+      this.write({ type: 'control_request', request_id, request })
+    })
+  }
+
+  private reply(requestId: string, response: Obj): void {
+    this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+  }
+
+  private onLine(line: string): void {
+    if (!line.trim()) return
+    let frame: unknown
+    try {
+      frame = JSON.parse(line)
+    } catch {
+      this.deps.onRaw?.('in', line)
+      return
+    }
+    this.deps.onRaw?.('in', frame)
+    if (!isObj(frame)) return
+    if (str(frame.session_id) && frame.session_id) {
+      this.lastSessionId = frame.session_id
+      if (this.ready) this.info.claudeSessionId = frame.session_id
+    }
+    switch (frame.type) {
+      case 'control_response': return this.onControlResponse(frame)
+      case 'control_request': return this.onControlRequest(frame)
+      case 'control_cancel_request': return this.onCancel(frame)
+      default:
+        for (const e of translateFrame(frame)) this.emit(e)
+    }
+  }
+
+  private onControlResponse(frame: Obj): void {
+    const r = frame.response
+    if (!isObj(r) || !str(r.request_id)) return
+    const p = this.pending.get(r.request_id)
+    if (!p) return
+    this.pending.delete(r.request_id)
+    if (r.subtype === 'error') p.reject(new Error(sanitizeText(str(r.error) ? r.error : 'control request failed')))
+    else p.resolve(r.response ?? {})
+  }
+
+  private onControlRequest(frame: Obj): void {
+    const requestId = frame.request_id
+    const req: Obj = isObj(frame.request) ? frame.request : {}
+    if (!str(requestId)) return
+    switch (req.subtype) {
+      case 'hook_callback': return this.reply(requestId, this.hookReply(req))
+      case 'can_use_tool': return this.openPermission(requestId, req)
+      case 'elicitation': return this.openElicitation(requestId, req)
+      default: {
+        const text = `Sennit does not support ${sanitizeText(String(req.subtype))}`
+        this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: text } })
+        this.emit({ type: 'notice', level: 'warning', text })
+      }
+    }
+  }
+
+  /** PreToolUse gate. Pass-through is an empty reply; anything unexpected fails toward ask. */
+  private hookReply(req: Obj): Obj {
+    const input = isObj(req.input) ? req.input : {}
+    if (input.hook_event_name !== 'PreToolUse') return {}
+    const toolName = str(input.tool_name) ? input.tool_name : ''
+    const toolUseId = str(input.tool_use_id) ? input.tool_use_id : ''
+    let verdict: GateVerdict
+    try {
+      verdict = this.deps.gate({ toolName, toolInput: input.tool_input, toolUseId, agentId: str(input.agent_id) ? input.agent_id : undefined })
+    } catch (e) {
+      const text = `Sennit gate error: ${sanitizeText(e instanceof Error ? e.message : String(e))}`
+      this.emit({ type: 'notice', level: 'warning', text })
+      return this.gateAsk(toolUseId, undefined, text)
+    }
+    const rule = verdict?.rule
+    const label = rule ? (rule.pattern ? `${rule.tool} ${rule.pattern}` : rule.tool) : toolName
+    const unclear = verdict?.unclear === true
+    if (verdict?.action === 'allow') return {}
+    if (verdict?.action === 'block') {
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`,
+        },
+      }
+    }
+    return this.gateAsk(toolUseId, rule, `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}` : ''}`)
+  }
+
+  private gateAsk(toolUseId: string, rule: GateRule | undefined, reason: string): Obj {
+    if (toolUseId) this.gateAsks.set(toolUseId, rule)
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }
+  }
+
+  private openPermission(requestId: string, req: Obj): void {
+    const toolName = str(req.tool_name) ? req.tool_name : ''
+    const toolUseId = str(req.tool_use_id) ? req.tool_use_id : undefined
+    const gated = toolUseId !== undefined && this.gateAsks.has(toolUseId)
+    const gateRule = toolUseId !== undefined ? this.gateAsks.get(toolUseId) : undefined
+    if (toolUseId !== undefined) this.gateAsks.delete(toolUseId)
+    const kind: DecisionKind = toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : gated ? 'gate' : 'permission'
+    const decision = this.newDecision(kind, toolName, isObj(req.input) ? req.input : {}, req.decision_reason)
+    if (kind === 'gate' && gateRule) decision.gateRule = gateRule
+    const suggestions = Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0 && req.suppress_always_allow_rule !== true
+      ? req.permission_suggestions as unknown[]
+      : undefined
+    if (suggestions) {
+      decision.suggestions = suggestions
+      const label = SUGGESTION_LABELS.get((suggestions[0] as Obj | null)?.destination)
+      if (label) decision.suggestionLabel = label
+    }
+    this.track(requestId, decision, false)
+  }
+
+  private openElicitation(requestId: string, req: Obj): void {
+    const { subtype: _subtype, ...input } = req
+    const decision = this.newDecision('other', str(req.mcp_server_name) ? req.mcp_server_name : 'elicitation', input, req.message)
+    this.track(requestId, decision, true)
+  }
+
+  private newDecision(kind: DecisionKind, toolName: string, input: Record<string, unknown>, reason: unknown): Decision {
+    const decision: Decision = { id: randomUUID(), sessionId: this.deps.sessionId, createdAt: new Date().toISOString(), kind, toolName, input }
+    if (str(reason)) decision.reason = sanitizeText(reason)
+    return decision
+  }
+
+  private track(requestId: string, decision: Decision, elicitation: boolean): void {
+    this.decisions.set(decision.id, { requestId, input: decision.input, suggestions: decision.suggestions, elicitation })
+    this.decisionByRequest.set(requestId, decision.id)
+    this.emit({ type: 'decision.open', decision })
+  }
+
+  private onCancel(frame: Obj): void {
+    if (!str(frame.request_id)) return
+    const id = this.decisionByRequest.get(frame.request_id)
+    if (id === undefined) return
+    this.decisionByRequest.delete(frame.request_id)
+    this.decisions.delete(id)
+    this.emit({ type: 'decision.closed', id, how: 'withdrawn' })
+  }
+
+  /** Runs once, on 'close' (or a failed spawn): flush output, withdraw decisions, report the exit. */
+  private finish(code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.closed) return
+    this.lines.end()
+    this.closed = true
+    const stderrTail = sanitizeText(this.stderr).slice(-STDERR_TAIL_CHARS)
+    for (const p of this.pending.values()) p.reject(new Error('session not running'))
+    this.pending.clear()
+    for (const id of this.decisions.keys()) this.emit({ type: 'decision.closed', id, how: 'withdrawn' })
+    this.decisions.clear()
+    this.decisionByRequest.clear()
+    this.gateAsks.clear()
+    if (this.ready) {
+      let reason = this.stopping ? 'stopped' : signal ? `killed by ${signal}` : code === 0 ? 'exited' : `exited with code ${code}`
+      const why = lastLine(stderrTail)
+      if (!this.stopping && code !== 0 && why) reason += `: ${why}`
+      this.emit({ type: 'session.exited', code, reason })
+    }
+    this.resolveExited({ code, stderrTail })
+  }
+}
+
+function parseAccount(v: unknown): AccountInfo | null {
+  if (!isObj(v)) return null
+  const account: AccountInfo = {}
+  if (str(v.email)) account.email = v.email
+  if (str(v.organization)) account.organization = v.organization
+  if (str(v.subscriptionType)) account.subscriptionType = v.subscriptionType
+  return account
+}
+
+function parseModels(v: unknown): ModelInfo[] {
+  if (!Array.isArray(v)) return []
+  return v.filter((m): m is Obj => isObj(m) && str(m.value)).map((m) => {
+    const model: ModelInfo = { value: m.value, displayName: str(m.displayName) ? m.displayName : m.value }
+    if (str(m.description)) model.description = m.description
+    if (Array.isArray(m.supportedEffortLevels)) model.supportedEffortLevels = m.supportedEffortLevels.filter(str)
+    return model
+  })
+}

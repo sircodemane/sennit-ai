@@ -1,7 +1,7 @@
 // Scriptable fake `claude` for protocol tests. Run as `node fake-claude.mjs <claude args>` with
 //   FAKE_CLAUDE_SCENARIO=<scenario json>  FAKE_CLAUDE_TRANSCRIPT=<file>
-// Every frame received on stdin is appended to the transcript (first line: argv + env as seen;
-// unset env vars are recorded as null).
+// Every frame received on stdin is appended to the transcript (first line: argv, pid and env as
+// seen; unset env vars are recorded as null).
 //
 // Scenario steps run in order:
 //   { expect: 'user' | 'interrupt' }   wait for the next such frame. Interrupts are always answered
@@ -33,6 +33,7 @@ const transcriptPath = process.env.FAKE_CLAUDE_TRANSCRIPT
 const record = (obj) => { if (transcriptPath) fs.appendFileSync(transcriptPath, JSON.stringify(obj) + '\n') }
 record({
   argv,
+  pid: process.pid,
   env: {
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ?? null,
     CLAUDECODE: process.env.CLAUDECODE ?? null,
@@ -160,7 +161,8 @@ async function runSteps() {
     else if (step.sleep !== undefined) await new Promise((r) => setTimeout(r, step.sleep))
     else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')
     else if (step.exit !== undefined) {
-      return process.stdout.write('', () => process.exit(step.exit))
+      // Flush stderr and stdout first: pipes are asynchronous on macOS, and exit() would drop queued text.
+      return process.stderr.write('', () => process.stdout.write('', () => process.exit(step.exit)))
     } else throw new Error(`unknown step ${JSON.stringify(step)}`)
   }
   // Out of steps: stay alive until stdin EOF (close handler below).
