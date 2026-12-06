@@ -15,8 +15,34 @@ const PS_WSL: OptSpec = { short: 'du', flags: 'e', long: ['distribution', 'user'
 export type { SimpleCommand, SplitResult } from './tokenize.ts';
 
 /** Commands that run text or programs we cannot see into. Matched case-insensitively. */
-const DYNAMIC = new Set(['invoke-expression', 'iex', 'start-process', 'saps', 'start', 'invoke-command', 'icm', 'start-job']);
+const DYNAMIC = new Set(['invoke-expression', 'iex', 'invoke-command', 'icm', 'start-job']);
+const START_PROCESS = new Set(['start-process', 'saps', 'start']);
+const ALIAS_DEFINITIONS = new Set(['set-alias', 'new-alias', 'sal', 'nal']);
 const POWERSHELLS = new Set(['powershell', 'pwsh']);
+/** .NET calls that run script text: `$ExecutionContext.InvokeCommand.InvokeScript('...')` and friends. */
+const SCRIPT_INVOKE = /\.\s*InvokeScript\s*\(|\.\s*InvokeCommand\s*\./i;
+
+/** Start-Process parameters that take no value. Any other parameter is assumed to take one. */
+const START_PROCESS_SWITCHES = ['loaduserprofile', 'nonewwindow', 'passthru', 'wait', 'usenewenvironment', 'whatif', 'confirm'];
+
+/**
+ * The word Start-Process would run: the value of -FilePath (aliases -Path, -PSPath) or the first
+ * positional word. Undefined when there is none.
+ */
+function startProcessFile(args: Word[]): Word | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w.quoted || !w.text.startsWith('-') || w.text.length < 2) return w; // first positional
+    const colon = w.text.indexOf(':');
+    const name = (colon < 0 ? w.text.slice(1) : w.text.slice(1, colon)).toLowerCase();
+    if (isAbbrev(name, 'filepath') || name === 'path' || name === 'pspath') {
+      if (colon >= 0) return { ...w, text: w.text.slice(colon + 1) };
+      return args[i + 1];
+    }
+    if (colon < 0 && !START_PROCESS_SWITCHES.some((s) => isAbbrev(name, s))) i++; // skip its value
+  }
+  return undefined;
+}
 
 export function splitPowerShell(cmd: string): SplitResult {
   const result: SplitResult = { commands: [], unclear: 'no' };
@@ -35,6 +61,7 @@ function parse(src: string, out: SplitResult, depth: number): void {
     raise(out, 'partial');
     return;
   }
+  if (SCRIPT_INVOKE.test(src)) raise(out, 'partial');
   const n = src.length;
   let i = 0;
   let words: Word[] = [];
@@ -387,12 +414,16 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
     } else if (name === 'iex' || name === 'invoke-expression') {
       raise(out, rest.some((w) => w.expands) ? 'opaque' : 'partial');
       parse(rest.map((w) => w.text).join(' '), out, depth + 1);
+    } else if (START_PROCESS.has(name)) {
+      raise(out, startProcessFile(rest)?.expands ? 'opaque' : 'partial');
     } else if (DYNAMIC.has(name)) {
       raise(out, 'partial');
+    } else if (ALIAS_DEFINITIONS.has(name)) {
+      raise(out, 'partial'); // a new name for some program: later words may run it under that name
     } else if (POWERSHELLS.has(name)) {
       powershellArgs(rest, piped, out, depth);
     } else if (name === 'cmd') {
-      cmdExe(rest, out, depth);
+      cmdExe(rest, piped, out, depth);
     }
     return;
   }
@@ -447,13 +478,20 @@ export function powershellArgs(args: Word[], piped: boolean, out: SplitResult, d
   parse(body.map((w) => w.text).join(' '), out, depth + 1);
 }
 
-/** `cmd /c ...`: a different syntax again, so never fully trusted; inner text is still scanned. */
-export function cmdExe(args: Word[], out: SplitResult, depth: number): void {
+/**
+ * `cmd /c ...`: a different syntax again, so never fully trusted; inner text is still scanned.
+ * `%VAR%` / `!VAR!` expansions make the text unknowable (opaque); cmd reading its commands from a
+ * pipe or redirect is partial.
+ */
+export function cmdExe(args: Word[], fedStdin: boolean, out: SplitResult, depth: number): void {
   for (let i = 0; i < args.length; i++) {
     const m = /^\/{1,2}[ckr](.*)$/is.exec(args[i]!.text); // /c, //c, /k, attached /cgit
     if (!m) continue;
     raise(out, 'partial');
-    parse([m[1]!, ...args.slice(i + 1).map((w) => w.text)].filter((s) => s !== '').join(' '), out, depth + 1);
+    const text = [m[1]!, ...args.slice(i + 1).map((w) => w.text)].filter((s) => s !== '').join(' ');
+    if (/%[^%\s]+%|![^!\s]+!/.test(text)) raise(out, 'opaque');
+    parse(text, out, depth + 1);
     return;
   }
+  if (fedStdin) raise(out, 'partial');
 }

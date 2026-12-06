@@ -10,8 +10,12 @@ export type SimpleCommand = { argv: string[]; dynamicArgs?: true };
 export type Unclear = 'no' | 'partial' | 'opaque';
 export type SplitResult = { commands: SimpleCommand[]; unclear: Unclear };
 
-/** A word after quote removal. `lead` is the first source character of the word. */
-export type Word = { text: string; expands: boolean; quoted: boolean; lead: string };
+/**
+ * A word after quote removal. `lead` is the first source character of the word. `glob` is set
+ * when the word holds an unquoted pattern character (`*`, `?`, or a `[...]` class), so the text
+ * as written is not what runs.
+ */
+export type Word = { text: string; expands: boolean; quoted: boolean; lead: string; glob?: boolean };
 
 export const MAX_DEPTH = 24;
 

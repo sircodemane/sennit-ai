@@ -224,6 +224,8 @@ function readWord(s: string, start: number, out: SplitResult, depth: number): Re
   let expands = false;
   let quoted = false;
   let bad = false;
+  let glob = false;
+  let bracket = false;
 
   while (i < n) {
     const c = s[i]!;
@@ -283,7 +285,7 @@ function readWord(s: string, start: number, out: SplitResult, depth: number): Re
         i++;
       }
     } else if (c === '$' && s[i + 1] === "'") {
-      // ANSI-C quoting: $'...'
+      // ANSI-C quoting: $'...', escapes decoded as Bash does
       quoted = true;
       i += 2;
       for (;;) {
@@ -297,8 +299,10 @@ function readWord(s: string, start: number, out: SplitResult, depth: number): Re
           break;
         }
         if (d === '\\' && i + 1 < n) {
-          text += s[i + 1];
-          i += 2;
+          const esc = ansiEscape(s, i);
+          if (esc === null) expands = true; // cannot decode: treat the word as unknown
+          else text += esc.text;
+          i = esc === null ? i + 2 : esc.next;
         } else {
           text += d;
           i++;
@@ -346,11 +350,48 @@ function readWord(s: string, start: number, out: SplitResult, depth: number): Re
     } else if (isWordBreak(c)) {
       break;
     } else {
+      // Unquoted pattern characters: the word is matched against file names before it runs.
+      if (c === '*' || c === '?') glob = true;
+      else if (c === '[') bracket = true;
+      else if (c === ']' && bracket) glob = true;
       text += c;
       i++;
     }
   }
-  return { word: { text, expands, quoted, lead: s[start] ?? '' }, next: i, bad };
+  const word: Word = { text, expands, quoted, lead: s[start] ?? '' };
+  if (glob) word.glob = true;
+  return { word, next: i, bad };
+}
+
+const SIMPLE_ESCAPES: Record<string, string> = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+
+/**
+ * Decode the `$'...'` escape whose backslash is at s[i]: the decoded text and the index after it,
+ * or null when it cannot be decoded with confidence.
+ */
+function ansiEscape(s: string, i: number): { text: string; next: number } | null {
+  const e = s[i + 1]!;
+  if (Object.hasOwn(SIMPLE_ESCAPES, e)) return { text: SIMPLE_ESCAPES[e]!, next: i + 2 };
+  const digits = (from: number, re: RegExp, max: number): string => {
+    let j = from;
+    while (j < s.length && j - from < max && re.test(s[j]!)) j++;
+    return s.slice(from, j);
+  };
+  const code = (hex: string, radix: number, at: number): { text: string; next: number } | null => {
+    if (!hex) return null;
+    const cp = parseInt(hex, radix);
+    if (!Number.isFinite(cp) || cp > 0x10ffff) return null;
+    return { text: String.fromCodePoint(cp), next: at + hex.length };
+  };
+  if (/[0-7]/.test(e)) return code(digits(i + 1, /[0-7]/, 3), 8, i + 1);
+  if (e === 'x') return code(digits(i + 2, /[0-9A-Fa-f]/, 2), 16, i + 2);
+  if (e === 'u') return code(digits(i + 2, /[0-9A-Fa-f]/, 4), 16, i + 2);
+  if (e === 'U') return code(digits(i + 2, /[0-9A-Fa-f]/, 8), 16, i + 2);
+  if (e === 'c') return null; // control characters: never part of a program name we know
+  return { text: `\\${e}`, next: i + 2 }; // unknown escapes are kept as written
 }
 
 /**
@@ -553,13 +594,18 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
     while (a.length && isAssignment(a[0]!)) a = a.slice(1);
     if (!a.length) return;
     const p = a[0]!;
-    if (p.expands) {
-      raise(out, 'opaque'); // dynamic program word: cannot know what runs, so the command is dropped
+    if (p.expands || p.glob) {
+      raise(out, 'opaque'); // dynamic or pattern program word: cannot know what runs, so the command is dropped
       return;
     }
     const rest = a.slice(1);
     if (KEYWORDS.has(p.text)) {
       a = rest;
+      continue;
+    }
+    if (p.text === 'coproc') {
+      // `coproc cmd args` or `coproc NAME { ... }`: the command (or group) follows
+      a = rest.length > 1 && rest[1]!.text === '{' && !rest[1]!.quoted ? rest.slice(1) : rest;
       continue;
     }
     if (p.text === 'function') {
@@ -639,7 +685,7 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
         powershellArgs(rest, piped || stdin, out, depth);
         break;
       case 'cmd':
-        cmdExe(rest, out, depth);
+        cmdExe(rest, piped || stdin, out, depth);
         break;
       case 'source':
         shellArgs(rest, piped || stdin, out, depth, true);

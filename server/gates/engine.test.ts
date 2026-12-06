@@ -155,3 +155,85 @@ describe('matchesPattern', () => {
     expect(matchesPattern({ argv: ['deploy.bat', 'prod'] }, 'deploy prod')).toBe(true);
   });
 });
+
+describe('F3 splitter gaps never allow under a git push: ask rule', () => {
+  const rules = [r('shell', 'ask', 'git push')];
+  const run = (toolName: string, command: string) => evaluateGate({ toolName, toolInput: { command } }, rules);
+  const cases: Array<[string, string]> = [
+    // Bash: ANSI-C escapes and globs in the program word
+    ['Bash', "$'\\x67it' push"],
+    ['Bash', "$'\\147it' push"],
+    ['Bash', 'gi? push'],
+    ['Bash', 'g*t push'],
+    ['Bash', '/usr/bin/gi[t] push'],
+    // Bash: coproc is a wrapper
+    ['Bash', 'coproc git push'],
+    ['Bash', 'coproc { git push; }'],
+    ['Bash', 'coproc PUSHER { git push; }'],
+    // a shell or interpreter fed by a pipe or redirect with no command body
+    ['Bash', 'echo "git push" | cmd'],
+    ['Bash', 'cmd < push.txt; echo git'],
+    ['Bash', 'echo "git push" | bash'],
+    ['Bash', 'echo "git push" | sh'],
+    ['Bash', 'echo "git push" | zsh'],
+    ['Bash', 'echo "git push" | pwsh'],
+    ['Bash', 'echo "git push" | powershell'],
+    ['Bash', 'cmd /c %G%it push'],
+    // PowerShell
+    ['PowerShell', 'Set-Alias g git; g push'],
+    ['PowerShell', 'New-Alias g git; g push'],
+    ['PowerShell', 'sal g git; g push'],
+    ['PowerShell', 'nal g git; g push'],
+    ['PowerShell', "$ExecutionContext.InvokeCommand.InvokeScript('git push')"],
+    ['PowerShell', "$x.InvokeScript('git push')"],
+    ['PowerShell', "$ExecutionContext.InvokeCommand.NewScriptBlock('git push').Invoke()"],
+    ['PowerShell', '"git push" | cmd'],
+    ['PowerShell', '"git push" | bash'],
+    ['PowerShell', '"git push" | sh'],
+    ['PowerShell', '"git push" | zsh'],
+    ['PowerShell', '"git push" | pwsh'],
+    ['PowerShell', '"git push" | powershell'],
+    ['PowerShell', 'cmd /c %G%it push'],
+    ['PowerShell', 'cmd /v:on /c "set G=git&& !G! push"'],
+  ];
+  for (const [tool, cmd] of cases) {
+    it(`${tool}: ${cmd}`, () => {
+      expect(run(tool, cmd).action).toBe('ask');
+    });
+  }
+
+  // These hide the program entirely, so they must be opaque: they ask even for a rule they never mention.
+  const opaque: Array<[string, string]> = [
+    ['Bash', 'gi? status'],
+    ['Bash', 'g*t status'],
+    ['Bash', '/usr/bin/gi[t] status'],
+    ['Bash', 'cmd /c %G%it status'],
+    ['PowerShell', 'cmd /c %G%it status'],
+    ['PowerShell', 'cmd /v:on /c "!G! status"'],
+    ['PowerShell', 'Start-Process $g -ArgumentList push'],
+    ['PowerShell', 'Start-Process -FilePath $g -ArgumentList push'],
+    ['PowerShell', 'Start-Process -FilePath ($env:G) -ArgumentList push'],
+    ['PowerShell', 'Start-Process -FilePath:$g -ArgumentList push'],
+    ['PowerShell', 'Start-Process -Wait $(Get-G) push'],
+    ['PowerShell', 'saps $g push'],
+    ['PowerShell', 'start ($env:G) push'],
+  ];
+  for (const [tool, cmd] of opaque) {
+    it(`opaque ${tool}: ${cmd}`, () => {
+      const v = evaluateGate({ toolName: tool, toolInput: { command: cmd } }, [r('shell', 'ask', 'npm publish')]);
+      expect(v).toMatchObject({ action: 'ask', unclear: true });
+    });
+  }
+
+  it('decoded ANSI-C program words match exactly; ordinary commands stay allowed', () => {
+    expect(run('Bash', "$'\\x67it' push")).toMatchObject({ action: 'ask', rule: { pattern: 'git push' } });
+    expect(run('Bash', "$'\\x67it' push").unclear).toBeUndefined();
+    expect(run('Bash', "git $'\\x70ush'").action).toBe('ask');
+    expect(run('Bash', "$'\\x67it' status").action).toBe('allow');
+    expect(run('Bash', '[[ -n x ]] && echo ok').action).toBe('allow');
+    expect(run('Bash', '[ -f x ] && ls *.txt').action).toBe('allow');
+    expect(run('Bash', 'cmd /c "echo 50%"').action).toBe('allow');
+    expect(run('PowerShell', 'Start-Process notepad -ArgumentList x.txt').action).toBe('allow');
+    expect(run('PowerShell', 'Start-Process -FilePath "notepad" -Wait').action).toBe('allow');
+  });
+});
