@@ -7,6 +7,9 @@ import { StreamList } from './StreamList.tsx'
 /** Layout A: streams, one conversation, and the inbox. The regions take no props: each reads the store itself. */
 export function App() {
   const connection = useSennit((s) => s.connection)
+  const stopped = useSennit((s) => s.stopped)
+
+  if (stopped) return <div className="page-message">Sennit has stopped.</div>
 
   if (connection === 'restarted') {
     return (

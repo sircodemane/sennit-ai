@@ -1,0 +1,22 @@
+import { useCallback, useEffect, useState } from 'react'
+import { loadEvents } from './sessionActions.ts'
+import { useSennit } from './store.ts'
+
+/**
+ * Keeps the session's events loaded (again after a reconnect snapshot clears them). A failed load is not retried
+ * on its own: `retry` tries again. Returns the events, or undefined while not loaded.
+ */
+export function useSessionEvents(id: string | null) {
+  const events = useSennit((s) => (id === null ? undefined : s.events[id]))
+  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null)
+  const loaded = events !== undefined
+  const error = failed !== null && failed.id === id ? failed.message : null
+
+  useEffect(() => {
+    if (id === null || loaded || error !== null) return
+    void loadEvents(id, (message) => setFailed({ id, message }))
+  }, [id, loaded, error])
+
+  const retry = useCallback(() => setFailed(null), [])
+  return { events, error, retry }
+}

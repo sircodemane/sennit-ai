@@ -11,6 +11,8 @@ export type State = {
   selectedSessionId: string | null
   view: 'main' | 'settings'
   connection: 'connecting' | 'open' | 'lost' | 'restarted'
+  /** Sennit was quit from this page: show only the stopped message and never reconnect. */
+  stopped: boolean
 }
 
 export const initialState: State = {
@@ -23,6 +25,7 @@ export const initialState: State = {
   selectedSessionId: null,
   view: 'main',
   connection: 'connecting',
+  stopped: false,
 }
 
 const without = <T>(record: Record<string, T>, key: string): Record<string, T> => {
@@ -78,3 +81,15 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
 export const useSennit = create<State>(() => initialState)
 
 export const handleServerEvent = (e: ServerEvent): void => useSennit.setState((s) => applyServerEvent(s, e))
+
+let disconnect: (() => void) | null = null
+
+/** main.tsx hands over the function `connectEvents` returned, so a quit can stop reconnecting. */
+export const setDisconnect = (fn: (() => void) | null): void => {
+  disconnect = fn
+}
+
+export function markStopped(): void {
+  disconnect?.()
+  useSennit.setState({ stopped: true })
+}
