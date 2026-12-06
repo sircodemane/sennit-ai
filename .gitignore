@@ -1,0 +1,8 @@
+node_modules/
+
+# Brainstorming companion mockups and session state
+.superpowers/
+
+# Spike output: raw session logs and the probe's working folder
+spikes/stream-json/logs/
+spikes/stream-json/sandbox/

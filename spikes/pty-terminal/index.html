@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PTY spike — agent dashboard</title>
+<link rel="stylesheet" href="/xterm.css">
+<style>
+  :root { --bg:#14161a; --panel:#1b1e24; --line:#2a2e36; --fg:#d8dce4; --dim:#8a919e; --accent:#d97757; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  body { display:grid; grid-template-columns: 260px 1fr; }
+  aside { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  aside h1 { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:14px 14px 8px; }
+  .new { padding:0 14px 12px; border-bottom:1px solid var(--line); display:grid; gap:6px; }
+  .new input { width:100%; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:6px 8px; font:12px ui-monospace, Consolas, monospace; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:4px; padding:6px 10px; cursor:pointer; font:inherit; }
+  #list { list-style:none; margin:0; padding:6px; overflow:auto; }
+  #list li { padding:8px; border-radius:4px; cursor:pointer; display:grid; grid-template-columns: 10px 1fr auto; gap:8px; align-items:center; }
+  #list li.on { background:#262a32; }
+  #list .cwd { font:12px ui-monospace, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+  #list .meta { color:var(--dim); font-size:11px; grid-column:2; }
+  #list .x { background:none; color:var(--dim); padding:0 4px; grid-row:1; grid-column:3; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#555; }
+  .dot.busy { background:#e5b84b; } .dot.idle { background:#5bb98c; } .dot.dead { background:#c44; }
+  main { position:relative; min-width:0; min-height:0; }
+  .term { position:absolute; inset:8px; display:none; } .term.on { display:block; }
+  .empty { color:var(--dim); padding:40px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Sessions (spike)</h1>
+  <form class="new" id="new">
+    <input id="cwd" placeholder="working folder, e.g. D:\projects\agent-dashboard" spellcheck="false">
+    <button>New claude session</button>
+  </form>
+  <ul id="list"></ul>
+</aside>
+<main id="main"><div class="empty" id="empty">Start a session on the left.</div></main>
+
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script>
+const terms = new Map()   // id -> { term, fit, ws, el }
+let current = null
+const $ = id => document.getElementById(id)
+$('cwd').value = localStorage.cwd || ''
+
+function attach(id) {
+  if (terms.has(id)) return terms.get(id)
+  const el = document.createElement('div'); el.className = 'term'; $('main').append(el)
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", Consolas, monospace', fontSize: 14, cursorBlink: true,
+    scrollback: 10000, allowProposedApi: true,
+    theme: { background: '#14161a' },
+  })
+  const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(el)
+  const ws = new WebSocket(`ws://${location.host}/ws?session=${id}`)
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data)
+    if (m.type === 'output') term.write(m.data)
+    if (m.type === 'exit') term.write(`\r\n\x1b[2m[process exited ${m.code}]\x1b[0m\r\n`)
+  }
+  const sendSize = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+  ws.onopen = sendSize
+  term.onData(data => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'input', data })))
+  term.onResize(sendSize)
+  const t = { term, fit, ws, el }; terms.set(id, t); return t
+}
+
+function show(id) {
+  current = id
+  for (const [k, t] of terms) t.el.classList.toggle('on', k === id)
+  $('empty').style.display = id ? 'none' : ''
+  if (id) { const t = attach(id); t.el.classList.add('on'); requestAnimationFrame(() => { t.fit.fit(); t.term.focus() }) }
+  refresh()
+}
+
+async function refresh() {
+  const list = await (await fetch('/api/sessions')).json()
+  $('list').innerHTML = ''
+  for (const s of list) {
+    const li = document.createElement('li'); if (s.id === current) li.className = 'on'
+    const state = s.exited !== null ? 'dead' : s.idleMs < 1500 ? 'busy' : 'idle'
+    li.innerHTML = `<span class="dot ${state}"></span><span class="cwd"></span><button class="x" title="kill">✕</button><span class="meta">${s.id} · ${state}</span>`
+    li.querySelector('.cwd').textContent = s.cwd
+    li.onclick = () => show(s.id)
+    li.querySelector('.x').onclick = async e => {
+      e.stopPropagation()
+      await fetch(`/api/sessions/${s.id}`, { method: 'DELETE' })
+      const t = terms.get(s.id); if (t) { t.ws.close(); t.term.dispose(); t.el.remove(); terms.delete(s.id) }
+      show(current === s.id ? null : current)
+    }
+    $('list').append(li)
+  }
+  if (!current && list.length) show(list[0].id)
+}
+
+$('new').onsubmit = async e => {
+  e.preventDefault()
+  localStorage.cwd = $('cwd').value
+  const r = await fetch('/api/sessions', { method: 'POST', body: JSON.stringify({ cwd: $('cwd').value.trim() }) })
+  const s = await r.json()
+  if (!r.ok) return alert(s.error)
+  show(s.id)
+}
+window.onresize = () => current && terms.get(current)?.fit.fit()
+refresh(); setInterval(refresh, 1000)
+</script>
+</body>
+</html>
