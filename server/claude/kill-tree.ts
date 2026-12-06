@@ -10,6 +10,8 @@ const isEsrch = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code === 'E
  * Elsewhere the process must lead its own group (spawned `detached`): SIGTERM the group, wait up to 2 s, then SIGKILL.
  */
 export async function killTree(pid: number): Promise<void> {
+  // 0 and negative pids name our own group or every process we may signal, never one tree.
+  if (!Number.isInteger(pid) || pid <= 0) return
   if (process.platform === 'win32') {
     await new Promise<void>((resolve) => {
       execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true }, () => resolve())

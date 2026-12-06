@@ -1,0 +1,8 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-early",
+  "steps": [
+    { "emit": { "type": "system", "subtype": "informational", "content": "early", "level": "info" } },
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu7", "input": { "command": "ls" } }, "as": "c1" }
+  ]
+}

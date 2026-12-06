@@ -3,6 +3,9 @@
 // Every frame received on stdin is appended to the transcript (first line: argv, pid and env as
 // seen; unset env vars are recorded as null).
 //
+// Scenario `"noInitReply": true` records initialize but never answers it (no system/init either);
+// the steps still run, so `[{ "sleep": 60000 }]` makes a CLI that hangs in start-up.
+//
 // Scenario steps run in order:
 //   { expect: 'user' | 'interrupt' }   wait for the next such frame. Interrupts are always answered
 //        { still_queued: [] } immediately on arrival; `expect: 'interrupt'` just waits until an
@@ -89,14 +92,16 @@ const onFrame = (frame) => {
       return fail(`first frame must be control_request/initialize, got ${JSON.stringify(frame).slice(0, 200)}`)
     }
     initialized = true
-    write({
-      type: 'control_response',
-      response: { subtype: 'success', request_id: frame.request_id, response: { ...(scenario.initialize ?? {}) } },
-    })
-    emit({
-      type: 'system', subtype: 'init', model: argAfter('--model') ?? 'fake-model',
-      cwd: process.cwd(), permissionMode: argAfter('--permission-mode') ?? 'default',
-    })
+    if (!scenario.noInitReply) {
+      write({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: frame.request_id, response: { ...(scenario.initialize ?? {}) } },
+      })
+      emit({
+        type: 'system', subtype: 'init', model: argAfter('--model') ?? 'fake-model',
+        cwd: process.cwd(), permissionMode: argAfter('--permission-mode') ?? 'default',
+      })
+    }
     runSteps().catch((e) => fail(e.message))
     return
   }

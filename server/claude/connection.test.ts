@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import { describe, it, expect, afterEach } from 'vitest'
-import type { Decision, GateRule, NormalizedEvent } from '../../shared/types.ts'
+import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
 import { startClaude, childEnv, createLineBuffer, StartupRefused } from './connection.ts'
 import type { ClaudeConnection, ClaudeLaunch, GateFn } from './connection.ts'
@@ -248,21 +248,95 @@ describe('startClaude', () => {
     expect(t.find((f) => f.request?.subtype === 'cancel_async_message')?.request).toEqual({ subtype: 'cancel_async_message', message_uuid: 'm9' })
   })
 
-  it('refuses a CLI that cannot guarantee blocking hooks, and stops it', async () => {
-    const { fake, launch } = launchFor('refuse-no-block.json')
-    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
-    expect(err).toBeInstanceOf(StartupRefused)
-    expect(err.reason).toBe('hooks_not_guaranteed')
+  /** Start a scenario expected to be refused; returns the error, every onEvent call, and the fake's pid. */
+  async function refused(scenario: string, startupTimeoutMs?: number) {
+    const { fake, launch } = launchFor(scenario)
+    const events: NormalizedEvent[] = []
+    const raw: unknown[] = []
+    const t0 = Date.now()
+    const err = await startClaude(launch, {
+      gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's', startupTimeoutMs,
+    }).catch((e) => e)
+    const elapsed = Date.now() - t0
     const [head] = await readTranscript(fake.transcript)
-    expect(pidAlive(head.pid)).toBe(false)
+    return { err, events, raw, elapsed, pid: head.pid as number }
+  }
+
+  it('refuses a CLI that cannot guarantee blocking hooks, and stops it', async () => {
+    const r = await refused('refuse-no-block.json')
+    expect(r.err).toBeInstanceOf(StartupRefused)
+    expect(r.err.reason).toBe('hooks_not_guaranteed')
+    expect(pidAlive(r.pid)).toBe(false)
   })
 
-  it('refuses a CLI older than the minimum', async () => {
-    const { launch } = launchFor('old-version.json')
-    const err = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's' }).catch((e) => e)
-    expect(err).toBeInstanceOf(StartupRefused)
-    expect(err.reason).toBe('cli_too_old')
-    expect(err.detail).toContain('2.1.300')
+  it('refuses a CLI whose reply lacks hooks_applied', async () => {
+    const r = await refused('refuse-no-hooks-applied.json')
+    expect(r.err).toBeInstanceOf(StartupRefused)
+    expect(r.err.reason).toBe('hooks_not_guaranteed')
+    expect(r.err.detail).toContain('hooks_applied: null')
+  })
+
+  it('refuses a CLI older than the minimum and emits no events for it at all', async () => {
+    const r = await refused('old-version.json')
+    expect(r.err).toBeInstanceOf(StartupRefused)
+    expect(r.err.reason).toBe('cli_too_old')
+    expect(r.err.detail).toContain('2.1.300')
+    expect(r.events).toEqual([])
+    // The fake's frames after the reply were still read: onRaw sees everything.
+    expect(r.raw).toContainEqual(expect.objectContaining({ type: 'control_request', request: expect.objectContaining({ subtype: 'can_use_tool' }) }))
+  })
+
+  it('gives up on a CLI that never answers initialize, and kills it', async () => {
+    const r = await refused('no-init-reply.json', 300)
+    expect(r.err).toBeInstanceOf(StartupRefused)
+    expect(r.err.reason).toBe('exited')
+    expect(r.err.message).toBe('Claude did not finish start-up within 0.3 s')
+    expect(r.elapsed).toBeLessThan(300 + 3000 + 2500)
+    expect(pidAlive(r.pid)).toBe(false)
+    expect(r.events).toEqual([])
+  }, 15_000)
+
+  it('emits session.ready before any event from frames that follow the init reply', async () => {
+    const s = await start('early-frames.json')
+    await waitFor(() => s.events.some((e) => e.type === 'decision.open'), 'decision.open')
+    expect(s.events.map((e) => e.type)).toEqual(['session.ready', 'session.info', 'notice', 'decision.open'])
+  })
+
+  it('emits session.ready first even when the init reply and later frames arrive in one write', async () => {
+    const script = `
+      const rl = require('readline').createInterface({ input: process.stdin })
+      rl.once('line', (l) => {
+        const id = JSON.parse(l).request_id
+        process.stdout.write([
+          { type: 'control_response', response: { subtype: 'success', request_id: id,
+            response: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337' } } },
+          { type: 'system', subtype: 'informational', content: 'same chunk', level: 'info' },
+          { type: 'control_request', request_id: 'r-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 't', input: {} } },
+        ].map((f) => JSON.stringify(f) + '\\n').join(''))
+      })
+      rl.on('close', () => process.exit(0))`
+    const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+    const events: NormalizedEvent[] = []
+    const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), sessionId: 's' })
+    live.push(conn)
+    await waitFor(() => events.some((e) => e.type === 'decision.open'), 'decision.open')
+    expect(events.map((e) => e.type)).toEqual(['session.ready', 'notice', 'decision.open'])
+  })
+
+  it('an unrecognised gate verdict asks', async () => {
+    const s = await start('gate.json', { gate: () => ({ action: 'maybe' }) as unknown as GateVerdict })
+    expect((await s.replyTo(1)).response.hookSpecificOutput).toEqual({
+      hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Sennit gate: Bash',
+    })
+  })
+
+  it('the gate callback is gated even if its event is renamed; other callbacks pass through', async () => {
+    const calls: Array<{ toolUseId: string }> = []
+    const s = await start('gate-renamed.json', { gate: (c) => { calls.push(c); return { action: 'ask', rule: PUSH_RULE } } })
+    expect((await s.replyToId('h-other')).response).toEqual({})
+    expect((await s.replyToId('h-gate')).response.hookSpecificOutput.permissionDecision).toBe('ask')
+    expect(calls).toEqual([expect.objectContaining({ toolName: 'Bash', toolUseId: 'tu9' })])
+    expect(await s.opened()).toMatchObject({ kind: 'gate', gateRule: PUSH_RULE })
   })
 
   it('reports a child that dies before initialize as exited, with its stderr', async () => {

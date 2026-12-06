@@ -1,4 +1,7 @@
 {
   "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.300", "account": null, "models": [] },
-  "steps": []
+  "steps": [
+    { "emit": { "type": "system", "subtype": "informational", "content": "too late", "level": "info" } },
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu8", "input": { "command": "ls" } }, "as": "c1" }
+  ]
 }

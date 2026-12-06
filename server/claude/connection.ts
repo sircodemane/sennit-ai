@@ -32,6 +32,8 @@ type Deps = {
   onEvent(e: NormalizedEvent): void
   onRaw?(dir: 'in' | 'out', frame: unknown): void
   sessionId: string
+  /** How long to wait for the `initialize` reply before giving up and killing the child. Default 60 s. */
+  startupTimeoutMs?: number
 }
 
 export type StartupRefusal = 'hooks_not_guaranteed' | 'cli_too_old' | 'exited'
@@ -50,6 +52,7 @@ const GATE_HOOKS = { PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 30, onFa
 const UNCLEAR = 'Sennit could not read this command with confidence.'
 const DEFAULT_DENY = 'The user denied this in Sennit.'
 const STDERR_TAIL_CHARS = 2048
+const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
 const SUGGESTION_LABELS = new Map<unknown, string>([
   ['localSettings', 'saved to .claude/settings.local.json'],
   ['projectSettings', 'saved to .claude/settings.json'],
@@ -61,6 +64,10 @@ type Obj = Record<string, any>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown): v is string => typeof v === 'string'
 const lastLine = (s: string) => s.trimEnd().split('\n').pop() ?? ''
+const exitedMessage = ({ code, stderrTail }: { code: number | null; stderrTail: string }) => {
+  const why = lastLine(stderrTail)
+  return `Claude exited during start-up${code === null ? '' : ` (code ${code})`}${why ? `: ${why}` : ''}`
+}
 
 /** The session's environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*`, plus session state events. */
 export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -135,6 +142,10 @@ class Connection implements ClaudeConnection {
   private readonly decisions = new Map<string, OpenDecision>()
   private readonly decisionByRequest = new Map<string, string>()
   private readonly gateAsks = new Map<string, GateRule | undefined>() // tool_use_id -> rule that asked
+  private startup: { resolve(): void; reject(e: Error): void; timer: NodeJS.Timeout | undefined } | undefined
+  private initRequestId: string | undefined
+  private held: NormalizedEvent[] = [] // events from before session.ready
+  private muted = false // start-up failed: this session emits nothing more
 
   constructor(launch: ClaudeLaunch, deps: Deps) {
     this.launch = launch
@@ -165,39 +176,70 @@ class Connection implements ClaudeConnection {
     this.child.on('close', (code, signal) => this.finish(code, signal))
   }
 
-  async start(): Promise<void> {
-    let reply: unknown
-    try {
-      reply = await this.request({ subtype: 'initialize', hooks: GATE_HOOKS })
-    } catch (e) {
-      if (this.closed) {
-        const { code, stderrTail } = await this.exited
-        const why = lastLine(stderrTail)
-        throw new StartupRefused('exited', `Claude exited during start-up${code === null ? '' : ` (code ${code})`}${why ? `: ${why}` : ''}`, stderrTail)
-      }
-      const detail = e instanceof Error ? e.message : String(e)
-      return this.refuse('hooks_not_guaranteed', `Claude refused Sennit's gate hook: ${detail}`, detail)
+  /**
+   * Send `initialize` and settle once it is answered (synchronously, in the reply's line handler), the child exits,
+   * or the start-up timeout passes. Events are held until `session.ready` and dropped if start-up fails.
+   */
+  start(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const ms = this.deps.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
+      const timer = setTimeout(() => this.failStartup('exited', () => `Claude did not finish start-up within ${ms / 1000} s`), ms)
+      this.startup = { resolve, reject, timer }
+      this.initRequestId = `sennit-${++this.reqN}`
+      this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', hooks: GATE_HOOKS } })
+    })
+  }
+
+  private onInitReply(r: Obj): void {
+    if (r.subtype === 'error') {
+      const detail = sanitizeText(str(r.error) ? r.error : 'initialize failed')
+      return this.failStartup('hooks_not_guaranteed', () => `Claude refused Sennit's gate hook: ${detail}`, detail)
     }
-    const r = isObj(reply) ? reply : {}
-    const version = str(r.claude_code_version) ? parseVersionOutput(r.claude_code_version) : null
+    const reply: Obj = isObj(r.response) ? r.response : {}
+    const version = str(reply.claude_code_version) ? parseVersionOutput(reply.claude_code_version) : null
     if (!version || compareVersions(version, MIN_CLI_VERSION) < 0) {
-      return this.refuse('cli_too_old',
-        `Claude Code ${version ?? '(unknown version)'} is too old for Sennit, which needs ${MIN_CLI_VERSION} or newer. Update Claude Code.`,
-        `claude_code_version: ${JSON.stringify(r.claude_code_version ?? null)}`)
+      return this.failStartup('cli_too_old',
+        () => `Claude Code ${version ?? '(unknown version)'} is too old for Sennit, which needs ${MIN_CLI_VERSION} or newer. Update Claude Code.`,
+        `claude_code_version: ${JSON.stringify(reply.claude_code_version ?? null)}`)
     }
-    if (r.hook_on_failure_supported !== true || r.hooks_applied !== true) {
-      return this.refuse('hooks_not_guaranteed',
-        `Claude Code ${version} cannot guarantee that Sennit's gates block when they fail, so Sennit will not run it. Update Claude Code.`,
-        `hook_on_failure_supported: ${JSON.stringify(r.hook_on_failure_supported ?? null)}, hooks_applied: ${JSON.stringify(r.hooks_applied ?? null)}`)
+    if (reply.hook_on_failure_supported !== true || reply.hooks_applied !== true) {
+      return this.failStartup('hooks_not_guaranteed',
+        () => `Claude Code ${version} cannot guarantee that Sennit's gates block when they fail, so Sennit will not run it. Update Claude Code.`,
+        `hook_on_failure_supported: ${JSON.stringify(reply.hook_on_failure_supported ?? null)}, hooks_applied: ${JSON.stringify(reply.hooks_applied ?? null)}`)
     }
+    const startup = this.startup
+    if (!startup) return
+    this.startup = undefined
+    clearTimeout(startup.timer)
     this.info = {
       claudeSessionId: this.lastSessionId ?? this.launch.resumeId ?? '',
       cliVersion: version,
-      account: parseAccount(r.account),
-      models: parseModels(r.models),
+      account: parseAccount(reply.account),
+      models: parseModels(reply.models),
     }
     this.ready = true
-    this.emit({ type: 'session.ready', ...this.info, models: [...this.info.models] })
+    this.deps.onEvent({ type: 'session.ready', ...this.info, models: [...this.info.models] })
+    const held = this.held
+    this.held = []
+    for (const e of held) this.deps.onEvent(e)
+    startup.resolve()
+  }
+
+  /**
+   * End start-up as refused: from now on nothing reaches onEvent (held events are dropped), the child is stopped,
+   * and the promise rejects once it has exited. `detail` defaults to the stderr tail.
+   */
+  private failStartup(reason: StartupRefusal, message: (exit: { code: number | null; stderrTail: string }) => string, detail?: string): void {
+    const startup = this.startup
+    if (!startup) return
+    this.startup = undefined
+    clearTimeout(startup.timer)
+    this.muted = true
+    this.held = []
+    void this.stop().then(async () => {
+      const exit = await this.exited
+      startup.reject(new StartupRefused(reason, message(exit), detail ?? exit.stderrTail))
+    })
   }
 
   send(id: string, text: string, mode: SendMode): void {
@@ -241,24 +283,28 @@ class Connection implements ClaudeConnection {
         new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), graceMs) }),
       ])
       clearTimeout(timer)
-      if (timedOut && !this.closed) await killTree(this.pid)
+      if (timedOut && !this.closed) {
+        try {
+          await killTree(this.pid)
+        } catch {
+          // Nothing more to try (e.g. EPERM); still wait for the exit below.
+        }
+      }
     }
     await this.exited
   }
 
   // --- internals ---
 
-  private async refuse(reason: StartupRefusal, message: string, detail: string): Promise<never> {
-    await this.stop()
-    throw new StartupRefused(reason, message, detail)
-  }
-
   private assertRunning(): void {
     if (this.closed || !this.child.stdin.writable) throw new Error('session not running')
   }
 
+  /** Events wait for session.ready, and stop for good once start-up has failed. */
   private emit(e: NormalizedEvent): void {
-    this.deps.onEvent(e)
+    if (this.muted) return
+    if (!this.ready) this.held.push(e)
+    else this.deps.onEvent(e)
   }
 
   private write(frame: Obj): void {
@@ -307,6 +353,7 @@ class Connection implements ClaudeConnection {
   private onControlResponse(frame: Obj): void {
     const r = frame.response
     if (!isObj(r) || !str(r.request_id)) return
+    if (r.request_id === this.initRequestId) return this.onInitReply(r)
     const p = this.pending.get(r.request_id)
     if (!p) return
     this.pending.delete(r.request_id)
@@ -330,12 +377,15 @@ class Connection implements ClaudeConnection {
     }
   }
 
-  /** PreToolUse gate. Pass-through is an empty reply; anything unexpected fails toward ask. */
+  /**
+   * PreToolUse gate. Pass-through is an empty reply; anything unexpected fails toward ask. Our `gate` callback is
+   * gated whatever its event is called, so a renamed event can't turn gated calls into pass-throughs.
+   */
   private hookReply(req: Obj): Obj {
     const input = isObj(req.input) ? req.input : {}
-    if (input.hook_event_name !== 'PreToolUse') return {}
+    if (req.callback_id !== 'gate' && input.hook_event_name !== 'PreToolUse') return {}
     const toolName = str(input.tool_name) ? input.tool_name : ''
-    const toolUseId = str(input.tool_use_id) ? input.tool_use_id : ''
+    const toolUseId = str(input.tool_use_id) ? input.tool_use_id : str(req.tool_use_id) ? req.tool_use_id : ''
     let verdict: GateVerdict
     try {
       verdict = this.deps.gate({ toolName, toolInput: input.tool_input, toolUseId, agentId: str(input.agent_id) ? input.agent_id : undefined })
@@ -417,6 +467,7 @@ class Connection implements ClaudeConnection {
     if (this.closed) return
     this.lines.end()
     this.closed = true
+    this.failStartup('exited', exitedMessage) // no-op once start-up has settled
     const stderrTail = sanitizeText(this.stderr).slice(-STDERR_TAIL_CHARS)
     for (const p of this.pending.values()) p.reject(new Error('session not running'))
     this.pending.clear()

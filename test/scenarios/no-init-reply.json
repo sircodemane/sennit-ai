@@ -1,0 +1,4 @@
+{
+  "noInitReply": true,
+  "steps": [{ "sleep": 60000 }]
+}

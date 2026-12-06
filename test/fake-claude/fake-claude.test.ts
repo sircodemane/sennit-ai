@@ -178,6 +178,25 @@ describe('fake claude', () => {
     });
   });
 
+  it('noInitReply records initialize but never answers it, and still runs the steps', async () => {
+    const launch = fakeLaunch('no-init-reply.json');
+    const p = run(launch);
+    p.init();
+    const deadline = Date.now() + 10_000;
+    while ((await readTranscript(launch.transcript).catch(() => [])).length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    expect(p.frames).toEqual([]);
+    const t = await readTranscript(launch.transcript);
+    expect(t[1].request.subtype).toBe('initialize');
+    p.child.stdin.end();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(p.child.exitCode).toBeNull(); // the sleep step keeps it alive past EOF
+    p.child.kill();
+    await p.exited;
+  });
+
   it('answers an early interrupt immediately and later expect:interrupt consumes it', async () => {
     await withScenario([{ expect: 'user' }, { expect: 'interrupt' }, { emit: { type: 'system', subtype: 'after_interrupt' } }], async (file) => {
       const p = run(fakeLaunch(file));

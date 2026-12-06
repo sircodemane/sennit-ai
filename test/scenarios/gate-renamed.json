@@ -1,0 +1,8 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "steps": [
+    { "emit": { "type": "control_request", "request_id": "h-other", "request": { "subtype": "hook_callback", "callback_id": "status", "input": { "hook_event_name": "Stop" } } } },
+    { "emit": { "type": "control_request", "request_id": "h-gate", "request": { "subtype": "hook_callback", "callback_id": "gate", "tool_use_id": "tu9", "input": { "hook_event_name": "PreToolUseV2", "tool_name": "Bash", "tool_input": { "command": "git push" } } } } },
+    { "canUseTool": { "tool_name": "Bash", "tool_use_id": "tu9", "input": { "command": "git push" } }, "as": "c1" }
+  ]
+}

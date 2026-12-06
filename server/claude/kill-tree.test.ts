@@ -26,6 +26,13 @@ describe('killTree', () => {
     expect(alive(grandPid)).toBe(false)
   }, 15_000)
 
+  it('ignores pids that cannot name a single process tree', async () => {
+    // process.kill(-0) / kill(-(-1)) would signal our own group or everything we may signal.
+    await expect(killTree(0)).resolves.toBeUndefined()
+    await expect(killTree(-1)).resolves.toBeUndefined()
+    expect(alive(process.pid)).toBe(true)
+  })
+
   it('treats a process that is already gone as done', async () => {
     const child = spawn(process.execPath, ['-e', ''], { detached: process.platform !== 'win32', stdio: 'ignore' })
     await new Promise((r) => child.once('close', r))
