@@ -108,6 +108,60 @@ describe('DecisionCard', () => {
     expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'allow' })
   })
 
+  describe('F4: what is being approved', () => {
+    const fullInput = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Show full input' }))
+      return [...document.querySelectorAll('pre.raw-input')].map((p) => p.textContent)
+    }
+    const longCommand = `git push origin ${'x'.repeat(200)} \\\n  && rm -rf /tmp/build\n  && echo done`
+
+    it('permission: the full command, verbatim with its line breaks, plus the other fields', async () => {
+      open(decision({ input: { command: longCommand, description: 'Push it' } }))
+      expect(document.querySelector('pre.raw-input')).toBeNull()
+      const [command, rest] = await fullInput()
+      expect(command).toBe(longCommand)
+      expect(JSON.parse(rest!)).toEqual({ description: 'Push it' })
+      await userEvent.click(screen.getByRole('button', { name: 'Hide full input' }))
+      expect(document.querySelector('pre.raw-input')).toBeNull()
+    })
+
+    it('gate: the full command too', async () => {
+      open(decision({ kind: 'gate', gateRule: { id: 'r', tool: 'shell', pattern: 'git push', action: 'ask' }, input: { command: longCommand } }))
+      expect(await fullInput()).toEqual([longCommand])
+    })
+
+    it('a tool without a command shows its input as pretty JSON', async () => {
+      const input = { file_path: 'notes.txt', content: 'line one\nline two' }
+      open(decision({ toolName: 'Write', input }))
+      expect(await fullInput()).toEqual([JSON.stringify(input, null, 2)])
+    })
+
+    it('plan: the full input as JSON', async () => {
+      const input = { plan: '# The plan', allowedPrompts: [{ tool: 'Bash', prompt: 'run tests' }] }
+      open(decision({ kind: 'plan', toolName: 'ExitPlanMode', input }))
+      expect(await fullInput()).toEqual([JSON.stringify(input, null, 2)])
+    })
+
+    it('a question card with no readable questions shows the raw input and can be denied', async () => {
+      const input = { questions: 'not a list', extra: 1 }
+      open(decision({ kind: 'question', toolName: 'AskUserQuestion', input }))
+      expect(screen.queryByRole('button', { name: 'Submit answers' })).toBeNull()
+      expect(document.querySelector('pre.raw-input')?.textContent).toBe(JSON.stringify(input, null, 2))
+      await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+      expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny' })
+    })
+
+    it('multi-select: Other comes last in the answer, whatever order it was picked in', async () => {
+      open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: { questions: [questionInput.questions[0]] } }))
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Other' }))
+      await userEvent.type(screen.getByLabelText('Other answer for Colors?'), 'Green')
+      await userEvent.click(screen.getByRole('checkbox', { name: /Blue/ }))
+      await userEvent.click(screen.getByRole('checkbox', { name: /Red/ }))
+      await userEvent.click(screen.getByRole('button', { name: 'Submit answers' }))
+      expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'answers', answers: { 'Colors?': 'Red, Blue, Green' } })
+    })
+  })
+
   it('other: raw input as text, long input collapses, Decline denies', async () => {
     const input = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i]))
     open(decision({ kind: 'other', toolName: 'mcp__x', input }))

@@ -102,9 +102,10 @@ function Age({ createdAt }: { createdAt: string }) {
   return <span className="muted small">{ageLabel(createdAt, at)}</span>
 }
 
-function RawInput({ input }: { input: unknown }) {
+/** Text in a `<pre>`: pretty JSON of `input`, or `text` as given. Long text collapses to its first lines. */
+function RawInput({ input, text }: { input?: unknown; text?: string }) {
   const [all, setAll] = useState(false)
-  const lines = (JSON.stringify(input, null, 2) ?? '').split('\n')
+  const lines = (text ?? JSON.stringify(input, null, 2) ?? '').split('\n')
   const long = lines.length > RAW_COLLAPSE_LINES
   return (
     <>
@@ -115,6 +116,29 @@ function RawInput({ input }: { input: unknown }) {
         </button>
       )}
     </>
+  )
+}
+
+/**
+ * The complete tool input behind an expander, so the person sees exactly what they approve. A `command` is shown
+ * verbatim, line breaks and all; anything else as pretty JSON.
+ */
+function FullInput({ input }: { input: Record<string, unknown> }) {
+  const [shown, setShown] = useState(false)
+  const { command, ...rest } = input
+  const verbatim = typeof command === 'string'
+  return (
+    <div className="decision-full-input">
+      <button type="button" className="link-button small" aria-expanded={shown} onClick={() => setShown(!shown)}>
+        {shown ? 'Hide full input' : 'Show full input'}
+      </button>
+      {shown && (
+        <>
+          {verbatim ? <RawInput text={command} /> : <RawInput input={input} />}
+          {verbatim && Object.keys(rest).length > 0 && <RawInput input={rest} />}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -166,6 +190,7 @@ function Body({ decision, busy }: { decision: Decision; busy: boolean }) {
       return (
         <>
           <ToolLine decision={decision} />
+          <FullInput input={decision.input} />
           {decision.kind === 'gate' && decision.gateRule && (
             <div className="small">
               Your gate: {decision.gateRule.tool}
@@ -185,12 +210,29 @@ function Body({ decision, busy }: { decision: Decision; busy: boolean }) {
           <DenyBox id={id} busy={busy} />
         </>
       )
-    case 'question':
-      return <QuestionForm questions={questionsOf(decision.input)} disabled={busy} onSubmit={(answers) => void answer(id, { kind: 'answers', answers })} />
+    case 'question': {
+      const questions = questionsOf(decision.input)
+      if (questions.length === 0) {
+        // Nothing Sennit can show as a form: show what Claude sent, and a way out.
+        return (
+          <>
+            <ToolLine decision={decision} />
+            <RawInput input={decision.input} />
+            <div className="btns">
+              <button type="button" disabled={busy} onClick={() => void answer(id, { kind: 'deny' })}>
+                Deny
+              </button>
+            </div>
+          </>
+        )
+      }
+      return <QuestionForm questions={questions} disabled={busy} onSubmit={(answers) => void answer(id, { kind: 'answers', answers })} />
+    }
     case 'plan':
       return (
         <>
           <Markdown text={typeof decision.input.plan === 'string' ? decision.input.plan : ''} />
+          <FullInput input={decision.input} />
           <div className="btns">
             <button type="button" className="go" disabled={busy} onClick={() => allow()}>
               Approve

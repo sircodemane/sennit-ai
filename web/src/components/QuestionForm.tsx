@@ -29,7 +29,8 @@ export function questionsOf(input: Record<string, unknown>): Question[] {
 function answerOf(q: Question, c: Choice): string | null {
   if (c.picked.length === 0) return null
   const parts: string[] = []
-  for (const i of [...c.picked].sort((a, b) => a - b)) {
+  // Options in their listed order, then Other.
+  for (const i of [...c.picked].sort((a, b) => Number(a === OTHER) - Number(b === OTHER) || a - b)) {
     if (i === OTHER) {
       if (c.other.trim() === '') return null
       parts.push(c.other.trim())

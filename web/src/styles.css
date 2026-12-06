@@ -555,6 +555,12 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.decision-full-input .raw-input {
+  margin-top: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
 .decision-card .btns,
 .decision-deny {
   display: flex;
