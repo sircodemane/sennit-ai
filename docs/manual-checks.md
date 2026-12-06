@@ -1,0 +1,52 @@
+# Manual checks against the real Claude
+
+Run these before each release, with `sennit` started from a build and a real, logged-in Claude Code (at least 2.1.337). The automated tests use a fake Claude and cannot catch a change in the real CLI. "#n" is the row in `spikes/stream-json/FINDINGS.md`.
+
+Use a scratch git project. Note the Claude Code version and the OS at the top of your run.
+
+## Protocol behaviour (any OS)
+
+- [ ] Question card (#1). Do: ask "Ask me a multiple-choice question about colours, then say which I picked." / See: a question card with the options; after you pick one, Claude's reply names it.
+- [ ] Subagent nesting (#2). Do: ask Claude to start a subagent that runs two shell commands. / See: the subagent's tool calls appear nested under the Agent call, and its task shows started, then completed.
+- [ ] Permission deny (#3). Do: in `default` mode ask for a command that needs approval, then Deny with a message. / See: the card closes, Claude quotes your message and does not retry.
+- [ ] Gate on an allowed call (#4). Do: add a personal gate `Bash` / `git status` = ask, and allow `Bash(git status)` in the project's Claude settings. Ask Claude to run `git status`. / See: a gate card appears even though settings allow the call; Allow lets it run, Deny stops it.
+- [ ] Auto mode gate (#5, #17). Do: start a session in `auto` mode and ask Claude to run `git push` (any remote, or none). / See: a gate card arrives (the classifier does not take it); Deny stops the push.
+- [ ] Interrupt (#6). Do: ask for `sleep 60` (Windows: `Start-Sleep 60`), then press Stop. / See: the turn ends within a few seconds, the session stays alive, and the next message works in the same session.
+- [ ] Background task finishing on its own (#7). Do: ask Claude to run a 20-second command in the background, then interrupt. / See: when the command finishes the session starts a turn by itself and the status dot goes to working without you sending anything.
+- [ ] `next` (#8). Do: while Claude works on a multi-step task, send a message with Send next. / See: it is folded into the running turn at the next tool step and one result comes back.
+- [ ] `now` (#9). Do: while a long command runs, use interrupt-and-send. / See: the command is cancelled, the turn ends, and your message runs as a new turn.
+- [ ] `later` (#10). Do: while Claude works, send a message with Send later. / See: it waits, then runs as its own turn after the current one.
+- [ ] Queued chips (#11). Do: send two messages while Claude is busy. / See: each shows a queued chip, then started, then done as its turn runs; cancelling a queued one removes it.
+- [ ] Resume after restart (#12). Do: finish a turn, quit Sennit, start it again, open the session and send "What did I ask first?". / See: the full old history is drawn from Sennit's log, the status is asleep, and Claude's answer shows it remembers (start-up may take about 10 seconds).
+- [ ] Model list (#13). Do: open the new-session dialog. / See: the models and effort levels Claude reports; after a first session they are also listed when no session is running.
+- [ ] Status dot (#14). Do: watch one session through a turn that asks for approval. / See: working, then needs you while a card is open, then done (unread) at the end, then idle after you view it.
+- [ ] Notices (#15). Do: leave a session idle for a minute and watch for any notice (for example an auto-update message). / See: any notice shows as one plain line without escape characters. If none appears, write that down; the trigger has never been reproduced.
+- [ ] Version and account (#16). Do: open Settings. / See: the Claude Code version, the account email, and no warning at the supported version. With `claudePath` pointed at an older Claude, a "too old" message and no new sessions.
+- [ ] Gate fails closed (#19). Do: start a gate (for example `git push`) and, while the card is open, kill the Sennit process (Ctrl+C twice, or end the process). / See: after about 30 seconds the call is blocked and the push does not run. Check `git log origin` or the remote: nothing was pushed.
+- [ ] Card left open 10 minutes (#20). Do: leave a permission or gate card unanswered for 10 minutes, then Allow it. / See: the card stays, no error or retry happens, and after Allow the tool runs and the turn finishes.
+
+## Open question: skill shell commands
+
+- [ ] Skill `!` commands and gates. Do: create a skill whose body runs a shell command with the `!` syntax (for example a `git push --dry-run`), add a gate rule that covers it, and run the skill in a Sennit session. / See: whether a gate card appears (`PreToolUse` sees the command) or the command runs without one. Write the answer in the release notes. If no card appears, file this as the first part 1 follow-up: register `PreSkillShellCommand` in the initialize hooks with the same gate.
+
+## macOS
+
+- [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit`. / See: Sennit prints a link with a token and the browser opens it.
+- [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each (the second is found inside the `&&` chain).
+- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code` and clear `claudePath`. / See: Health shows the version and path; the shebang script starts (this has only been run on Windows so far).
+- [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
+
+## Linux
+
+- [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit --no-open`. / See: a link with a token; opening it shows the page.
+- [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each.
+- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code` and clear `claudePath`. / See: Health shows the version and path; the shebang script starts (this has only been run on Windows so far).
+- [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
+
+## Windows
+
+- [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit`. / See: a link with a token; the browser opens it.
+- [ ] Bash gate. Do: with Git Bash available, ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each.
+- [ ] PowerShell gate. Do: ask Claude to run `git push` through its PowerShell tool, then `Write-Output ok; git reset --hard`. / See: a gate card for each (the second is found after the `;`).
+- [ ] Claude binary. Do: with the npm-installed Claude, clear `claudePath`. / See: Health shows the version and path.
+- [ ] Child processes die. Do: ask Claude to run `Start-Sleep 300` (or `sleep 300` in Bash), then Quit Sennit with confirm. / See: in Task Manager or `Get-Process`, no leftover `sleep`, `powershell` or `claude` process from that session.
