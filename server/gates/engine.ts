@@ -3,11 +3,9 @@
 import type { GateAction, GateRule, GateVerdict } from '../../shared/types.ts';
 import { splitBash } from './split-bash.ts';
 import { splitPowerShell } from './split-powershell.ts';
+import { ruleKey, shellToolKind, toolKey } from '../../shared/tools.ts';
+import { PROGRAM_SUFFIXES, programName as program } from './tokenize.ts';
 import type { SimpleCommand, SplitResult, Unclear } from './tokenize.ts';
-
-import { SHELL_TOOLS } from './shell-tools.ts';
-
-export { SHELL_TOOLS };
 
 const ACTION_RANK: Record<GateAction, number> = { allow: 0, ask: 1, block: 2 };
 const UNCLEAR_RANK: Record<Unclear, number> = { no: 0, partial: 1, opaque: 2 };
@@ -17,13 +15,7 @@ function normalizePattern(p: string | undefined): string {
 }
 
 function isShellTool(toolName: string): boolean {
-  return Object.hasOwn(SHELL_TOOLS, toolName);
-}
-
-/** Lower-cased program name without directory or a `.exe`/`.cmd`/`.bat` suffix. */
-function program(text: string): string {
-  const base = text.slice(Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\')) + 1).toLowerCase();
-  return base.replace(/\.(exe|cmd|bat)$/, '');
+  return shellToolKind(toolName) !== undefined;
 }
 
 function isShortFlag(w: string): boolean {
@@ -54,20 +46,23 @@ export function matchesPattern(cmd: SimpleCommand, pattern: string): boolean {
 }
 
 export function effectiveRules(personal: GateRule[], project: GateRule[]): GateRule[] {
-  const key = (r: GateRule) => `${r.tool}\u0000${normalizePattern(r.pattern)}`;
-  const overridden = new Set(project.map(key));
-  return [...personal.filter((r) => !overridden.has(key(r))), ...project];
+  const overridden = new Set(project.map(ruleKey));
+  return [...personal.filter((r) => !overridden.has(ruleKey(r))), ...project];
 }
 
 function toolMatches(ruleTool: string, toolName: string): boolean {
-  if (ruleTool === toolName) return true;
-  if (ruleTool === 'shell') return isShellTool(toolName);
-  return ruleTool.endsWith('*') && toolName.startsWith(ruleTool.slice(0, -1));
+  const rule = toolKey(ruleTool);
+  const tool = toolKey(toolName);
+  if (rule === tool) return true;
+  if (rule === 'shell') return isShellTool(toolName);
+  return rule.endsWith('*') && tool.startsWith(rule.slice(0, -1));
 }
 
 function split(toolName: string, command: unknown): SplitResult {
+  // Monitor can watch something other than a command: no command means no shell command to match.
+  if (command === undefined && toolKey(toolName) === 'monitor') return { commands: [], unclear: 'no' };
   if (typeof command !== 'string') return { commands: [], unclear: 'opaque' };
-  const kind = SHELL_TOOLS[toolName];
+  const kind = shellToolKind(toolName);
   const results: SplitResult[] = [];
   if (kind !== 'powershell') results.push(splitBash(command));
   if (kind !== 'bash') results.push(splitPowerShell(command));
@@ -85,7 +80,7 @@ function escapeRegExp(s: string): string {
 function mentionsProgram(raw: string, pattern: string): boolean {
   const prog = program(normalizePattern(pattern).split(' ')[0] ?? '');
   if (!prog) return false;
-  const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(prog)}(?:\\.(?:exe|cmd|bat))?(?![A-Za-z0-9_-])`, 'i');
+  const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(prog)}(?:\\.(?:${PROGRAM_SUFFIXES.join('|')}))?(?![A-Za-z0-9_-])`, 'i');
   return re.test(raw);
 }
 

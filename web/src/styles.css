@@ -601,4 +601,5 @@ button:disabled {
 .settings-confirm, .settings-elsewhere { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .gate-rule { display: flex; gap: 8px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
 .gate-override { font-size: 0.85em; opacity: 0.8; }
+.gate-warning { font-size: 0.85em; color: #b45309; }
 .settings-actions { display: flex; gap: 12px; align-items: center; margin-top: 24px; }

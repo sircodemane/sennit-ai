@@ -1,0 +1,64 @@
+// The one list of shell tools, and how gate rule tool names compare. Used by the server (gate
+// engine, settings validation) and the web (rule editor, timeline).
+
+/** Tools that run shell commands, and which splitter(s) each one's command goes through. */
+export const SHELL_TOOLS: Readonly<Record<string, 'bash' | 'powershell' | 'both'>> = {
+  Bash: 'bash',
+  PowerShell: 'powershell',
+  Monitor: 'both',
+};
+
+/** Claude Code's built-in tool names, for the rule editor's "unknown tool" warning. */
+export const BUILTIN_TOOLS: readonly string[] = [
+  'Agent', 'AskUserQuestion', 'Bash', 'BashOutput', 'CronCreate', 'CronDelete', 'CronList', 'Edit', 'EnterPlanMode',
+  'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Glob', 'Grep', 'KillShell', 'ListAgents', 'LS', 'Monitor',
+  'MultiEdit', 'NotebookEdit', 'PowerShell', 'PushNotification', 'Read', 'RemoteTrigger', 'ScheduleWakeup',
+  'SendMessage', 'Skill', 'SlashCommand', 'Task', 'TaskOutput', 'TaskStop', 'TodoWrite', 'ToolSearch', 'WebFetch',
+  'WebSearch', 'Workflow', 'Write',
+];
+
+const isMcp = (name: string): boolean => name.toLowerCase().startsWith('mcp__');
+
+/**
+ * How a tool name compares: trimmed; MCP tool names (`mcp__…`) exactly as written, every other
+ * name (built-ins and the `shell` group) case-insensitively.
+ */
+export function toolKey(name: string): string {
+  const t = name.trim();
+  return isMcp(t) ? t : t.toLowerCase();
+}
+
+const SHELL_KIND = new Map(Object.entries(SHELL_TOOLS).map(([name, kind]) => [toolKey(name), kind]));
+
+/** Which splitter(s) a tool's command goes through, or undefined for a tool that runs no shell command. */
+export function shellToolKind(toolName: string): 'bash' | 'powershell' | 'both' | undefined {
+  return SHELL_KIND.get(toolKey(toolName));
+}
+
+/** A gate rule's `tool` that can carry a command pattern: the `shell` group or a shell tool name. */
+export function isShellRuleTool(tool: string): boolean {
+  return toolKey(tool) === 'shell' || shellToolKind(tool) !== undefined;
+}
+
+/**
+ * The identity a project rule overrides a personal rule by: the tool as it compares, plus the
+ * whitespace-normalized pattern. A pattern on a non-shell tool (parked in the editor) is ignored.
+ */
+export function ruleKey(r: { tool: string; pattern?: string }): string {
+  const pattern = isShellRuleTool(r.tool) ? (r.pattern ?? '').trim().replace(/\s+/g, ' ') : '';
+  return `${toolKey(r.tool)}\u0000${pattern}`;
+}
+
+const KNOWN = new Set(['shell', ...BUILTIN_TOOLS.map(toolKey)]);
+
+/** Is this a rule tool name that can match something: a built-in, `shell`, an MCP name, or a prefix of a built-in. */
+export function isKnownRuleTool(tool: string): boolean {
+  const key = toolKey(tool);
+  if (!key) return false;
+  if (isMcp(key)) return true;
+  if (key.endsWith('*')) {
+    const prefix = key.slice(0, -1);
+    return [...KNOWN].some((k) => k.startsWith(prefix));
+  }
+  return KNOWN.has(key);
+}

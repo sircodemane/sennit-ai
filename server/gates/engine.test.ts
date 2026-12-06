@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { effectiveRules, evaluateGate, matchesPattern } from './engine.ts';
-import { isShellRuleTool } from './shell-tools.ts';
+import { isShellRuleTool } from '../../shared/tools.ts';
 import type { GateRule } from '../../shared/types.ts';
 
 const r = (tool: string, action: GateRule['action'], pattern?: string): GateRule => ({
@@ -153,6 +153,62 @@ describe('matchesPattern', () => {
   it('.cmd and .bat suffixes', () => {
     expect(matchesPattern({ argv: ['/usr/bin/NPM.cmd', 'publish'] }, 'npm publish')).toBe(true);
     expect(matchesPattern({ argv: ['deploy.bat', 'prod'] }, 'deploy prod')).toBe(true);
+  });
+});
+
+describe('F2 rule tool names: trimmed, case-insensitive for built-ins and shell, exact for mcp__', () => {
+  it('a wrong-case or padded tool name still fires', () => {
+    expect(bash('ls', [r('bash', 'block')]).action).toBe('block');
+    expect(bash('ls', [r('BASH ', 'block')]).action).toBe('block');
+    expect(bash('ls', [r('Shell', 'block')]).action).toBe('block');
+    expect(bash('git push', [r(' SHELL', 'ask', 'git push')]).action).toBe('ask');
+    expect(bash('git push', [r('bash', 'ask', 'git push')]).action).toBe('ask');
+    expect(evaluateGate({ toolName: 'WebFetch', toolInput: {} }, [r('WebFetch ', 'block')]).action).toBe('block');
+    expect(evaluateGate({ toolName: 'WebFetch', toolInput: {} }, [r('webfetch', 'block')]).action).toBe('block');
+    expect(evaluateGate({ toolName: 'PowerShell', toolInput: { command: 'git push' } }, [r('powershell', 'ask', 'git push')]).action).toBe('ask');
+    expect(evaluateGate({ toolName: 'WebSearch', toolInput: {} }, [r('web*', 'ask')]).action).toBe('ask');
+  });
+  it('mcp__ names stay exact', () => {
+    const call = { toolName: 'mcp__github__create_issue', toolInput: {} };
+    expect(evaluateGate(call, [r('mcp__GitHub__create_issue', 'block')]).action).toBe('allow');
+    expect(evaluateGate(call, [r('MCP__github__create_issue', 'block')]).action).toBe('allow');
+    expect(evaluateGate(call, [r(' mcp__github__create_issue ', 'block')]).action).toBe('block');
+    expect(evaluateGate(call, [r('mcp__GitHub__*', 'block')]).action).toBe('allow');
+  });
+  it('a project rule overrides a personal one whatever the case of its tool', () => {
+    const rules = effectiveRules([r('shell', 'ask', 'git push')], [r('Shell', 'allow', 'git push')]);
+    expect(rules).toHaveLength(1);
+    expect(bash('git push', rules).action).toBe('allow');
+  });
+  it('isShellRuleTool is case-insensitive and trims', () => {
+    expect(isShellRuleTool('bash')).toBe(true);
+    expect(isShellRuleTool(' SHELL ')).toBe(true);
+    expect(isShellRuleTool('monitor')).toBe(true);
+    expect(isShellRuleTool('webfetch')).toBe(false);
+  });
+});
+
+describe('M2 Monitor without a command field', () => {
+  const monitor = (toolInput: unknown, rules: GateRule[]) => evaluateGate({ toolName: 'Monitor', toolInput }, rules);
+  it('matches no pattern rule and is not opaque', () => {
+    expect(monitor({ ws: { url: 'ws://x' }, description: 'd' }, starter)).toEqual({ action: 'allow' });
+  });
+  it('a pattern-less Monitor or shell rule still applies', () => {
+    expect(monitor({ description: 'd' }, [r('Monitor', 'block')]).action).toBe('block');
+    expect(monitor({ description: 'd' }, [r('shell', 'ask')]).action).toBe('ask');
+  });
+  it('a non-string command is still opaque, and Bash without a command still asks', () => {
+    expect(monitor({ command: 42 }, starter)).toMatchObject({ action: 'ask', unclear: true });
+    expect(evaluateGate({ toolName: 'Bash', toolInput: {} }, starter)).toMatchObject({ action: 'ask', unclear: true });
+  });
+});
+
+describe('M3 program names: the splitters and the engine strip the same suffixes', () => {
+  it('a shell or wrapper with .cmd/.bat/.com suffix is still seen through', () => {
+    expect(bash('bash.CMD -c "git push"', starter).action).toBe('ask');
+    expect(bash('sudo.com git push', starter).action).toBe('ask');
+    expect(bash('git.COM push', starter).action).toBe('ask');
+    expect(evaluateGate({ toolName: 'PowerShell', toolInput: { command: 'pwsh.cmd -c "git push"' } }, starter).action).toBe('ask');
   });
 });
 

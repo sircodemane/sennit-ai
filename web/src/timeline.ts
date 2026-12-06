@@ -1,3 +1,4 @@
+import { shellToolKind } from '../../shared/tools.ts'
 import type { EventEnvelope } from '../../shared/types.ts'
 
 export type QueueState = 'queued' | 'started' | 'done' | 'cancelled'
@@ -144,8 +145,6 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
   return top
 }
 
-/** Shell tools show their command; the server keeps the authoritative list in server/gates/shell-tools.ts. */
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor']
 const PATH_TOOLS = ['Read', 'Edit', 'Write']
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
@@ -154,7 +153,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 export function actionSummary(name: string, input: unknown): string {
   const o = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
   let s: string | undefined
-  if (SHELL_TOOLS.includes(name)) s = str(o.command)
+  if (shellToolKind(name)) s = str(o.command) // shell tools (shared/tools.ts) show their command
   else if (PATH_TOOLS.includes(name)) s = str(o.file_path) ?? str(o.path)
   else if (name === 'Agent') s = str(o.description)
   s ??= Object.values(o).find((v): v is string => typeof v === 'string')

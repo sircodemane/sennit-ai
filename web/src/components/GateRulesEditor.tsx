@@ -1,18 +1,12 @@
+import { isKnownRuleTool, isShellRuleTool, ruleKey, toolKey } from '../../../shared/tools.ts'
 import type { GateAction, GateRule } from '../../../shared/types.ts'
 
-// Mirrors server/gates/shell-tools.ts (SHELL_TOOLS keys plus the `shell` group); the web cannot import from server/.
-const SHELL_RULE_TOOLS = ['shell', 'Bash', 'PowerShell', 'Monitor']
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block']
 
 /** Rules as the server wants them: a pattern only on shell tools, and none when empty. */
 export function cleanRules(rules: GateRule[]): GateRule[] {
   return rules.map(({ pattern, ...rest }) => (isShellRuleTool(rest.tool) && (pattern ?? '').trim() ? { ...rest, pattern } : rest))
 }
-
-export const isShellRuleTool = (tool: string): boolean => SHELL_RULE_TOOLS.includes(tool)
-
-// Same key as effectiveRules in server/gates/engine.ts: tool plus whitespace-normalized pattern.
-const ruleKey = (r: GateRule): string => `${r.tool}\u0000${(r.pattern ?? '').trim().replace(/\s+/g, ' ')}`
 
 let counter = 0
 const newId = (): string =>
@@ -58,7 +52,10 @@ export function GateRulesEditor({
             Remove
           </button>
           {isShellRuleTool(rule.tool) && !(rule.pattern ?? '').trim() && (
-            <span className="gate-hint">No pattern: applies to every {rule.tool === 'shell' ? 'shell' : rule.tool} command.</span>
+            <span className="gate-hint">No pattern: applies to every {toolKey(rule.tool) === 'shell' ? 'shell' : rule.tool.trim()} command.</span>
+          )}
+          {rule.tool.trim() !== '' && !isKnownRuleTool(rule.tool) && (
+            <span className="gate-warning">Unknown tool: this rule may never match</span>
           )}
           {overridden.has(ruleKey(rule)) && <span className="gate-override">overrides your personal rule</span>}
         </div>

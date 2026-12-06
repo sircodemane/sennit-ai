@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
-import { isShellRuleTool, SHELL_TOOLS } from '../gates/shell-tools.ts';
+import { isShellRuleTool, SHELL_TOOLS } from '../../shared/tools.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
@@ -36,22 +36,23 @@ function validateRules(x: unknown, where: string): GateRule[] {
     const at = `${where}[${i}]`;
     if (!isObject(r)) throw new Error(`${at} must be an object`);
     if (typeof r.id !== 'string' || !r.id) throw new Error(`${at} needs an id`);
-    if (typeof r.tool !== 'string' || !r.tool) throw new Error(`${at} needs a tool`);
+    if (typeof r.tool !== 'string' || !r.tool.trim()) throw new Error(`${at} needs a tool`);
     if (!ACTIONS.includes(r.action as GateAction)) {
       throw new Error(`${at} has an unknown action: ${String(r.action)}`);
     }
+    const tool = r.tool.trim();
     if (r.pattern !== undefined) {
       if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);
       // An empty or whitespace-only pattern means no pattern (the rule applies to every call of the tool).
       if (r.pattern.trim() === '') {
         const { pattern: _empty, ...rest } = r;
-        return rest as GateRule;
+        return { ...rest, tool } as GateRule;
       }
-      if (!isShellRuleTool(r.tool)) {
+      if (!isShellRuleTool(tool)) {
         throw new Error(`${at} has a pattern, but only shell tools (shell, ${Object.keys(SHELL_TOOLS).join(', ')}) can have one`);
       }
     }
-    return r as GateRule;
+    return { ...r, tool } as GateRule;
   });
 }
 

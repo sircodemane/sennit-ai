@@ -2,8 +2,6 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isShellRuleTool } from './GateRulesEditor.tsx'
-import { isShellRuleTool as serverIsShellRuleTool } from '../../../server/gates/shell-tools.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import * as api from '../api.ts'
 import * as attention from '../attention.ts'
@@ -81,10 +79,54 @@ describe('SettingsPage', () => {
     expect(body.gates.personal[2].pattern).toBe('git rebase')
   })
 
-  it('keeps the web shell-tool list in step with the server', () => {
-    for (const t of ['shell', 'Bash', 'PowerShell', 'Monitor', 'WebFetch', 'Edit', 'Write', 'bash']) {
-      expect(isShellRuleTool(t)).toBe(serverIsShellRuleTool(t))
+  it('enables the pattern for a shell tool written in another case', async () => {
+    render(<SettingsPage />)
+    const personal = screen.getByRole('region', { name: 'Your tool gates' })
+    const tool = within(personal).getAllByLabelText('Tool')[0] as HTMLInputElement
+    const pattern = within(personal).getAllByLabelText('Pattern')[0] as HTMLInputElement
+    for (const name of ['bash', 'SHELL', ' powershell ']) {
+      await userEvent.clear(tool)
+      await userEvent.type(tool, name)
+      expect(pattern.disabled).toBe(false)
     }
+  })
+
+  it('warns about an unknown tool name without blocking Save', async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+    render(<SettingsPage />)
+    const personal = screen.getByRole('region', { name: 'Your tool gates' })
+    const tool = within(personal).getAllByLabelText('Tool')[0] as HTMLInputElement
+    const warning = 'Unknown tool: this rule may never match'
+    for (const known of ['webfetch', 'Edit', 'mcp__github__create_issue', 'mcp__github__*', 'Shell']) {
+      await userEvent.clear(tool)
+      await userEvent.type(tool, known)
+      expect(within(personal).queryByText(warning)).toBeNull()
+    }
+    await userEvent.clear(tool)
+    await userEvent.type(tool, 'Shel')
+    expect(within(personal).getByText(warning)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(post).toHaveBeenCalledTimes(1)
+    expect((post.mock.calls[0] as unknown as [string, Settings])[1].gates.personal[0].tool).toBe('Shel')
+  })
+
+  it('marks an override whatever the case of the tool, and ignores a parked pattern', async () => {
+    useSennit.setState({
+      settings: { ...makeSettings(), gates: { personal: [...makeSettings().gates.personal, { id: 'w', tool: 'WebFetch', action: 'block' }], projects: {} } },
+    })
+    render(<SettingsPage />)
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1')
+    const project = screen.getByRole('region', { name: 'Rules for Alpha' })
+    await userEvent.click(within(project).getByRole('button', { name: 'Add rule' }))
+    await userEvent.type(within(project).getByLabelText('Tool'), 'Shell')
+    await userEvent.type(within(project).getByLabelText('Pattern'), 'git push')
+    expect(within(project).getByText('overrides your personal rule')).toBeTruthy()
+    // Retype the tool as WebFetch: the pattern is parked, and the rule overrides the personal WebFetch rule.
+    const tool = within(project).getByLabelText('Tool')
+    await userEvent.clear(tool)
+    await userEvent.type(tool, 'webfetch')
+    expect((within(project).getByLabelText('Pattern') as HTMLInputElement).value).toBe('git push')
+    expect(within(project).getByText('overrides your personal rule')).toBeTruthy()
   })
 
   it('marks a project rule that overrides a personal one', async () => {

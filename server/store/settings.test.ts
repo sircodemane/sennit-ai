@@ -68,6 +68,21 @@ describe('validateSettings', () => {
     s.gates.personal = [{ id: 'a', tool: 'mcp__*', action: 'block' }];
     expect(() => validateSettings(s)).not.toThrow();
   });
+  it('trims tool names, and accepts a pattern on a shell tool written in another case', () => {
+    const s = defaultSettings();
+    s.gates.personal = [
+      { id: 'a', tool: 'WebFetch ', action: 'block' },
+      { id: 'b', tool: 'bash', pattern: 'git push', action: 'ask' },
+      { id: 'c', tool: ' Shell', pattern: 'rm -rf', action: 'block' },
+    ];
+    s.gates.projects = { p: [{ id: 'd', tool: '  mcp__github__create_issue ', action: 'ask' }] };
+    const out = validateSettings(s);
+    expect(out.gates.personal.map((r) => r.tool)).toEqual(['WebFetch', 'bash', 'Shell']);
+    expect(out.gates.personal[1].pattern).toBe('git push');
+    expect(out.gates.projects.p[0].tool).toBe('mcp__github__create_issue');
+    s.gates.personal = [{ id: 'e', tool: '   ', action: 'ask' }];
+    expect(() => validateSettings(s)).toThrow(/tool/);
+  });
   it('validates project rules too', () => {
     const s = defaultSettings();
     s.gates.projects = { p: [{ id: 'a', tool: 'Edit', pattern: 'x', action: 'ask' }] };

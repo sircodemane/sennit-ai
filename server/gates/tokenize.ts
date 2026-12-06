@@ -26,8 +26,15 @@ export function raise(result: SplitResult, level: Unclear): void {
   if (RANK[level] > RANK[result.unclear]) result.unclear = level;
 }
 
-/** Lower-cased program name without directory or `.exe`: `C:\x\Git.EXE` -> `git`. */
+/** Executable suffixes a program name is compared without (case-insensitive). */
+export const PROGRAM_SUFFIXES = ['exe', 'cmd', 'bat', 'com'];
+const SUFFIX = new RegExp(`\\.(?:${PROGRAM_SUFFIXES.join('|')})$`);
+
+/**
+ * Lower-cased program name without directory or an executable suffix: `C:\x\Git.EXE` -> `git`.
+ * The one helper for this: the splitters and the gate engine must agree on it.
+ */
 export function programName(text: string): string {
   const base = text.slice(Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\')) + 1).toLowerCase();
-  return base.endsWith('.exe') ? base.slice(0, -4) : base;
+  return base.replace(SUFFIX, '');
 }
