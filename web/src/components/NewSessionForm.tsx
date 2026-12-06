@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { ModelInfo, NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
 import { PERMISSION_MODES } from '../../../shared/types.ts'
-import { get, post } from '../api.ts'
+import { errorMessage, get, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 
@@ -10,7 +10,6 @@ type Worktree = { path: string; branch?: string }
 
 const FALLBACK_MODELS: ModelInfo[] = ['default', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, displayName: value }))
 const MODES = PERMISSION_MODES.filter((m) => (m as string) !== 'bypassPermissions')
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
   const settings = useSennit((s) => s.settings)
@@ -33,7 +32,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
     let current = true
     get<Worktree[]>(`/api/projects/${encodeURIComponent(project.id)}/worktrees`)
       .then((list) => current && list.length > 0 && setWorktrees(list))
-      .catch((err: unknown) => current && setError(`Could not list worktrees: ${message(err)}`))
+      .catch((err: unknown) => current && setError(`Could not list worktrees: ${errorMessage(err)}`))
     return () => {
       current = false
     }
@@ -58,7 +57,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
       selectSession(created.id)
       onDone()
     } catch (err) {
-      setError(message(err))
+      setError(errorMessage(err))
       setBusy(false)
     }
   }

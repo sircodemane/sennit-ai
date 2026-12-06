@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { post } from '../api.ts'
+import { errorMessage, post } from '../api.ts'
 
 export function AddProject() {
   const [open, setOpen] = useState(false)
@@ -31,7 +31,7 @@ export function AddProject() {
       await post('/api/projects', { path: path.trim() })
       close()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }

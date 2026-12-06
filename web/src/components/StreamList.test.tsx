@@ -100,14 +100,22 @@ describe('StreamList', () => {
 
   it('Quit with a 409 asks, then re-posts with confirm: true and shows the stopped state', async () => {
     useSennit.setState({ sessions: { a: session('a', { state: 'working' }), b: session('b', { state: 'working' }), c: session('c') } })
-    mockPost.mockRejectedValueOnce(new ApiError(409, 'Conflict'))
+    mockPost.mockRejectedValueOnce(new ApiError(409, 'Conflict', { working: 3 }))
     render(<StreamList />)
     await userEvent.click(screen.getByRole('button', { name: 'Quit' }))
     expect(mockPost).toHaveBeenCalledWith('/api/quit', {})
-    expect(screen.getByText('2 sessions are working. Stop them and quit?')).toBeTruthy()
+    expect(screen.getByText('3 sessions are working. Stop them and quit?')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Stop and quit' }))
     expect(mockPost).toHaveBeenLastCalledWith('/api/quit', { confirm: true })
     await waitFor(() => expect(useSennit.getState().stopped).toBe(true))
+  })
+
+  it('Quit falls back to the store count when the 409 has no count', async () => {
+    useSennit.setState({ sessions: { a: session('a', { state: 'working' }) } })
+    mockPost.mockRejectedValueOnce(new ApiError(409, 'Conflict'))
+    render(<StreamList />)
+    await userEvent.click(screen.getByRole('button', { name: 'Quit' }))
+    expect(screen.getByText('1 sessions are working. Stop them and quit?')).toBeTruthy()
   })
 
   it('Quit with nothing working just quits', async () => {

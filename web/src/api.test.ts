@@ -50,6 +50,12 @@ describe('get and post', () => {
     expect(err).toMatchObject({ status: 409, message: 'Already answered.' })
   })
 
+  it('keeps the parsed error body on the ApiError', async () => {
+    setToken('tok')
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(409, { working: 3 })))
+    await expect(post('/api/quit', {})).rejects.toMatchObject({ status: 409, body: { working: 3 } })
+  })
+
   it('falls back to the status text', async () => {
     setToken('tok')
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 502, statusText: 'Bad Gateway' })))

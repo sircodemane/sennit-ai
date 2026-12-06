@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { SessionSummary } from '../../../shared/types.ts'
-import { post } from '../api.ts'
+import { errorMessage, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 import { StatusDot } from './StatusDot.tsx'
@@ -23,7 +23,7 @@ export function SessionRow({ session }: { session: SessionSummary }) {
       await post(`/api/sessions/${encodeURIComponent(session.id)}/${path}`, body)
       setMode('view')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
   }
 

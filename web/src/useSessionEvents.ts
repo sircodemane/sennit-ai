@@ -17,6 +17,9 @@ export function useSessionEvents(id: string | null) {
     void loadEvents(id, (message) => setFailed({ id, message }))
   }, [id, loaded, error])
 
-  const retry = useCallback(() => setFailed(null), [])
+  // A stale error for another session must not come back when switching back to it.
+  useEffect(() => setFailed((f) => (f !== null && f.id !== id ? null : f)), [id])
+
+  const retry =useCallback(() => setFailed(null), [])
   return { events, error, retry }
 }

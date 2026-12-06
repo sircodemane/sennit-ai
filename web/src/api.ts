@@ -30,10 +30,13 @@ export function initToken(location: Location, storage: Storage): string | null {
 
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  /** The parsed JSON error body, when there was one (quit's 409 carries `{ working }`). */
+  readonly body?: unknown
+  constructor(status: number, message: string, body?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.body = body
   }
 }
 
@@ -47,17 +50,21 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
   const res = await fetch(path, init)
   if (!res.ok) {
     let message = res.statusText
+    let parsed: unknown
     try {
-      const parsed: unknown = await res.json()
+      parsed = await res.json()
       if (typeof parsed === 'object' && parsed !== null && 'error' in parsed && typeof parsed.error === 'string') message = parsed.error
     } catch {
       // not JSON: keep the status text
     }
-    throw new ApiError(res.status, message)
+    throw new ApiError(res.status, message, parsed)
   }
   const text = await res.text()
   return (text === '' ? undefined : JSON.parse(text)) as T
 }
+
+/** Message text of anything thrown. */
+export const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 export const get = <T>(path: string): Promise<T> => request<T>('GET', path)
 export const post = <T>(path: string, body?: unknown): Promise<T> => request<T>('POST', path, body)
