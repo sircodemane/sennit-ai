@@ -21,7 +21,15 @@ What changes:
 
 - The user first, then colleagues at work, each running Sennit on their own machine.
 - Colleagues' setups vary. Superpowers may not be installed. Sandboxes and permission settings may be strict. Sennit must never assume the user's own permissions.
-- Windows first (the user's machine). Colleagues may use macOS or Linux, so avoid Windows-only choices.
+- **Cross-platform from the start.** The user develops on Windows, but at work most people use macOS or Linux, and only a few use Windows. Design for all three equally; never treat macOS or Linux as an afterthought. Known traps:
+  - **Starting `claude`:** it is `claude.exe` on Windows. Resolve the binary per platform rather than spawning through a shell (the stream-json spike used `shell: true` on Windows as a shortcut).
+  - **Stopping sessions:** a session can have child processes. Killing a whole process tree differs per OS (process groups and signals on macOS and Linux, `taskkill /T` or job objects on Windows).
+  - **Tool gates must match every shell tool.** On Windows, Claude has a PowerShell tool as well as Bash (Git Bash). A gate on `git merge` has to catch it in both, with each shell's syntax.
+  - **Paths:** compare paths without caring about slash style or drive-letter case on Windows (the workstreams lead already has this rule). Use `path` functions; never build paths by hand.
+  - **The local store's location:** follow each OS's convention for app data (for example `~/Library/Application Support/` on macOS, `$XDG_DATA_HOME` on Linux, `%APPDATA%` on Windows) or one dot-folder in the home directory everywhere. Part 1 decides.
+  - **Line endings:** add `.gitattributes` (`* text=auto eol=lf`) so Windows checkouts don't produce noisy diffs.
+  - **Native dependencies:** avoid packages that need a compiler. This machine has none, and colleagues shouldn't need one either.
+  - **Tests:** run on macOS, Linux and Windows (CI matrix) once there is code.
 - Claude Code only for now. Build with other harnesses (Codex first) in mind: everything Claude-specific sits behind one agent-connection layer (see Decisions).
 - **Non-code artifacts stay local and uncommitted by default.** Specs, plans, tickets, test checklists, reviews, research and decisions go in a local store outside the repo, for example `~/.agent-dashboard/projects/<project>/` (name to be updated to Sennit). The user: "there's a lot of tension around AI generated artifacts in repos right now, and until we solve that, the best option is keep them out." It's a default, so it may become a per-project setting.
 - Tickets are local too. Tracker integrations (GitHub Issues, Jira) come later.
