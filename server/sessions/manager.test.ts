@@ -313,6 +313,54 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect((await h2.userFrames(0)).map((f) => f.message.content)).toEqual(['second'])
   })
 
+  describe('R11 extension: messages Claude had but never started', () => {
+    const queueEvents = (log: { event: { type: string } }[], id: string) =>
+      log.map((e) => e.event).filter((e) => e.type === 'user.queue' && (e as { id: string }).id === id).map((e) => (e as { queue: string }).queue)
+
+    it('a crash cancels, visibly, a message delivered to Claude but not started; the started one is left alone', async () => {
+      const h = await setup(['crash-midturn.json', 'turn.json'])
+      const created = await h.manager.create(h.request({ prompt: 'build it' }))
+      await waitFor(() => h.inbox.list()[0], 'decision')
+      const first = (await h.manager.events(created.id)).find((e) => e.event.type === 'user.message')!.event as { id: string }
+      const second = h.manager.send(created.id, 'and then this', 'later')
+      await waitFor(async () => (await h.userFrames(0)).some((f) => f.uuid === second), 'second delivered')
+      await h.manager.interrupt(created.id) // the fake crashes after the interrupt
+      await h.stateIs(created.id, 'error')
+      const log = await h.manager.events(created.id)
+      expect(queueEvents(log, second).at(-1)).toBe('cancelled')
+      expect(queueEvents(log, first.id)).not.toContain('cancelled')
+      expect(h.events).toContainEqual(expect.objectContaining({
+        type: 'session.event', sessionId: created.id, envelope: expect.objectContaining({ event: { type: 'user.queue', id: second, queue: 'cancelled' } }),
+      }))
+    })
+
+    it('a shutdown cancels, visibly, a message delivered to Claude but not started', async () => {
+      const h = await setup(['busy.json'])
+      const created = await h.manager.create(h.request({ prompt: 'a' }))
+      await h.stateIs(created.id, 'working')
+      const second = h.manager.send(created.id, 'b', 'next')
+      await waitFor(async () => (await h.userFrames(0)).some((f) => f.uuid === second), 'second delivered')
+      await h.manager.shutdown()
+
+      const h2 = await setup(['turn.json'], { home: h.home })
+      await h2.manager.load()
+      const log = await h2.manager.events(created.id)
+      expect(queueEvents(log, second)).toContain('cancelled')
+      const first = log.find((e) => e.event.type === 'user.message')!.event as { id: string }
+      expect(queueEvents(log, first.id)).not.toContain('cancelled')
+    })
+
+    it('a message that started is not cancelled when the session goes to sleep', async () => {
+      const h = await setup(['turn.json'])
+      const created = await h.manager.create(h.request({ prompt: 'a' }))
+      await h.stateIs(created.id, 'done_unread')
+      await h.manager.tick(Date.now() + 31 * MINUTE)
+      expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+      const log = await h.manager.events(created.id)
+      expect(log.some((e) => e.event.type === 'user.queue' && (e.event as { queue: string }).queue === 'cancelled')).toBe(false)
+    })
+  })
+
   it('counts working and needs_you sessions as working', async () => {
     const h = await setup(['busy.json', 'crash-midturn.json', 'turn.json'])
     const busy = await h.manager.create(h.request({ prompt: 'a' }))

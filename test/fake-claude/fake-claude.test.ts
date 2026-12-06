@@ -212,8 +212,8 @@ describe('fake claude', () => {
     });
   });
 
-  it('emits scripted command_lifecycle for the latest user uuid', async () => {
-    await withScenario([{ expect: 'user' }, { lifecycle: 'started' }, { lifecycle: 'completed' }], async (file) => {
+  it('reports queued on arrival, started when a step takes the message, and scripted lifecycle after', async () => {
+    await withScenario([{ expect: 'user' }, { lifecycle: 'completed' }], async (file) => {
       const p = run(fakeLaunch(file));
       p.init();
       p.send({ type: 'user', uuid: 'u7', message: { role: 'user', content: 'go' } });

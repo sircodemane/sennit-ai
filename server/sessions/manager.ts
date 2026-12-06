@@ -45,6 +45,8 @@ type Session = {
   starting?: Promise<void>
   /** Messages logged but not yet written to Claude, in order. */
   queue: Queued[]
+  /** Ids of messages written to the current Claude that it has not reported started (or finished) yet. */
+  unstarted: Set<string>
   claudeState?: ClaudeState
   backgroundTasks: number
   /** A turn finished since the session was last viewed (kept in meta, so it survives sleep and restart). */
@@ -281,7 +283,8 @@ export class SessionManager {
 
   /**
    * Messages still queued here are not re-sent after a restart (that could surprise the user hours later): they are
-   * logged as cancelled, so the conversation shows them as not sent, and the session is marked interrupted.
+   * logged as cancelled, so the conversation shows them as not sent, and the session is marked interrupted. So are
+   * messages Claude had but never started.
    */
   private async stopForShutdown(s: Session): Promise<void> {
     const busy = this.isBusy(s)
@@ -293,6 +296,7 @@ export class SessionManager {
       s.stopping = conn
       await conn.stop()
     }
+    this.cancelUnstarted(s) // normally done as Claude exits; this catches any left
     await s.metaWrite
     await s.log.close().catch(() => {}) // a failed flush was already reported through onError
   }
@@ -316,7 +320,7 @@ export class SessionManager {
 
   private track(log: SessionLog): Session {
     const s: Session = {
-      id: log.meta.id, log, queue: [], backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
+      id: log.meta.id, log, queue: [], unstarted: new Set(), backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
     }
     this.sessions.set(s.id, s)
@@ -397,10 +401,20 @@ export class SessionManager {
     if (!conn || s.starting || s.stopping === conn || s.queue.length > 0) return false
     try {
       conn.send(m.id, m.text, m.mode)
+      s.unstarted.add(m.id)
       return true
     } catch {
       return false // Claude just exited; its exit handler reports why
     }
+  }
+
+  /**
+   * Claude is gone: a message it had but never started will not run (R11 extension). Log it as cancelled, as for
+   * messages Sennit still holds at shutdown, so its chip does not stay queued forever.
+   */
+  private cancelUnstarted(s: Session): void {
+    for (const id of s.unstarted) this.record(s, { type: 'user.queue', id, queue: 'cancelled' })
+    s.unstarted.clear()
   }
 
   /** Start Claude unless a start is already in flight. Queued messages are written once it is ready. */
@@ -453,6 +467,7 @@ export class SessionManager {
       } catch {
         return // Claude died; the rest stay queued for the next send
       }
+      s.unstarted.add(m.id)
       s.queue.shift()
     }
   }
@@ -460,6 +475,7 @@ export class SessionManager {
   private onExit(s: Session, conn: ClaudeConnection, exit: { code: number | null; stderrTail: string }): void {
     if (s.conn !== conn) return
     s.conn = undefined
+    if (!s.removed) this.cancelUnstarted(s)
     const expected = s.stopping === conn
     if (expected) s.stopping = undefined
     s.claudeState = undefined
@@ -493,6 +509,9 @@ export class SessionManager {
           break
         case 'state':
           s.claudeState = e.state
+          break
+        case 'user.queue':
+          if (e.queue !== 'queued') s.unstarted.delete(e.id)
           break
         case 'background':
           s.backgroundTasks = e.tasks.length

@@ -7,7 +7,8 @@
 // the steps still run, so `[{ "sleep": 60000 }]` makes a CLI that hangs in start-up.
 //
 // Scenario steps run in order:
-//   { expect: 'user' | 'interrupt' }   wait for the next such frame. Interrupts are always answered
+//   { expect: 'user' | 'interrupt' }   wait for the next such frame (a user frame with a uuid gets command_lifecycle
+//        'queued' on arrival and 'started' when this step takes it). Interrupts are always answered
 //        { still_queued: [] } immediately on arrival; `expect: 'interrupt'` just waits until an
 //        interrupt has been received (earlier unconsumed ones count).
 //   { lifecycle: 'started'|'completed'|'cancelled' }  command_lifecycle for the latest user frame with a uuid
@@ -149,8 +150,11 @@ const requestId = (name) => {
 
 async function runSteps() {
   for (const step of scenario.steps) {
-    if (step.expect === 'user') await nextFrame('user')
-    else if (step.expect === 'interrupt') {
+    if (step.expect === 'user') {
+      // Taking a message is where the real CLI starts it.
+      const frame = await nextFrame('user')
+      if (frame.uuid) emit({ type: 'command_lifecycle', command_uuid: frame.uuid, state: 'started' })
+    } else if (step.expect === 'interrupt') {
       await nextFrame('interrupt')
     } else if (step.expect !== undefined) throw new Error(`unknown expect "${step.expect}"`)
     else if (step.emit) emit(step.emit)
