@@ -4,6 +4,13 @@
 
 import { MAX_DEPTH, programName, raise } from './tokenize.ts';
 import type { SplitResult, Word } from './tokenize.ts';
+import type { OptSpec } from './split-bash.ts';
+// Import cycle with split-bash.ts is deliberate: only function declarations are used, and only
+// after both modules have loaded (SHELLS is read inside functions, never at module load).
+import { SHELLS, parseBash, quoteJoin, shellArgs, stripOptions } from './split-bash.ts';
+
+const PS_SUDO: OptSpec = { short: 'D', flags: 'N', long: ['chdir'], longFlags: ['newwindow', 'disableinput', 'inline', 'help', 'version'] };
+const PS_WSL: OptSpec = { short: 'du', flags: 'e', long: ['distribution', 'user', 'cd', 'distribution-id'], longFlags: ['exec', 'system'] };
 
 export type { SimpleCommand, SplitResult } from './tokenize.ts';
 
@@ -365,14 +372,25 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
     }
     const rest = a.slice(1);
     const name = programName(p.text);
-    out.commands.push({ argv: a.map((w) => w.text) });
-    if (name === 'iex' || name === 'invoke-expression') {
+    if (name === 'sudo') {
+      a = stripOptions(rest, PS_SUDO, out); // Windows sudo
+      call = false;
+      continue;
+    }
+    const dynamicArgs = rest.some((w) => w.expands);
+    out.commands.push(dynamicArgs ? { argv: a.map((w) => w.text), dynamicArgs: true } : { argv: a.map((w) => w.text) });
+    if (SHELLS.has(name)) {
+      shellArgs(rest, piped, out, depth, false);
+    } else if (name === 'wsl') {
+      raise(out, 'partial');
+      parseBash(quoteJoin(stripOptions(rest, PS_WSL, out)), out, depth + 1);
+    } else if (name === 'iex' || name === 'invoke-expression') {
       raise(out, 'partial');
       parse(rest.map((w) => w.text).join(' '), out, depth + 1);
     } else if (DYNAMIC.has(name)) {
       raise(out, 'partial');
     } else if (POWERSHELLS.has(name)) {
-      powershell(rest, piped, out, depth);
+      powershellArgs(rest, piped, out, depth);
     } else if (name === 'cmd') {
       cmdExe(rest, out, depth);
     }
@@ -402,7 +420,7 @@ const PS_VALUE_OPTIONS: Array<[string, number]> = [
   ['psconsolefile', 2],
 ];
 
-function powershell(args: Word[], piped: boolean, out: SplitResult, depth: number): void {
+export function powershellArgs(args: Word[], piped: boolean, out: SplitResult, depth: number): void {
   let i = 0;
   while (i < args.length) {
     const t = args[i]!.text;
@@ -430,9 +448,12 @@ function powershell(args: Word[], piped: boolean, out: SplitResult, depth: numbe
 }
 
 /** `cmd /c ...`: a different syntax again, so never fully trusted; inner text is still scanned. */
-function cmdExe(args: Word[], out: SplitResult, depth: number): void {
-  const i = args.findIndex((w) => /^\/[ckr]$/i.test(w.text));
-  if (i < 0) return;
-  raise(out, 'partial');
-  parse(args.slice(i + 1).map((w) => w.text).join(' '), out, depth + 1);
+export function cmdExe(args: Word[], out: SplitResult, depth: number): void {
+  for (let i = 0; i < args.length; i++) {
+    const m = /^\/{1,2}[ckr](.*)$/is.exec(args[i]!.text); // /c, //c, /k, attached /cgit
+    if (!m) continue;
+    raise(out, 'partial');
+    parse([m[1]!, ...args.slice(i + 1).map((w) => w.text)].filter((s) => s !== '').join(' '), out, depth + 1);
+    return;
+  }
 }

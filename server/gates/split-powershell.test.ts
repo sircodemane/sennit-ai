@@ -8,6 +8,8 @@ type Row = {
   contains?: string[][];
   unclear?: 'no' | 'partial' | 'opaque';
   noProgram?: string[];
+  /** [program, expected dynamicArgs] checked on the last command with that program */
+  dynamic?: Array<[string, boolean]>;
 };
 
 const rows: Row[] = [
@@ -66,7 +68,7 @@ const rows: Row[] = [
   { name: 'assignment only', cmd: '$x = 5', exact: [['5']], unclear: 'no' },
   { name: 'expression statement is not unclear', cmd: '$x.Foo()', unclear: 'no' },
   { name: 'program with expansion', cmd: 'git$x push', unclear: 'partial', noProgram: ['git$x'] },
-  { name: 'variable in argument is fine', cmd: 'git push $remote', exact: [['git', 'push', '$remote']], unclear: 'no' },
+  { name: 'variable in argument is fine', cmd: 'git push $remote', exact: [['git', 'push', '$remote']], unclear: 'no', dynamic: [['git', true]] },
   { name: 'redirect dropped', cmd: 'git push 2>&1 > out.txt', exact: [['git', 'push']], unclear: 'no' },
 
   // dynamic execution
@@ -83,16 +85,37 @@ const rows: Row[] = [
   { name: 'piped into pwsh', cmd: 'echo x | pwsh', unclear: 'partial' },
   { name: 'cmd /c recurses', cmd: 'cmd /c "git push && dir"', unclear: 'partial', contains: [['git', 'push'], ['dir']] },
   { name: 'empty', cmd: '', exact: [], unclear: 'no' },
+
+  // review round 1: switching shells and sudo
+  { name: 'bash -c from PowerShell', cmd: 'bash -c "git push"', contains: [['git', 'push']] },
+  { name: 'bash.exe -c literal', cmd: "bash.exe -lc 'git push'", contains: [['git', 'push']] },
+  { name: 'bash -c with PowerShell expansion', cmd: 'bash -c "git $x"', unclear: 'partial' },
+  { name: 'wsl', cmd: 'wsl git push', contains: [['git', 'push']], unclear: 'partial' },
+  { name: 'wsl with options and bash -c', cmd: "wsl -d Ubuntu bash -c 'git push'", contains: [['git', 'push']], unclear: 'partial' },
+  { name: 'sudo', cmd: 'sudo git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'sudo --inline', cmd: 'sudo --inline git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'unknown sudo option', cmd: 'sudo -Z git push', unclear: 'partial' },
+  { name: 'piped into bash', cmd: 'echo x | bash', unclear: 'partial' },
+
+  // dynamicArgs (ruling R9)
+  { name: 'dynamic via variable', cmd: '$a = "push"; git $a', unclear: 'no', dynamic: [['git', true]] },
+  { name: 'dynamic via subexpression', cmd: 'git $(echo push)', dynamic: [['git', true]] },
+  { name: 'dynamic via splatting', cmd: 'git @args', dynamic: [['git', true]] },
+  { name: 'dynamic via dq variable', cmd: 'git "$a"', dynamic: [['git', true]] },
+  { name: 'single-quoted is not dynamic', cmd: "Write-Host '$X'", dynamic: [['Write-Host', false]] },
+  { name: 'escaped is not dynamic', cmd: 'Write-Host `$X', dynamic: [['Write-Host', false]] },
+  { name: 'plain is not dynamic', cmd: 'git push', dynamic: [['git', false]] },
 ];
 
 describe('splitPowerShell', () => {
-  it.each(rows)('$name: $cmd', ({ cmd, exact, contains, unclear, noProgram }) => {
+  it.each(rows)('$name: $cmd', ({ cmd, exact, contains, unclear, noProgram, dynamic }) => {
     const r = splitPowerShell(cmd);
     const argvs = r.commands.map((c) => c.argv);
     if (exact) expect(argvs).toEqual(exact);
     for (const want of contains ?? []) expect(argvs).toContainEqual(want);
     if (unclear) expect(r.unclear).toBe(unclear);
     for (const p of noProgram ?? []) expect(argvs.map((a) => a[0])).not.toContain(p);
+    for (const [prog, want] of dynamic ?? []) expect(Boolean(r.commands.findLast((c) => c.argv[0] === prog)?.dynamicArgs)).toBe(want);
   });
 
   it('keeps opaque as the worst level', () => {

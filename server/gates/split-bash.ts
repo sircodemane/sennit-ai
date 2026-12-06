@@ -4,31 +4,59 @@
 
 import { MAX_DEPTH, programName, raise } from './tokenize.ts';
 import type { SplitResult, Word } from './tokenize.ts';
+// Import cycle with split-powershell.ts is deliberate: only function declarations are used,
+// and only after both modules have loaded.
+import { cmdExe, powershellArgs } from './split-powershell.ts';
 
 export type { SimpleCommand, SplitResult } from './tokenize.ts';
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'fi', 'done', 'esac', '{', '}', '!']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
-type OptSpec = {
-  /** short options that take an argument (the rest of the cluster, or the next word) */
-  short: string;
-  /** long options that take an argument when not written `--opt=value` */
-  long: string[];
+export type OptSpec = {
+  /** short options that take a value (rest of the cluster, or the next word) */
+  short?: string;
+  /** short options that take none */
+  flags?: string;
+  /** long options that take a value when not written `--opt=value` (lower case) */
+  long?: string[];
+  /** long options that take none */
+  longFlags?: string[];
+  /** `-10` style numeric options */
+  digits?: boolean;
   bareDash?: boolean;
+  /** positional words to skip after the options (timeout DURATION, chrt PRIORITY, ...) */
+  positional?: number;
 };
 
 const WRAPPERS = new Map<string, OptSpec>([
-  ['sudo', { short: 'ughpCDRTrtU', long: ['user', 'group', 'host', 'prompt', 'close-from', 'chdir', 'chroot', 'role', 'type', 'other-user', 'command-timeout'] }],
-  ['env', { short: 'uCS', long: ['unset', 'chdir', 'split-string'], bareDash: true }],
-  ['command', { short: '', long: [] }],
-  ['builtin', { short: '', long: [] }],
-  ['exec', { short: 'a', long: [] }],
-  ['nohup', { short: '', long: [] }],
-  ['time', { short: 'fo', long: ['format', 'output'] }],
-  ['nice', { short: 'n', long: ['adjustment'] }],
-  ['xargs', { short: 'adEILnPsS', long: ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] }],
+  ['sudo', { short: 'ughpCDRTrtUac', flags: 'AbEeHiKklnPSsVvBN', long: ['user', 'group', 'host', 'prompt', 'close-from', 'chdir', 'chroot', 'role', 'type', 'other-user', 'command-timeout', 'login-class', 'auth-type'], longFlags: ['preserve-env', 'login', 'shell', 'non-interactive', 'stdin', 'set-home', 'background', 'askpass', 'reset-timestamp', 'remove-timestamp', 'list', 'validate', 'version', 'help', 'edit', 'preserve-groups', 'bell', 'login-class'] }],
+  ['doas', { short: 'uC', flags: 'nLs' }],
+  ['env', { short: 'uCSP', flags: 'i0v', long: ['unset', 'chdir', 'split-string'], longFlags: ['ignore-environment', 'null', 'debug', 'help', 'version'], bareDash: true }],
+  ['command', { flags: 'pvV' }],
+  ['builtin', {}],
+  ['exec', { short: 'a', flags: 'cl' }],
+  ['nohup', {}],
+  ['time', { short: 'fo', flags: 'apvqlhVb', long: ['format', 'output'], longFlags: ['append', 'portability', 'verbose', 'quiet', 'help', 'version'] }],
+  ['nice', { short: 'n', digits: true, long: ['adjustment'] }],
+  ['ionice', { short: 'cnpPu', flags: 't', long: ['class', 'classdata', 'pid', 'pgid', 'uid'], longFlags: ['ignore', 'help', 'version'] }],
+  ['chrt', { flags: 'bfiormRDvdaTe', positional: 1 }],
+  ['taskset', { flags: 'ac', positional: 1 }],
+  ['flock', { short: 'wEc', flags: 'sexunoF', long: ['timeout', 'conflict-exit-code', 'command'], longFlags: ['shared', 'exclusive', 'unlock', 'nonblock', 'nb', 'close', 'no-fork'], positional: 1 }],
+  ['setsid', { flags: 'cfw', longFlags: ['ctty', 'fork', 'wait'] }],
+  ['unbuffer', { flags: 'p' }],
+  ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
+  ['timeout', { short: 'sk', flags: 'fpv', long: ['signal', 'kill-after'], longFlags: ['foreground', 'preserve-status', 'verbose', 'help', 'version'], positional: 1 }],
+  [
+    'xargs',
+    {
+      short: 'adEIJLnPRsS',
+      flags: '0oprtxXveil',
+      long: ['arg-file', 'delimiter', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'],
+      longFlags: ['null', 'interactive', 'no-run-if-empty', 'verbose', 'exit', 'open-tty', 'show-limits', 'version', 'help', 'eof', 'replace', 'max-lines', 'max-replace'],
+    },
+  ],
 ]);
 
 export function splitBash(cmd: string): SplitResult {
@@ -159,7 +187,7 @@ function parse(src: string, out: SplitResult, depth: number): void {
         // subshell
         if (close < 0) raise(out, 'partial');
         parse(inner, out, depth + 1);
-      } else if (words.length === 1 && inner.trim() === '' && close >= 0) {
+      } else if ((words.length === 1 || words[0]?.text === 'function') && inner.trim() === '' && close >= 0) {
         words = []; // function definition `name()`: the body follows as a `{ ... }` group
       } else {
         if (close < 0) raise(out, 'partial');
@@ -442,8 +470,20 @@ function isAssignment(w: Word): boolean {
   return ASSIGNMENT.test(w.text);
 }
 
-/** Skip leading options of a wrapper; returns the words after them. */
-function stripOptions(args: Word[], spec: OptSpec, onOption?: (name: string, value: string | undefined) => void): Word[] {
+/**
+ * Skip a wrapper's leading options and positionals; returns the words after them. An option the
+ * spec does not list raises `partial`: it could swallow the next word and shift the program.
+ */
+export function stripOptions(
+  args: Word[],
+  spec: OptSpec,
+  out: SplitResult,
+  onOption?: (name: string, value: string | undefined) => void,
+): Word[] {
+  const short = spec.short ?? '';
+  const flags = spec.flags ?? '';
+  const long = spec.long ?? [];
+  const longFlags = spec.longFlags ?? [];
   let i = 0;
   while (i < args.length) {
     const t = args[i]!.text;
@@ -455,30 +495,60 @@ function stripOptions(args: Word[], spec: OptSpec, onOption?: (name: string, val
       i++;
     } else if (t.startsWith('--')) {
       const eq = t.indexOf('=');
-      const name = t.slice(2, eq < 0 ? undefined : eq);
+      const name = t.slice(2, eq < 0 ? undefined : eq).toLowerCase();
       i++;
-      if (eq >= 0) onOption?.(name, t.slice(eq + 1));
-      else if (spec.long.includes(name)) {
+      if (eq >= 0) {
+        if (!long.includes(name) && !longFlags.includes(name)) raise(out, 'partial');
+        onOption?.(name, t.slice(eq + 1));
+      } else if (long.includes(name)) {
         onOption?.(name, args[i]?.text);
         i++;
-      }
+      } else if (!longFlags.includes(name)) raise(out, 'partial');
     } else if (t.length > 1 && t.startsWith('-')) {
       i++;
+      if (spec.digits && /^-\d+$/.test(t)) continue;
       for (let k = 1; k < t.length; k++) {
-        if (!spec.short.includes(t[k]!)) continue;
-        if (k === t.length - 1) {
-          onOption?.(t[k]!, args[i]?.text);
-          i++;
-        } else onOption?.(t[k]!, t.slice(k + 1));
-        break;
+        const ch = t[k]!;
+        if (short.includes(ch)) {
+          if (k === t.length - 1) {
+            onOption?.(ch, args[i]?.text);
+            i++;
+          } else onOption?.(ch, t.slice(k + 1));
+          break;
+        }
+        if (!flags.includes(ch)) raise(out, 'partial');
       }
     } else break;
   }
-  return args.slice(i);
+  return args.slice(Math.min(args.length, i + (spec.positional ?? 0)));
+}
+
+/** Run the text of a `-c` style argument as a command line; an expansion inside makes it partial. */
+function literalCommand(w: Word | undefined, out: SplitResult, depth: number): void {
+  if (!w) return;
+  if (w.expands) raise(out, 'partial');
+  parse(w.text, out, depth + 1);
+}
+
+/** Rebuild a command line from words, re-quoting the ones that need it (expansions stay live). */
+export function quoteJoin(words: Word[]): string {
+  return words
+    .map((w) => (w.expands || /^[\w@%+=:,./-]+$/.test(w.text) ? w.text : `'${w.text.replace(/'/g, `'\\''`)}'`))
+    .join(' ');
+}
+
+function emit(argv: Word[], out: SplitResult, dynamic: boolean): void {
+  const dynamicArgs = dynamic || argv.slice(1).some((w) => w.expands);
+  out.commands.push(dynamicArgs ? { argv: argv.map((w) => w.text), dynamicArgs: true } : { argv: argv.map((w) => w.text) });
+}
+
+export function parseBash(src: string, out: SplitResult, depth: number): void {
+  parse(src, out, depth);
 }
 
 function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult, depth: number): void {
   let a = words;
+  let dynamic = false; // arguments will also come from stdin (xargs)
   for (let guard = 0; guard < 64; guard++) {
     while (a.length && isAssignment(a[0]!)) a = a.slice(1);
     if (!a.length) return;
@@ -492,33 +562,98 @@ function command(words: Word[], piped: boolean, stdin: boolean, out: SplitResult
       a = rest;
       continue;
     }
+    if (p.text === 'function') {
+      a = rest.slice(1); // drop the keyword and the function name; the `{ ... }` body follows
+      continue;
+    }
     const name = programName(p.text);
     const wrapper = WRAPPERS.get(name);
     if (wrapper) {
-      a = stripOptions(rest, wrapper, (opt, value) => {
-        if (name !== 'env' || (opt !== 'S' && opt !== 'split-string')) return;
-        raise(out, 'partial');
-        if (value) parse(value, out, depth + 1);
+      a = stripOptions(rest, wrapper, out, (opt, value) => {
+        if (name === 'env' && (opt === 'S' || opt === 'split-string')) {
+          raise(out, 'partial');
+          if (value) parse(value, out, depth + 1);
+        }
+        if (name === 'flock' && opt === 'c') literalCommand(value === undefined ? undefined : { text: value, expands: false, quoted: true, lead: '' }, out, depth);
       });
+      if (name === 'xargs') dynamic = true;
+      if (name === 'flock' && (a[0]?.text === '-c' || a[0]?.text === '--command')) {
+        literalCommand(a[1], out, depth);
+        return;
+      }
       continue;
     }
-    out.commands.push({ argv: a.map((w) => w.text) });
-    if (name === 'eval') {
-      raise(out, 'partial');
-      parse(rest.map((w) => w.text).join(' '), out, depth + 1);
-    } else if (SHELLS.has(name)) {
-      shell(rest, piped || stdin, out, depth);
+    emit(a, out, dynamic);
+    switch (name) {
+      case 'eval':
+        raise(out, 'partial');
+        parse(rest.map((w) => w.text).join(' '), out, depth + 1);
+        break;
+      case 'su': {
+        for (let k = 0; k < rest.length; k++) {
+          const t = rest[k]!.text;
+          if (t === '-c' || t === '--command') literalCommand(rest[k + 1], out, depth);
+          else if (t.startsWith('--command=')) literalCommand({ ...rest[k]!, text: t.slice(10) }, out, depth);
+          else if (t.startsWith('-c') && !t.startsWith('--') && t.length > 2) literalCommand({ ...rest[k]!, text: t.slice(2) }, out, depth);
+          else continue;
+          break;
+        }
+        break;
+      }
+      case 'watch': {
+        raise(out, 'partial');
+        const body = stripOptions(rest, { short: 'n', flags: 'bcdeghpqtvx', long: ['interval'], longFlags: ['beep', 'color', 'differences', 'errexit', 'exec', 'help', 'no-color', 'no-title', 'precise', 'chgexit', 'equexit', 'version'] }, out);
+        parse(body.map((w) => w.text).join(' '), out, depth + 1);
+        break;
+      }
+      case 'find': {
+        for (let k = 0; k < rest.length; k++) {
+          if (!/^-(exec|execdir|ok|okdir)$/.test(rest[k]!.text)) continue;
+          let e = k + 1;
+          while (e < rest.length && rest[e]!.text !== ';' && rest[e]!.text !== '+') e++;
+          raise(out, 'partial');
+          command(rest.slice(k + 1, e), false, false, out, depth + 1);
+          k = e;
+        }
+        break;
+      }
+      case 'ssh': {
+        const remote = stripOptions(rest, { short: 'bcDEeFIiJLlmOopQRSWw', flags: '1246AaCfGgKkMNnqsTtVvXxYy', positional: 1 }, out);
+        if (remote.length) {
+          raise(out, 'partial');
+          parse(remote.map((w) => w.text).join(' '), out, depth + 1);
+        }
+        break;
+      }
+      case 'powershell':
+      case 'pwsh':
+        powershellArgs(rest, piped, out, depth);
+        break;
+      case 'cmd':
+        cmdExe(rest, out, depth);
+        break;
+      case 'source':
+        shellArgs(rest, piped || stdin, out, depth, true);
+        break;
+      default:
+        if (p.text === '.') shellArgs(rest, piped || stdin, out, depth, true);
+        else if (SHELLS.has(name)) shellArgs(rest, piped || stdin, out, depth, false);
     }
     return;
   }
   raise(out, 'partial'); // wrapper chain longer than any sane command
 }
 
-/** `bash -c '<literal>'` recurses; a shell fed from a pipe or heredoc is opaque to us. */
-function shell(args: Word[], fedStdin: boolean, out: SplitResult, depth: number): void {
+const stdinLike = (w: Word | undefined): boolean => !!w && (/^(<\(|\/dev\/stdin$|\/dev\/fd\/)/.test(w.text) || w.text === '-');
+
+/**
+ * `bash -c '<literal>'` recurses. A shell (or `source`) whose script comes from stdin, a pipe,
+ * a heredoc or a process substitution is opaque to us, so it is partial.
+ */
+export function shellArgs(args: Word[], fedStdin: boolean, out: SplitResult, depth: number, isSource: boolean): void {
   let i = 0;
   let hasC = false;
-  while (i < args.length) {
+  while (i < args.length && !isSource) {
     const t = args[i]!.text;
     if (t === '--') {
       i++;
@@ -532,11 +667,8 @@ function shell(args: Word[], fedStdin: boolean, out: SplitResult, depth: number)
     } else break;
   }
   if (!hasC) {
-    if (fedStdin) raise(out, 'partial');
+    if (fedStdin || stdinLike(args[i])) raise(out, 'partial');
     return;
   }
-  const literal = args[i];
-  if (!literal) return;
-  if (literal.expands) raise(out, 'partial');
-  parse(literal.text, out, depth + 1);
+  literalCommand(args[i], out, depth);
 }

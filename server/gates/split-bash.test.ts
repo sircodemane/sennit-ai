@@ -11,6 +11,8 @@ type Row = {
   unclear?: 'no' | 'partial' | 'opaque';
   /** programs that must not appear */
   noProgram?: string[];
+  /** [program, expected dynamicArgs] checked on the last command with that program */
+  dynamic?: Array<[string, boolean]>;
 };
 
 const rows: Row[] = [
@@ -100,16 +102,72 @@ const rows: Row[] = [
   { name: 'array assignment is one word', cmd: 'a=(x y) git push', exact: [['git', 'push']], unclear: 'no' },
   { name: 'brace expansion in program', cmd: '{git,gitk} push', unclear: 'partial', noProgram: ['{git,gitk}'] },
   { name: 'empty', cmd: '', exact: [], unclear: 'no' },
+
+  // review round 1: function definitions
+  { name: 'function keyword', cmd: 'function f { git push; }', contains: [['git', 'push']] },
+  { name: 'function keyword with parens', cmd: 'function f() { git push; }', contains: [['git', 'push']] },
+  { name: 'function without keyword', cmd: 'f() { git push; }', contains: [['git', 'push']] },
+
+  // stdin-fed shells
+  { name: 'source /dev/stdin heredoc', cmd: 'source /dev/stdin <<EOF\ngit push\nEOF', unclear: 'partial' },
+  { name: 'bash process substitution', cmd: 'bash <(echo "git push")', unclear: 'partial' },
+  { name: 'dot process substitution', cmd: '. <(echo git push)', unclear: 'partial' },
+  { name: 'sh /dev/stdin', cmd: 'sh /dev/stdin', unclear: 'partial' },
+  { name: 'source file is fine', cmd: 'source ./env.sh', unclear: 'no' },
+
+  // switching shells
+  { name: 'powershell encoded from bash', cmd: 'powershell.exe -NoProfile -EncodedCommand ZwBpAHQA', unclear: 'opaque' },
+  { name: 'powershell -Command from bash', cmd: 'powershell -Command "git push"', contains: [['git', 'push']] },
+  { name: 'pwsh path from bash', cmd: "/usr/bin/pwsh -c 'git push'", contains: [['git', 'push']] },
+  { name: 'cmd //c', cmd: 'cmd //c git push', unclear: 'partial', contains: [['git', 'push']] },
+  { name: 'cmd /c attached', cmd: 'cmd.exe /cgit push', unclear: 'partial', contains: [['git', 'push']] },
+
+  // wrapper table
+  { name: 'timeout', cmd: 'timeout 60 git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'timeout options', cmd: 'timeout -s KILL -k 5 60 git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'doas', cmd: 'doas git push', exact: [['git', 'push']] },
+  { name: 'stdbuf', cmd: 'stdbuf -oL git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'ionice', cmd: 'ionice -c 3 git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'chrt', cmd: 'chrt -f 10 git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'taskset', cmd: 'taskset -c 0 git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'flock', cmd: 'flock -n /tmp/l git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'flock -c', cmd: "flock /tmp/l -c 'git push'", contains: [['git', 'push']] },
+  { name: 'setsid', cmd: 'setsid git push', exact: [['git', 'push']] },
+  { name: 'unbuffer', cmd: 'unbuffer git push', exact: [['git', 'push']] },
+  { name: 'su -c', cmd: 'su -c "git push" root', contains: [['git', 'push']], unclear: 'no' },
+  { name: 'su -c expansion', cmd: 'su -c "git $X"', unclear: 'partial' },
+  { name: 'watch', cmd: 'watch -n 5 git push', contains: [['git', 'push']], unclear: 'partial' },
+  { name: 'find -exec', cmd: 'find . -exec git push {} \\;', contains: [['git', 'push', '{}']], unclear: 'partial' },
+  { name: 'find -execdir +', cmd: 'find . -execdir git push {} +', contains: [['git', 'push', '{}']], unclear: 'partial' },
+  { name: 'ssh', cmd: 'ssh host git push', contains: [['git', 'push']], unclear: 'partial' },
+  { name: 'ssh with options', cmd: 'ssh -p 22 -o BatchMode=yes user@host "git push"', contains: [['git', 'push']], unclear: 'partial' },
+  { name: 'env -P value option', cmd: 'env -P /usr/bin git push', exact: [['git', 'push']], unclear: 'no' },
+  { name: 'xargs -J', cmd: 'xargs -J % git push %', contains: [['git', 'push', '%']], noProgram: ['%'] },
+  { name: 'sudo -a/-c value options', cmd: 'sudo -a style -c class git push', exact: [['git', 'push']] },
+  { name: 'unknown wrapper option is partial', cmd: 'timeout --bogus 5 git push', unclear: 'partial' },
+  { name: 'unknown sudo flag is partial', cmd: 'sudo -Z git push', unclear: 'partial' },
+
+  // dynamicArgs (ruling R9)
+  { name: 'dynamic via variable', cmd: 'X=push; git $X', unclear: 'no', dynamic: [['git', true]] },
+  { name: 'dynamic via substitution', cmd: 'git $(echo push)', dynamic: [['git', true]] },
+  { name: 'dynamic via "$@"', cmd: 'f() { git "$@"; }', dynamic: [['git', true]] },
+  { name: 'dynamic via xargs stdin', cmd: 'echo push | xargs git', contains: [['git']], dynamic: [['git', true]], unclear: 'no' },
+  { name: 'dynamic via braces var', cmd: 'git ${X}', dynamic: [['git', true]] },
+  { name: 'dynamic via arithmetic', cmd: 'git $((1+2))', dynamic: [['git', true]] },
+  { name: 'single-quoted is not dynamic', cmd: "echo '$X'", dynamic: [['echo', false]] },
+  { name: 'escaped is not dynamic', cmd: 'echo \\$X', dynamic: [['echo', false]] },
+  { name: 'plain is not dynamic', cmd: 'git push', dynamic: [['git', false]] },
 ];
 
 describe('splitBash', () => {
-  it.each(rows)('$name: $cmd', ({ cmd, exact, contains, unclear, noProgram }) => {
+  it.each(rows)('$name: $cmd', ({ cmd, exact, contains, unclear, noProgram, dynamic }) => {
     const r = splitBash(cmd);
     const argvs = r.commands.map((c) => c.argv);
     if (exact) expect(argvs).toEqual(exact);
     for (const want of contains ?? []) expect(argvs).toContainEqual(want);
     if (unclear) expect(r.unclear).toBe(unclear);
     for (const p of noProgram ?? []) expect(argvs.map((a) => a[0])).not.toContain(p);
+    for (const [prog, want] of dynamic ?? []) expect(Boolean(r.commands.findLast((c) => c.argv[0] === prog)?.dynamicArgs)).toBe(want);
   });
 
   it('takes the worst unclear seen in recursion', () => {

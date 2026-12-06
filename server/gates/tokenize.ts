@@ -1,7 +1,12 @@
 // Shared types and tiny helpers for the shell splitters. The two splitters keep their own
 // scanning rules (quoting, escapes and operators differ); only these are common.
 
-export type SimpleCommand = { argv: string[] };
+/**
+ * `dynamicArgs` is set when some argument is only known at run time: an unquoted expansion in a
+ * non-program word, or arguments supplied on stdin (xargs). It does not raise `unclear`; the gate
+ * engine treats a rule-matching program with `dynamicArgs` as an ask for that rule.
+ */
+export type SimpleCommand = { argv: string[]; dynamicArgs?: true };
 export type Unclear = 'no' | 'partial' | 'opaque';
 export type SplitResult = { commands: SimpleCommand[]; unclear: Unclear };
 
