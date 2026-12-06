@@ -1,0 +1,127 @@
+import path from 'node:path'
+import type { Health, Settings } from '../shared/types.ts'
+import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
+import { computeHealth } from './health.ts'
+import type { App } from './http/routes.ts'
+import { startHttpServer } from './http/server.ts'
+import { SseHub } from './http/sse.ts'
+import { Inbox } from './sessions/inbox.ts'
+import { SessionManager } from './sessions/manager.ts'
+import type { SessionManagerDeps } from './sessions/manager.ts'
+import { ProjectStore } from './store/projects.ts'
+import { loadSettings, saveSettings, validateSettings } from './store/settings.ts'
+
+const TICK_MS = 60_000
+
+export type SennitOptions = {
+  home: string
+  port: number
+  token: string
+  staticDir: string | null
+  devOrigin?: string
+  /** How to run `claude`. Default: what `resolveClaude(settings.claudePath)` finds, or its error text as the error. */
+  claudeCommand?: SessionManagerDeps['claudeCommand']
+  /** Finds `claude` for the health check and the default `claudeCommand`. Tests pass a fake so the real one never runs. */
+  resolveClaude?: typeof defaultResolveClaude
+  /**
+   * Runs once the server listens, before any stored session is read (cli.ts claims server.json here, so a second
+   * Sennit never touches the store). If it rejects, the server is closed and createSennit rejects with the same error.
+   */
+  beforeLoad?: (port: number) => Promise<void>
+  /** What `POST /api/quit` does, after replying. Default: `shutdown()`. cli.ts passes its full shutdown and exit. */
+  onQuit?: () => void
+}
+
+export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
+
+async function loadValidSettings(home: string): Promise<Settings> {
+  const settings = await loadSettings(home)
+  try {
+    return validateSettings(settings)
+  } catch (err) {
+    throw new Error(`The settings in ${path.join(home, 'settings.json')} are not valid: ${(err as Error).message}`)
+  }
+}
+
+/** Join the store, the session manager, the inbox, the event hub and the HTTP server into one running Sennit. */
+export async function createSennit(opts: SennitOptions): Promise<Sennit> {
+  const { home } = opts
+  const resolve = opts.resolveClaude ?? defaultResolveClaude
+  let settings = await loadValidSettings(home)
+  const projects = await ProjectStore.load(home)
+  const inbox = new Inbox()
+  // Replaced before the link is printed: nobody can connect before then without the token.
+  let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
+
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health }))
+  const manager: SessionManager = new SessionManager({
+    home,
+    projects,
+    settings: () => settings,
+    saveCache: async (cache) => {
+      settings.cache = cache
+      await saveSettings(home, settings)
+      hub.broadcast({ type: 'settings', settings })
+    },
+    claudeCommand: opts.claudeCommand ?? (async () => {
+      const found = await resolve(settings.claudePath)
+      if ('error' in found) throw new Error(found.error)
+      return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
+    }),
+    inbox,
+    broadcast: (e) => hub.broadcast(e),
+  })
+
+  let tick: NodeJS.Timeout | undefined
+  let stopping: Promise<void> | undefined
+  const shutdown = (): Promise<void> => {
+    stopping ??= (async () => {
+      clearInterval(tick)
+      try {
+        await manager.shutdown()
+      } finally {
+        await server.close() // also closes the event streams and every open connection
+      }
+    })()
+    return stopping
+  }
+
+  const app: App = {
+    manager,
+    projects,
+    inbox,
+    hub,
+    getSettings: () => settings,
+    // The route has validated the body already and broadcasts `settings` after this resolves.
+    setSettings: async (s) => {
+      const valid = validateSettings(s)
+      await saveSettings(home, valid)
+      settings = valid
+    },
+    // The route broadcasts `health` after this resolves.
+    refreshHealth: async () => {
+      health = await computeHealth({ home, settings, resolve })
+      return health
+    },
+    quit: () => {
+      if (opts.onQuit) opts.onQuit()
+      else void shutdown().catch((err: unknown) => console.error('Sennit could not shut down cleanly:', err))
+    },
+  }
+
+  const server = await startHttpServer({ port: opts.port, token: opts.token, staticDir: opts.staticDir, devOrigin: opts.devOrigin, app })
+  try {
+    await opts.beforeLoad?.(server.port)
+    await manager.load()
+    health = await computeHealth({ home, settings, resolve })
+    tick = setInterval(() => {
+      manager.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
+    }, TICK_MS)
+    tick.unref()
+  } catch (err) {
+    await shutdown().catch(() => {})
+    throw err
+  }
+
+  return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager, shutdown }
+}

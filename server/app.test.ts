@@ -1,0 +1,182 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ServerEvent, Snapshot } from '../shared/types.ts'
+import { tmpHome } from '../test/helpers.ts'
+import { createSennit } from './app.ts'
+import type { ResolvedClaude } from './claude/binary.ts'
+
+const TOKEN = 'app-test-token'
+const FAKE: ResolvedClaude = { command: 'fake-claude', version: '2.1.337' }
+
+let home: string
+let cleanup: () => Promise<void>
+const running: { shutdown(): Promise<void> }[] = []
+
+beforeEach(async () => {
+  const tmp = await tmpHome()
+  home = tmp.dir
+  cleanup = tmp.cleanup
+})
+afterEach(async () => {
+  for (const s of running.splice(0)) await s.shutdown()
+  await cleanup()
+})
+
+async function start(extra: Partial<Parameters<typeof createSennit>[0]> = {}) {
+  const sennit = await createSennit({ home, port: 0, token: TOKEN, staticDir: null, resolveClaude: async () => FAKE, ...extra })
+  running.push(sennit)
+  return sennit
+}
+
+async function post(port: number, route: string, body: unknown) {
+  const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-sennit-token': TOKEN },
+    body: JSON.stringify(body),
+  })
+  return { status: res.status, body: (await res.json()) as any }
+}
+
+/** The snapshot an event stream opens with. */
+async function snapshot(port: number): Promise<Snapshot> {
+  const abort = new AbortController()
+  const res = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { 'x-sennit-token': TOKEN }, signal: abort.signal })
+  const decoder = new TextDecoder()
+  let buf = ''
+  try {
+    for await (const chunk of res.body!) {
+      buf += decoder.decode(chunk, { stream: true })
+      const line = buf.split('\n').find((l) => l.startsWith('data: '))
+      if (line && buf.includes('\n\n', buf.indexOf(line))) {
+        const e = JSON.parse(line.slice(6)) as ServerEvent
+        if (e.type === 'snapshot') return e.snapshot
+      }
+    }
+  } finally {
+    abort.abort()
+  }
+  throw new Error('no snapshot')
+}
+
+const waitFor = async <T>(get: () => T | undefined, what: string): Promise<T> => {
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    const v = get()
+    if (v !== undefined) return v
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+describe('createSennit', () => {
+  it('listens on 127.0.0.1 and gives the page link with the token', async () => {
+    const sennit = await start()
+    expect(sennit.port).toBeGreaterThan(0)
+    expect(sennit.url).toBe(`http://127.0.0.1:${sennit.port}/?t=${TOKEN}`)
+  })
+
+  it('serves a snapshot with the settings and the health computed at start', async () => {
+    const sennit = await start()
+    const snap = await snapshot(sennit.port)
+    expect(snap.health.claude).toMatchObject({ status: 'ok', path: 'fake-claude', version: '2.1.337' })
+    expect(snap.health.store).toEqual({ path: home, writable: true })
+    expect(snap.settings.sleepAfterMinutes).toBe(30)
+    expect(snap.sessions).toEqual([])
+  })
+
+  it('runs beforeLoad with the listening port; if it rejects, closes the server and rejects the same way', async () => {
+    let seenPort = 0
+    const refused = new Error('another Sennit is running')
+    const p = createSennit({
+      home, port: 0, token: TOKEN, staticDir: null, resolveClaude: async () => FAKE,
+      beforeLoad: async (port) => {
+        seenPort = port
+        const res = await fetch(`http://127.0.0.1:${port}/api/events`) // no token: refused, but answered
+        expect(res.status).toBe(401)
+        throw refused
+      },
+    })
+    await expect(p).rejects.toBe(refused)
+    expect(seenPort).toBeGreaterThan(0)
+    await expect(fetch(`http://127.0.0.1:${seenPort}/`)).rejects.toThrow()
+  })
+
+  it('loads stored sessions', async () => {
+    const projectDir = path.join(home, 'project')
+    await fs.mkdir(projectDir)
+    const first = await start()
+    const project = await post(first.port, '/api/projects', { path: projectDir })
+    const created = await post(first.port, '/api/sessions', {
+      projectId: project.body.id, cwd: projectDir, model: 'm', permissionMode: 'default',
+    })
+    expect(created.status).toBe(200)
+    await first.shutdown()
+
+    const second = await start()
+    expect(second.manager.list().map((s) => s.id)).toEqual([created.body.id])
+  })
+
+  it('saves settings posted to /api/settings and uses them from then on', async () => {
+    const sennit = await start()
+    const settings = (await snapshot(sennit.port)).settings
+    const changed = { ...settings, sleepAfterMinutes: 5 }
+    expect((await post(sennit.port, '/api/settings', changed)).status).toBe(200)
+    const onDisk = JSON.parse(await fs.readFile(path.join(home, 'settings.json'), 'utf8'))
+    expect(onDisk.sleepAfterMinutes).toBe(5)
+    expect((await snapshot(sennit.port)).settings.sleepAfterMinutes).toBe(5)
+  })
+
+  it('refreshes health on /api/health/refresh', async () => {
+    let version = '2.1.337'
+    const sennit = await start({ resolveClaude: async () => ({ command: 'fake-claude', version }) })
+    version = '1.0.0'
+    const r = await post(sennit.port, '/api/health/refresh', {})
+    expect(r.body.claude.status).toBe('too_old')
+    expect((await snapshot(sennit.port)).health.claude.status).toBe('too_old')
+  })
+
+  it('rejects a settings file that is not valid', async () => {
+    await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
+    await expect(start()).rejects.toThrow(/settings.*sleepAfterMinutes must be a positive number/)
+  })
+
+  it('by default runs claude as resolveClaude finds it, and reports its error text when it finds none', async () => {
+    const projectDir = path.join(home, 'project')
+    await fs.mkdir(projectDir)
+    const sennit = await start({ resolveClaude: async () => ({ error: 'Claude Code was not found on PATH.' }) })
+    const project = await post(sennit.port, '/api/projects', { path: projectDir })
+    const created = await post(sennit.port, '/api/sessions', {
+      projectId: project.body.id, cwd: projectDir, model: 'm', permissionMode: 'default', prompt: 'hi',
+    })
+    const error = await waitFor(() => sennit.manager.get(created.body.id)?.error, 'session error')
+    expect(error).toBe('Claude Code was not found on PATH.')
+  })
+
+  it('/api/quit calls onQuit after replying', async () => {
+    let quits = 0
+    const sennit = await start({ onQuit: () => { quits++ } })
+    expect((await post(sennit.port, '/api/quit', { confirm: true })).status).toBe(200)
+    await waitFor(() => (quits > 0 ? quits : undefined), 'onQuit')
+    expect(quits).toBe(1)
+  })
+
+  it('/api/quit without onQuit shuts down', async () => {
+    const sennit = await start()
+    expect((await post(sennit.port, '/api/quit', {})).status).toBe(200)
+    const deadline = Date.now() + 5_000
+    for (;;) {
+      const refused = await fetch(`http://127.0.0.1:${sennit.port}/`).then(() => false, () => true)
+      if (refused) break
+      if (Date.now() > deadline) throw new Error('server still answering')
+      await new Promise((r) => setTimeout(r, 20))
+    }
+  })
+
+  it('shutdown is idempotent and closes the server', async () => {
+    const sennit = await start()
+    await Promise.all([sennit.shutdown(), sennit.shutdown()])
+    await sennit.shutdown()
+    await expect(fetch(`http://127.0.0.1:${sennit.port}/`)).rejects.toThrow()
+  })
+})
