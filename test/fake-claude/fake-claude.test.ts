@@ -1,0 +1,122 @@
+import { spawn } from 'node:child_process';
+import readline from 'node:readline';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { fakeLaunch, readTranscript, tmpHome } from '../helpers.ts';
+
+function run(launch: ReturnType<typeof fakeLaunch>, args: string[] = [], env: Record<string, string> = {}) {
+  const child = spawn(launch.command, [...launch.prefixArgs, ...args], {
+    env: { ...process.env, ...launch.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const frames: any[] = [];
+  const waiting: Array<() => void> = [];
+  readline.createInterface({ input: child.stdout }).on('line', (l) => {
+    frames.push(JSON.parse(l));
+    waiting.splice(0).forEach((w) => w());
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.stdin.on('error', () => {});
+  const exited = new Promise<number | null>((r) => child.on('close', r));
+  const send = (f: unknown) => child.stdin.write(JSON.stringify(f) + '\n');
+  const until = async (pred: (f: any[]) => boolean) => {
+    const deadline = Date.now() + 10_000;
+    while (!pred(frames)) {
+      if (Date.now() > deadline) throw new Error('timeout; stderr: ' + stderr);
+      await new Promise<void>((r) => { waiting.push(r); setTimeout(r, 200); });
+    }
+  };
+  const init = () => send({ type: 'control_request', request_id: 'i1', request: { subtype: 'initialize', hooks: {} } });
+  return { child, frames, send, until, exited, init, stderr: () => stderr };
+}
+
+describe('fake claude', () => {
+  it('plays hello.json', async () => {
+    const launch = fakeLaunch('hello.json');
+    const p = run(launch, ['-p', '--model', 'haiku'], { CLAUDECODE: '1' });
+    p.init();
+    p.send({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'yo' } });
+    await p.until((f) => f.some((x) => x.type === 'result'));
+    p.child.stdin.end();
+    expect(await p.exited).toBe(0);
+
+    const initReply = p.frames.find((f) => f.type === 'control_response');
+    expect(initReply.response.request_id).toBe('i1');
+    expect(initReply.response.response.hook_on_failure_supported).toBe(true);
+    const sysInit = p.frames.find((f) => f.type === 'system' && f.subtype === 'init');
+    expect(sysInit).toMatchObject({ session_id: 'fake-session-1', model: 'haiku', permissionMode: 'default' });
+    expect(p.frames.find((f) => f.type === 'command_lifecycle')).toMatchObject({ command_uuid: 'u1', state: 'queued' });
+    const asst = p.frames.find((f) => f.type === 'assistant');
+    expect(asst.message.content[0].text).toBe('hi');
+    expect(asst.session_id).toBe('fake-session-1');
+
+    const t = await readTranscript(launch.transcript);
+    expect(t[0].argv).toEqual(['-p', '--model', 'haiku']);
+    expect(t[0].env).toEqual({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: null, CLAUDECODE: '1' });
+    expect(t.map((x) => x.type).slice(1)).toEqual(['control_request', 'user']);
+  });
+
+  it('uses the --resume id as session id', async () => {
+    const p = run(fakeLaunch('hello.json'), ['--resume', 'abc']);
+    p.init();
+    await p.until((f) => f.some((x) => x.subtype === 'init'));
+    expect(p.frames.find((f) => f.subtype === 'init').session_id).toBe('abc');
+    p.child.stdin.end();
+    await p.exited;
+  });
+
+  it('runs hooks, permission requests, cancel, interrupt, stderr and exit', async () => {
+    const home = await tmpHome();
+    try {
+      const file = path.join(home.dir, 's.json');
+      await fs.writeFile(file, JSON.stringify({
+        steps: [
+          { expect: 'user' },
+          { hook: { tool_name: 'Bash', tool_input: { command: 'git push' }, tool_use_id: 'tu1' } },
+          { canUseTool: { tool_name: 'Bash', input: { command: 'git push' }, tool_use_id: 'tu1' }, as: 'p1' },
+          { expect: 'interrupt' },
+          { cancel: 'p1' },
+          { sleep: 10 },
+          { stderr: 'boom' },
+          { exit: 1 },
+        ],
+      }));
+      const p = run(fakeLaunch(file));
+      p.init();
+      p.send({ type: 'user', message: { role: 'user', content: 'go' } });
+      await p.until((f) => f.some((x) => x.request?.subtype === 'hook_callback'));
+      const hook = p.frames.find((f) => f.request?.subtype === 'hook_callback');
+      expect(hook.request).toMatchObject({ callback_id: 'gate', input: { hook_event_name: 'PreToolUse', tool_name: 'Bash' } });
+      // The unnamed hook step waits for its response before the next step runs.
+      expect(p.frames.some((f) => f.request?.subtype === 'can_use_tool')).toBe(false);
+      p.send({ type: 'control_response', response: { subtype: 'success', request_id: hook.request_id, response: {} } });
+      await p.until((f) => f.some((x) => x.request?.subtype === 'can_use_tool'));
+      p.send({ type: 'control_request', request_id: 'x1', request: { subtype: 'interrupt' } });
+      expect(await p.exited).toBe(1);
+      const perm = p.frames.find((f) => f.request?.subtype === 'can_use_tool');
+      expect(p.frames.find((f) => f.type === 'control_response' && f.response.request_id === 'x1').response.response)
+        .toEqual({ still_queued: [] });
+      expect(p.frames.find((f) => f.type === 'control_cancel_request')).toEqual({ type: 'control_cancel_request', request_id: perm.request_id });
+      expect(p.stderr()).toContain('boom');
+    } finally { await home.cleanup(); }
+  });
+
+  it('exits 3 on a malformed scenario', async () => {
+    const home = await tmpHome();
+    try {
+      const file = path.join(home.dir, 'bad.json');
+      await fs.writeFile(file, '{ nope');
+      const p = run(fakeLaunch(file));
+      expect(await p.exited).toBe(3);
+      expect(p.stderr()).toContain('cannot load scenario');
+    } finally { await home.cleanup(); }
+  });
+
+  it('exits 3 when the first frame is not initialize', async () => {
+    const p = run(fakeLaunch('hello.json'));
+    p.send({ type: 'user', message: { role: 'user', content: 'x' } });
+    expect(await p.exited).toBe(3);
+  });
+});
