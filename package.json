@@ -14,7 +14,9 @@
     "dev:web": "vite",
     "build": "tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sennit": "node dist/server/cli.js",
+    "sennit:debug": "node --inspect dist/server/cli.js"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.32",
