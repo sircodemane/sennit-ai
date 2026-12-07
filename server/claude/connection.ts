@@ -80,12 +80,42 @@ const exitedMessage = ({ code, stderrTail }: { code: number | null; stderrTail: 
   return `Claude exited during start-up${code === null ? '' : ` (code ${code})`}${why ? `: ${why}` : ''}`
 }
 
-/** The session's environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*`, plus session state events. */
+/**
+ * `CLAUDE_CODE_*` variables a person sets on purpose (provider, login, shell, limits). These reach
+ * the session. Every other `CLAUDE_CODE_*` is treated as describing the Claude Code session that
+ * started Sennit (its session id, messaging socket, entrypoint…) and is dropped, so a variable
+ * Claude Code adds later is dropped too. Add a name here when a colleague's setting goes missing.
+ */
+export const PASS_THROUGH_ENV: ReadonlySet<string> = new Set([
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+  'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_API_KEY_HELPER_TTL_MS',
+  'CLAUDE_CODE_CLIENT_CERT',
+  'CLAUDE_CODE_CLIENT_KEY',
+  'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+  'CLAUDE_CODE_GIT_BASH_PATH',
+  'CLAUDE_CODE_SHELL',
+  'CLAUDE_CODE_SHELL_PREFIX',
+  'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+])
+
+/**
+ * The session's environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*` not on
+ * {@link PASS_THROUGH_ENV}, plus session state events.
+ */
 export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(base)) {
     const k = process.platform === 'win32' ? key.toUpperCase() : key
-    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue
+    if (k === 'CLAUDECODE') continue
+    if (k.startsWith('CLAUDE_CODE_') && !PASS_THROUGH_ENV.has(k)) continue
     env[key] = value
   }
   env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'

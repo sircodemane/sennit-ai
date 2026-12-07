@@ -69,6 +69,33 @@ describe('childEnv', () => {
     const env = childEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '0', CLAUDE_CONFIG_DIR: '/c' })
     expect(env).toEqual({ PATH: '/bin', CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' })
   })
+
+  it('keeps the user settings on the pass-through list and still drops the session-internal variables', () => {
+    const env = childEnv({
+      PATH: '/bin',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_OAUTH_TOKEN: 'tok',
+      CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000',
+      CLAUDE_CODE_SESSION_ID: 'parent',
+      CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/s',
+      CLAUDE_CODE_SOMETHING_NEW: 'x',
+    })
+    expect(env).toEqual({
+      PATH: '/bin',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_OAUTH_TOKEN: 'tok',
+      CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000',
+      CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+    })
+  })
+
+  it('keeps a pass-through setting whatever its case (Windows env names are case-insensitive)', () => {
+    expect(childEnv({ claude_code_use_bedrock: '1' }).claude_code_use_bedrock).toBe('1')
+  })
 })
 
 describe('createLineBuffer', () => {

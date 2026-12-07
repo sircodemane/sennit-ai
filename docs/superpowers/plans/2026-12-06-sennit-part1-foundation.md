@@ -22,7 +22,7 @@
 - The stream-json control protocol is touched only inside `server/claude/`.
 - Gate replies: pass-through is an **empty** reply `{}`; never `permissionDecision: "allow"`.
 - Constants: `MIN_CLI_VERSION = TESTED_CLI_VERSION = "2.1.337"`; `PreToolUse` matcher `{ timeout: 30, onFailure: "block" }`; sleep after `30` minutes idle; default port `7373`; starter gates (all `ask`): `git push`, `git merge`, `git rebase`, `git reset --hard`.
-- Session environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*`, plus `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`.
+- Session environment: inherited minus `CLAUDECODE` and every `CLAUDE_CODE_*` not on the pass-through list of user settings (`PASS_THROUGH_ENV` in `server/claude/connection.ts`), plus `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`.
 - Store root: `SENNIT_HOME` if set, else `~/.sennit`.
 - Permission modes offered: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` (never `bypassPermissions`).
 
