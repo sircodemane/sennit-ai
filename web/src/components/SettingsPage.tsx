@@ -145,6 +145,9 @@ export function SettingsPage() {
       <p className="muted">
         Gates see the commands Claude runs directly. A script file Claude writes and then runs is opaque to gates; use Claude Code&apos;s sandbox and deny rules for that.
       </p>
+      <p className="muted">
+        When several rules match a command, the strictest wins (block, then ask, then allow). A narrower allow rule does not make an exception. A project rule replaces your gate only when its tool and pattern are the same.
+      </p>
       <GateRulesEditor
         label="Your tool gates"
         rules={draft.gates.personal}

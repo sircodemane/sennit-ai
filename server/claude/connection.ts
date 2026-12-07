@@ -475,7 +475,9 @@ class Connection implements ClaudeConnection {
       return this.gateDeny(eventName, `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`, skill ? input : undefined)
     }
     if (skill) {
-      const reason = `Sennit gate: '${label}' needs approval; skill commands can't be approved interactively. Add an allow rule to run it.`
+      // Only a rule with the same tool and pattern replaces a gate; a narrower allow loses to it (strictest wins).
+      const fix = rule ? " To run it, set that rule to allow, either in your gates or with a project rule of the same tool and pattern. A narrower allow rule won't override it." : ''
+      const reason = `Sennit gate: '${label}' needs approval; skill commands can't be approved interactively.${fix}`
       return this.gateDeny(eventName, unclear || !rule ? `${reason} ${UNCLEAR}` : reason, input)
     }
     return this.gateAsk(eventName, toolUseId, rule, failure ?? `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}` : ''}`)

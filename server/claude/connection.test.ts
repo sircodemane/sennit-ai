@@ -210,7 +210,8 @@ describe('startClaude', () => {
   })
 
   describe('skill shell commands (PreSkillShellCommand, R16)', () => {
-    const NEEDS = "needs approval; skill commands can't be approved interactively. Add an allow rule to run it."
+    const CANT = "needs approval; skill commands can't be approved interactively."
+    const NEEDS = `${CANT} To run it, set that rule to allow, either in your gates or with a project rule of the same tool and pattern. A narrower allow rule won't override it.`
     const notices = (s: { events: NormalizedEvent[] }) => s.events.filter((e) => e.type === 'notice')
 
     it('ask becomes deny, echoes the event name, and leaves a notice; no card opens', async () => {
@@ -236,7 +237,7 @@ describe('startClaude', () => {
       const s = await start('skill-shell.json', { gate: () => { throw new Error('rules corrupt') } })
       const reply = (await s.replyTo(1)).response.hookSpecificOutput
       expect(reply).toMatchObject({ hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny' })
-      expect(reply.permissionDecisionReason).toBe(`Sennit gate: 'Bash' ${NEEDS} Sennit could not read this command with confidence.`)
+      expect(reply.permissionDecisionReason).toBe(`Sennit gate: 'Bash' ${CANT} Sennit could not read this command with confidence.`)
       await waitFor(() => notices(s).length >= 2, 'notices')
       expect(notices(s)[0]).toEqual({ type: 'notice', level: 'warning', text: 'Sennit gate error: rules corrupt' })
     })
