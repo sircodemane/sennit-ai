@@ -35,5 +35,5 @@ What each item adds over the defaults:
 
 ## Notes
 
-- To decide: keep the server's `now` and `later` modes (`server/http/routes.ts:35`, `server/sessions/manager.ts:39`) with their tests, unused by the page, or remove them too. Keeping them costs little and keeps the way back open. Removing them makes the server simpler: no `later` queue and no interrupt-before-send path, and their chip states go too.
+- **Decided by the user, 2026-12-07: keep the server's `now` and `later` modes and their tests.** The question was: keep the server's `now` and `later` modes (`server/http/routes.ts:35`, `server/sessions/manager.ts:39`) with their tests, unused by the page, or remove them too. Keeping them costs little and keeps the way back open. Removing them makes the server simpler: no `later` queue and no interrupt-before-send path, and their chip states go too.
 - If "send after this turn" is missed later, bring it back as a key (for example Alt+Enter) rather than a menu.

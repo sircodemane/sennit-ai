@@ -38,7 +38,7 @@ Proposed by Claude:
 
 Not part of this:
 
-- The server stays as it is (approach B, also dropping them in `translate.ts`, was considered and rejected: old sessions need the web filter anyway, so it would be two places doing one job).
+- The server still passes empty thoughts through; its only change is the launch flag for the summaries setting (see Notes). Approach B, also dropping them in `translate.ts`, was considered and rejected: old sessions need the web filter anyway, so it would be two places doing one job).
 - The "Thinking…" activity line is unaffected: it is derived from tool calls and state, not thinking events (`web/src/activity.ts:31`, `server/sessions/manager.ts:358`).
 
 ## Evidence
@@ -52,7 +52,8 @@ Thinking blocks in the five most recent Claude Code transcripts for this project
 
 ## Notes
 
-- **Open, for the user:** turn summaries on. Sennit could launch Claude with `--settings '{"showThinkingSummaries":true}'` (`server/claude/connection.ts:128-132`), so most thoughts arrive with text instead of empty. This changes what Sennit asks Claude for, not just how it draws it, so decide it before building: always on, or a setting (fits the per-person gates idea). The empty-thought filter is still needed for old sessions and for blocks that come back empty anyway.
+- **Decided by the user, 2026-12-07: thinking summaries are a per-person setting, off by default.** Off, Sennit launches Claude as today, and the few thoughts that carry text show after the empty ones are filtered. On, Sennit launches with `--settings '{"showThinkingSummaries":true}'` (`server/claude/connection.ts:128-132`), and most thoughts carry text. A Settings checkbox; new sessions pick it up (a running one keeps how it was launched).
+- **Decided by the user, 2026-12-07: back-to-back thoughts fold into one bubble.** Thoughts with nothing between them (no tool row, reply or other item) show as one "Thought" bubble, their texts in order, separated by a blank line. Applies whether the setting is on or off. Empty thoughts are dropped before folding, so an empty one between two real ones doesn't split them.
 
 - The `.thinking` and `.thinkingText` classes in `web/src/components/Item.module.css` are also used by the collapsed "Skill text" item (`Item.tsx:39-41`). Give the skill item its own class names, or a shared collapsible one, so restyling thoughts doesn't change it.
 - UI change: check it in a browser (screenshot harness, see project memory), not only jsdom.

@@ -31,6 +31,6 @@ To be designed with the user before building. A starting proposal from Claude:
 
 Questions for the user:
 
-- On for everyone, or a per-person setting (see the shared, gated automation idea: auto / ask / off)? Each suggestion is an extra small model call on the user's account.
+- **Decided by the user, 2026-12-07: a per-person setting, off by default.** Each suggestion is an extra small model call on the user's account. A Settings checkbox; new sessions launch with `--prompt-suggestions` only when it is on.
 - Does → conflict with anything in the message box? Up and Down already cycle sent messages (`2026-12-07-message-history.md`).
 - `set_prompt_suggestions_paused` (a control request, untested) could turn them off per session without a restart.
