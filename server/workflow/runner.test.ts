@@ -22,11 +22,14 @@ class FakeSessions implements WorkflowSessions {
   interrupted: string[] = []
   removed: string[] = []
   failCreates = 0
+  /** While set, create waits for it (holds a start_session effect open). */
+  hold: Promise<void> | undefined
   private n = 0
   private all = new Map<string, SessionSummary>()
 
   async create(req: NewSessionRequest): Promise<SessionSummary> {
     this.created.push(req)
+    if (this.hold) await this.hold
     if (this.failCreates > 0) {
       this.failCreates -= 1
       throw new Error('Claude could not start')
@@ -135,6 +138,28 @@ async function commitIn(dir: string, file: string) {
 async function currentBranch(dir: string) {
   return (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir })).stdout.trim()
 }
+function gate() {
+  let open!: () => void
+  const promise = new Promise<void>((r) => (open = r))
+  return { promise, open }
+}
+/** A GitOps whose createWorktree waits for the returned gate once `started` is set. */
+function heldWorktree() {
+  const g = gate()
+  let started = false
+  let creates = 0
+  const ops: GitOps = {
+    ...git,
+    async createWorktree(o) {
+      creates += 1
+      started = true
+      await g.promise
+      return git.createWorktree(o)
+    },
+  }
+  return { ops, open: g.open, started: () => started, creates: () => creates }
+}
+const branchListed = async (branch: string) => (await run('git', ['branch', '--list', branch], { cwd: repo })).stdout.includes(branch)
 const exists = (p: string) => fs.access(p).then(() => true, () => false)
 const planned = (key: string) => ({ key, title: `Task ${key}`, now: 'nothing', want: `${key} exists`, doneWhen: `${key}.txt is committed` })
 const turnDone = (sessionId: string): ServerEvent =>
@@ -460,6 +485,59 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(runner.launchFor(plain)).toBeUndefined()
     expect(await tool('s1', 'save_spec', { markdown: '' })).toMatchObject({ ok: false })
     expect(view(f.id).specVersion).toBe(0)
+  })
+
+  it('shutdown during prepare records the worktree, so the restart reuses it', async () => {
+    const held = heldWorktree()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    await waitFor(() => held.started(), 'createWorktree called')
+    const down = runner.shutdown()
+    held.open()
+    await down
+
+    const again = await load(held.ops)
+    const wt = view(f.id, again).worktree
+    expect(wt?.branch).toBe('sennit/csv-export')
+    expect(view(f.id, again)).toMatchObject({ phase: 'running', paused: { resume: { kind: 'start', session: 'implementer', taskId: 't1' } } })
+    expect(fake.created).toHaveLength(2) // no implementer started while closing
+    await again.act(f.id, { type: 'resume' })
+    await waitLive(f.id, 's3', again)
+    expect(fake.created[2].cwd).toBe(wt!.sessionCwd)
+    expect(held.creates()).toBe(1)
+  })
+
+  it('remove during prepare waits for it and removes the worktree it made', async () => {
+    const held = heldWorktree()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    await waitFor(() => held.started(), 'createWorktree called')
+    const removing = runner.remove(f.id, { removeWorktree: true })
+    held.open()
+    await removing
+    expect(await exists(path.join(home, 'worktrees', project.id, 'csv-export'))).toBe(false)
+    expect(await branchListed('sennit/csv-export')).toBe(true) // the branch is kept
+    expect(fake.created.length).toBe(fake.removed.length) // every session it started is gone
+    expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
+  })
+
+  it('remove during a session start removes the session it made', async () => {
+    const f = await runner.create(project.id, 'CSV export')
+    await tool('s1', 'save_spec', { markdown: '# Spec' })
+    const g = gate()
+    fake.hold = g.promise
+    await runner.act(f.id, { type: 'plan_it' })
+    await waitFor(() => fake.created.length === 2, 'planner create called')
+    const removing = runner.remove(f.id, { removeWorktree: false })
+    fake.hold = undefined
+    g.open()
+    await removing
+    expect(fake.removed.sort()).toEqual(['s1', 's2'])
+    expect(fake.get('s2')).toBeUndefined()
   })
 
   it('remove deletes the store folder and the worktree, keeps the branch', async () => {

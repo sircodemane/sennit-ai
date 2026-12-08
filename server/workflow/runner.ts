@@ -44,11 +44,20 @@ type Entry = {
   setup?: { cancel(): void }
   /** Bumped by each start_session effect; a start that is no longer the latest is stale. */
   startSeq: number
+  /** The running prepare and start_session effects, each including the apply of the event it reports. */
+  inflight: Set<Promise<void>>
+  /** Set while removing (and for every feature at shutdown): no new effects start and no new input is taken. */
+  stopping: boolean
   removed: boolean
+}
+
+function newEntry(feature: Feature, tasks: Task[]): Entry {
+  return { feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false }
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const SHUTTING_DOWN = 'Sennit is shutting down.'
+const REMOVING = 'Sennit is removing this feature.'
 
 function sessionTitle(f: Feature, kind: SessionKind, task?: Task): string {
   return task ? `${f.title} · task ${task.order} · ${kind}` : `${f.title} · ${kind}`
@@ -71,7 +80,7 @@ export class WorkflowRunner {
   static async load(deps: RunnerDeps): Promise<WorkflowRunner> {
     const r = new WorkflowRunner(deps)
     for (const { feature, tasks } of await r.store.loadAll()) {
-      const e: Entry = { feature, tasks, queue: Promise.resolve(), startSeq: 0, removed: false }
+      const e = newEntry(feature, tasks)
       r.features.set(feature.id, e)
       try {
         await r.enqueue(e, () => r.apply(e, { type: 'restarted' }))
@@ -133,7 +142,7 @@ export class WorkflowRunner {
       phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [],
     }
     // In memory first, so the new session's launch finds its feature; the queue holds its tool calls until it is recorded.
-    const e: Entry = { feature, tasks: [], queue: Promise.resolve(), startSeq: 0, removed: false }
+    const e = newEntry(feature, [])
     this.features.set(feature.id, e)
     try {
       await this.enqueue(e, async () => {
@@ -176,29 +185,39 @@ export class WorkflowRunner {
 
   async remove(featureId: string, o: { removeWorktree: boolean }): Promise<void> {
     const e = this.must(featureId)
+    if (e.stopping) throw new Error('Sennit is already removing this feature.')
+    // A prepare or session start still running must land first, so its worktree and session are known here.
+    await this.drain(e)
     const wt = e.feature.worktree
     if (o.removeWorktree && wt) {
       const gitRoot = this.deps.projects.get(e.feature.projectId)?.gitRoot
       if (!gitRoot) throw new Error("Sennit can't find this feature's project to remove its worktree.")
       await this.git.removeWorktree(gitRoot, wt.path)
     }
-    e.removed = true
-    this.features.delete(featureId)
+    // From here no new effect starts; what is already running is applied, then the feature is gone.
+    e.stopping = true
     e.setup?.cancel()
     e.setup = undefined
-    await e.queue.catch(() => {})
+    await this.drain(e)
+    e.removed = true
+    this.features.delete(featureId)
     for (const id of this.sessionIdsOf(e)) await this.deps.sessions.remove(id).catch(() => {})
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
   }
 
+  /**
+   * Stops taking input and starting effects, cancels setups, then lets running prepares and session starts finish and
+   * be saved: a worktree made during shutdown is recorded, so the restart reuses it.
+   */
   async shutdown(): Promise<void> {
     this.closing = true
     for (const e of this.features.values()) {
+      e.stopping = true
       e.setup?.cancel()
       e.setup = undefined
     }
-    await Promise.all([...this.features.values()].map((e) => e.queue.catch(() => {})))
+    await Promise.all([...this.features.values()].map((e) => this.drain(e)))
   }
 
   // ---- session events and tools ----
@@ -229,25 +248,66 @@ export class WorkflowRunner {
   // ---- the queue ----
 
   /** Runs `job` after every earlier job on this feature. */
-  private enqueue<T>(e: Entry, job: () => Promise<T>): Promise<T> {
-    if (this.closing) return Promise.reject(new Error(SHUTTING_DOWN))
+  /** Runs `job` after every earlier job on this feature. Only `internal` jobs are taken while the feature is stopping. */
+  private enqueue<T>(e: Entry, job: () => Promise<T>, internal = false): Promise<T> {
+    if (!internal && (this.closing || e.stopping)) return Promise.reject(new Error(this.closing ? SHUTTING_DOWN : REMOVING))
     const p = e.queue.then(job)
     e.queue = p.catch(() => {})
     return p
   }
 
-  /** Enqueues an event from an effect or a session. Dropped once the feature is gone or Sennit is closing. */
-  private post(e: Entry, event: MachineEvent): void {
-    if (this.closing || e.removed) return
-    this.enqueue(e, () => this.apply(e, event)).catch((err) => {
+  /**
+   * Enqueues an event from an effect or a session. `landing` marks the result of a tracked prepare or session start:
+   * it is still applied while the feature is stopping, so nothing it made is lost. Other events are dropped then.
+   */
+  private post(e: Entry, event: MachineEvent, o: { landing?: boolean } = {}): Promise<void> {
+    if (e.removed) {
+      if (event.type === 'session_started') this.removeOrphan(event.sessionId)
+      return Promise.resolve()
+    }
+    if (e.stopping && !o.landing) return Promise.resolve()
+    return this.enqueue(e, () => this.apply(e, event), true).then(() => {}, (err) => {
       console.error(`Sennit could not apply ${event.type} to feature ${e.feature.id}: ${errorText(err)}`)
     })
+  }
+
+  /** Keeps a running prepare or session start on the entry until its result is applied, for `drain`. */
+  private track(e: Entry, work: Promise<void>): void {
+    const p: Promise<void> = work
+      .catch((err) => console.error(`Sennit effect failed for feature ${e.feature.id}: ${errorText(err)}`))
+      .then(() => { e.inflight.delete(p) })
+    e.inflight.add(p)
+  }
+
+  /** Waits until no tracked effect is running and the queue is empty. */
+  private async drain(e: Entry): Promise<void> {
+    for (;;) {
+      if (e.inflight.size > 0) {
+        await Promise.all([...e.inflight])
+        continue
+      }
+      const q = e.queue
+      await q
+      if (e.inflight.size === 0 && e.queue === q) return
+    }
+  }
+
+  /** A session made for a feature that is gone: remove it, so it doesn't linger in the person's list. */
+  private removeOrphan(sessionId: string): void {
+    try {
+      this.deps.sessions.remove(sessionId).catch(() => {})
+    } catch {
+      // ignored
+    }
   }
 
   /** Reads the context, steps the machine, saves and broadcasts a change, then starts the effects. Runs inside a job. */
   private async apply(e: Entry, event: MachineEvent): Promise<StepResult> {
     const before = { feature: e.feature, tasks: e.tasks }
-    if (e.removed) return { state: before, effects: [], reply: { ok: false, error: 'Sennit no longer has this feature. Stop here.' } }
+    if (e.removed) {
+      if (event.type === 'session_started') this.removeOrphan(event.sessionId)
+      return { state: before, effects: [], reply: { ok: false, error: 'Sennit no longer has this feature. Stop here.' } }
+    }
     // worktree_ready brings the worktree the first task starts in, so its HEAD is read there.
     const worktree = event.type === 'worktree_ready' ? event.worktree : e.feature.worktree
     const ctx = await this.ctx(e, event.type === 'restarted' ? undefined : worktree)
@@ -258,7 +318,7 @@ export class WorkflowRunner {
       e.tasks = r.state.tasks
       this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
     }
-    for (const effect of r.effects) this.runEffect(e, effect)
+    if (!e.stopping) for (const effect of r.effects) this.runEffect(e, effect)
     return r
   }
 
@@ -293,7 +353,7 @@ export class WorkflowRunner {
     const tasks = e.tasks
     switch (effect.kind) {
       case 'start_session':
-        void this.startSession(e, feature, tasks, effect.session, effect.taskId)
+        this.track(e, this.startSession(e, feature, tasks, effect.session, effect.taskId))
         return
       case 'send':
         this.sendTo(e, effect.sessionId, effect.text)
@@ -302,7 +362,7 @@ export class WorkflowRunner {
         this.interruptQuietly(effect.sessionId)
         return
       case 'prepare':
-        void this.prepare(e, feature)
+        this.track(e, this.prepare(e, feature))
         return
       case 'run_setup':
         this.runSetup(e, feature)
@@ -336,10 +396,14 @@ export class WorkflowRunner {
     }
     if (seq !== e.startSeq) {
       // A newer start replaced this one (e.g. Re-plan twice quickly). Never let it claim the new live step.
-      if (event.type === 'session_started') this.interruptQuietly(event.sessionId)
+      // While stopping, nothing would ever clean it up, so it is removed instead.
+      if (event.type === 'session_started') {
+        if (e.stopping) this.removeOrphan(event.sessionId)
+        else this.interruptQuietly(event.sessionId)
+      }
       return
     }
-    this.post(e, event)
+    return this.post(e, event, { landing: true })
   }
 
   /** What the first message needs, read from the store and the worktree. */
@@ -398,7 +462,7 @@ export class WorkflowRunner {
     } catch (err) {
       event = { type: 'prepare_failed', error: errorText(err) }
     }
-    this.post(e, event)
+    return this.post(e, event, { landing: true })
   }
 
   /**
