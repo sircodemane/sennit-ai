@@ -24,6 +24,8 @@
 //   { sleep: ms } { stderr: text } { exit: code }
 //   { grandchild: { ms } }             spawn a detached, unref'd node process that sleeps `ms` (stdio ignored) and record
 //        { grandchildPid } in the transcript; it outlives the fake, to test that the host cleans up the tree
+//   { mcp: { method, params?, notification? }, server?, as? }   mcp_message control_request to MCP server `server`
+//        (default 'sennit') with an auto-numbered JSON-RPC id (none when `notification`); waits for the reply unless `as`
 // After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
 // stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
 // sleep/stderr/exit steps (a real CLI keeps running after the host closes stdin).
@@ -91,6 +93,7 @@ const nextFrame = (kind) => queues[kind].length
 let initialized = false
 const named = new Map() // as -> request_id
 let reqN = 0
+let rpcN = 0
 
 const onFrame = (frame) => {
   if (!initialized) {
@@ -173,7 +176,11 @@ async function runSteps() {
       emit({ type: 'command_lifecycle', command_uuid: lastUserUuid, state: step.lifecycle })
     } else if (step.cancel) write({ type: 'control_cancel_request', request_id: requestId(step.cancel) })
     else if (step.sleep !== undefined) await new Promise((r) => setTimeout(r, step.sleep))
-    else if (step.grandchild) {
+    else if (step.mcp) {
+      const message = { jsonrpc: '2.0', ...(step.mcp.notification ? {} : { id: rpcN++ }), method: step.mcp.method, ...(step.mcp.params ? { params: step.mcp.params } : {}) }
+      const id = sendRequest({ subtype: 'mcp_message', server_name: step.server ?? 'sennit', message }, step.as)
+      if (!step.as) await waitResponse(id)
+    } else if (step.grandchild) {
       const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: true, stdio: 'ignore' })
       g.unref()
       record({ grandchildPid: g.pid })

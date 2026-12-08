@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
 import { startClaude, childEnv, claudeArgs, createLineBuffer, StartupRefused } from './connection.ts'
-import type { ClaudeConnection, ClaudeLaunch, GateFn } from './connection.ts'
+import type { ClaudeConnection, ClaudeLaunch, GateFn, ToolHost, ToolResult } from './connection.ts'
 
 const PUSH_RULE: GateRule = { id: 'r1', tool: 'Bash', pattern: 'git push', action: 'ask' }
 
@@ -34,7 +37,7 @@ function launchFor(scenario: string, extra: Partial<ClaudeLaunch> = {}) {
   return { fake, launch }
 }
 
-async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<ClaudeLaunch> } = {}) {
+async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<ClaudeLaunch>; tools?: ToolHost } = {}) {
   const { fake, launch } = launchFor(scenario, opts.launch)
   const events: NormalizedEvent[] = []
   const raw: Array<{ dir: 'in' | 'out'; frame: unknown }> = []
@@ -43,6 +46,7 @@ async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<C
     onEvent: (e) => events.push(e),
     onRaw: (dir, frame) => raw.push({ dir, frame }),
     sessionId: 'sess-1',
+    tools: opts.tools,
   })
   live.push(conn)
   const transcript = () => readTranscript(fake.transcript)
@@ -677,4 +681,66 @@ describe('process cleanup', () => {
       warn.mockRestore()
     }
   }, 15_000)
+})
+
+describe('sennit tools', () => {
+  async function scenario(steps: unknown[]): Promise<string> {
+    const file = path.join(os.tmpdir(), `sennit-scenario-${randomUUID()}.json`)
+    await fs.writeFile(file, JSON.stringify({
+      initialize: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337', account: { email: 'test@example.invalid' }, models: [] },
+      steps,
+    }))
+    transcripts.push(file)
+    return file
+  }
+  const initFrame = (t: any[]) => t.find((f) => f.type === 'control_request' && f.request?.subtype === 'initialize')
+  const host = (call = vi.fn(async () => ({ ok: true, text: 'saved' }) as ToolResult)): ToolHost => ({
+    tools: () => [{ name: 'save_note', description: 'Save a note', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }],
+    call,
+  })
+  const callStep = (name = 'save_note') => ({ mcp: { method: 'tools/call', params: { name, arguments: { text: 'hi' }, _meta: { 'claudecode/toolUseId': 'toolu_1' } } } })
+
+  it('registers the server only when tools are given', async () => {
+    const a = await start(await scenario([]), {})
+    const b = await start(await scenario([]), { tools: host() })
+    expect(initFrame(await a.transcript()).request.sdkMcpServers).toBeUndefined()
+    expect(initFrame(await b.transcript()).request.sdkMcpServers).toEqual(['sennit'])
+  })
+
+  it('answers the handshake, tools/list and tools/call', async () => {
+    const call = vi.fn(async () => ({ ok: true, text: 'saved' }) as ToolResult)
+    const s = await start(await scenario([
+      { mcp: { method: 'initialize', params: { protocolVersion: '2025-11-25' } } },
+      { mcp: { method: 'notifications/initialized', notification: true } },
+      { mcp: { method: 'tools/list' } },
+      callStep(),
+      { mcp: { method: 'resources/list' } },
+    ]), { tools: host(call) })
+    const init = (await s.replyTo(1)).response.mcp_response
+    expect(init.result).toMatchObject({ protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'sennit' } })
+    expect((await s.replyTo(2)).response.mcp_response).toEqual({ jsonrpc: '2.0', result: {}, id: 0 })
+    expect((await s.replyTo(3)).response.mcp_response.result.tools[0].name).toBe('save_note')
+    expect((await s.replyTo(4)).response.mcp_response.result).toEqual({ content: [{ type: 'text', text: 'saved' }] })
+    expect(call).toHaveBeenCalledWith('save_note', { text: 'hi' }, { toolUseId: 'toolu_1' })
+    expect((await s.replyTo(5)).response.mcp_response.error.code).toBe(-32601)
+  })
+
+  it('turns a failed or throwing call into isError', async () => {
+    const failing = vi.fn(async () => ({ ok: false, error: 'no tasks' }) as ToolResult)
+    const a = await start(await scenario([callStep()]), { tools: host(failing) })
+    expect((await a.replyTo(1)).response.mcp_response.result).toEqual({ isError: true, content: [{ type: 'text', text: 'no tasks' }] })
+    const throwing = vi.fn(async (): Promise<ToolResult> => { throw new Error('boom') })
+    const b = await start(await scenario([callStep()]), { tools: host(throwing) })
+    const r = (await b.replyTo(1)).response.mcp_response.result
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toContain('boom')
+  })
+
+  it('refuses another server name, and any server when no tools are given, with a control error', async () => {
+    const a = await start(await scenario([{ mcp: { method: 'tools/list' }, server: 'other' }]), { tools: host() })
+    expect((await a.replyTo(1)).subtype).toBe('error')
+    const b = await start(await scenario([{ mcp: { method: 'tools/list' } }]), {})
+    expect((await b.replyTo(1)).subtype).toBe('error')
+    expect(b.events.some((e) => e.type === 'notice')).toBe(false)
+  })
 })

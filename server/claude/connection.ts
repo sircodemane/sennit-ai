@@ -22,6 +22,17 @@ export type ClaudeLaunch = {
 export type GateFn = (call: { toolName: string; toolInput: unknown; toolUseId: string; agentId?: string }) => GateVerdict
 export type ConnectionInfo = { claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
 
+/** A tool Sennit hosts for Claude over the control channel (MCP server `sennit`; Claude sees it as `mcp__sennit__<name>`). */
+export type SennitTool = { name: string; description: string; inputSchema: Record<string, unknown> }
+export type ToolResult = { ok: true; text: string } | { ok: false; error: string }
+export type ToolHost = {
+  tools(): SennitTool[]
+  call(name: string, args: unknown, ctx: { toolUseId: string | undefined }): Promise<ToolResult>
+}
+
+const SENNIT_SERVER = 'sennit'
+const SENNIT_SERVER_VERSION = '0'
+
 export interface ClaudeConnection {
   readonly pid: number
   readonly info: ConnectionInfo
@@ -46,6 +57,8 @@ type Deps = {
   exitGraceMs?: number
   /** Test seam: makes the kill-on-close job (default `createKillOnCloseJob`). */
   createJob?: () => KillOnCloseJob | null
+  /** Sennit's own tools, hosted as the in-process MCP server `sennit`. Without it nothing is registered. */
+  tools?: ToolHost
 }
 
 export type StartupRefusal = 'hooks_not_guaranteed' | 'cli_too_old' | 'exited'
@@ -263,7 +276,7 @@ class Connection implements ClaudeConnection {
       const timer = setTimeout(() => this.failStartup('exited', () => `Claude did not finish start-up within ${ms / 1000} s`), ms)
       this.startup = { resolve, reject, timer }
       this.initRequestId = `sennit-${++this.reqN}`
-      this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', hooks: GATE_HOOKS } })
+      this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', hooks: GATE_HOOKS, ...(this.deps.tools ? { sdkMcpServers: [SENNIT_SERVER] } : {}) } })
     })
   }
 
@@ -489,11 +502,49 @@ class Connection implements ClaudeConnection {
       case 'hook_callback': return this.reply(requestId, this.hookReply(req))
       case 'can_use_tool': return this.openPermission(requestId, req)
       case 'elicitation': return this.openElicitation(requestId, req)
+      case 'mcp_message': return this.onMcpMessage(requestId, req)
       default: {
         const text = `Sennit does not support ${sanitizeText(String(req.subtype))}`
         this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: text } })
         this.emit({ type: 'notice', level: 'warning', text })
       }
+    }
+  }
+
+  /** Answer one JSON-RPC message for the `sennit` MCP server (wire format: spikes/sdk-mcp/FINDINGS.md). */
+  private onMcpMessage(requestId: string, req: Obj): void {
+    const host = this.deps.tools
+    const msg = req.message
+    if (!host || req.server_name !== SENNIT_SERVER || !isObj(msg)) {
+      this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: `Sennit has no MCP server ${sanitizeText(String(req.server_name))}` } })
+      return
+    }
+    const answer = (body: Obj) => this.reply(requestId, { mcp_response: { jsonrpc: '2.0', id: msg.id, ...body } })
+    const params: Obj = isObj(msg.params) ? msg.params : {}
+    if (msg.id === undefined) { // a notification: the SDK's dummy ack
+      this.reply(requestId, { mcp_response: { jsonrpc: '2.0', result: {}, id: 0 } })
+      return
+    }
+    switch (msg.method) {
+      case 'initialize':
+        return answer({ result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: SENNIT_SERVER, version: SENNIT_SERVER_VERSION } } })
+      case 'tools/list':
+        return answer({ result: { tools: host.tools() } })
+      case 'tools/call': {
+        const meta = isObj(params._meta) ? params._meta : {}
+        const toolUseId = str(meta['claudecode/toolUseId']) ? meta['claudecode/toolUseId'] : undefined
+        const name = str(params.name) ? params.name : ''
+        void (async (): Promise<ToolResult> => {
+          try { return await host.call(name, params.arguments, { toolUseId }) }
+          catch (e) { return { ok: false, error: `Sennit tool error: ${e instanceof Error ? e.message : String(e)}` } }
+        })().then((r) => {
+          const text = sanitizeText(r.ok ? r.text : r.error)
+          answer({ result: r.ok ? { content: [{ type: 'text', text }] } : { isError: true, content: [{ type: 'text', text }] } })
+        })
+        return
+      }
+      default:
+        return answer({ error: { code: -32601, message: `Method not found: ${sanitizeText(String(msg.method))}` } })
     }
   }
 
