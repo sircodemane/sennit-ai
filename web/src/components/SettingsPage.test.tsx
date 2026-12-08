@@ -17,6 +17,7 @@ const makeSettings = (): Settings => ({
   claudePath: null,
   cache: { models: null, account: null, cliVersion: '2.1.337' },
   appearance: { theme: 'system', accent: 'lagoon' },
+  launch: { thinkingSummaries: false, promptSuggestions: false },
 })
 const health: Health = { claude: { status: 'ok', message: 'Claude Code 2.1.337 is ready.' }, account: null, store: { path: 'p', writable: true } }
 const SLEEP = 'Sleep idle sessions after N minutes'
@@ -220,6 +221,16 @@ describe('SettingsPage', () => {
     const toggle = screen.getByLabelText('Desktop notifications') as HTMLInputElement
     await userEvent.click(toggle)
     expect(toggle.checked).toBe(true)
+  })
+
+  it('saves the thinking summaries and suggestions options', async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+    render(<SettingsPage />)
+    expect(screen.getAllByText('Applies to sessions started or woken after the change.', { exact: false }).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByLabelText("Show Claude's thinking summaries"))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const [, body] = post.mock.calls[0] as unknown as [string, Settings]
+    expect(body.launch).toEqual({ thinkingSummaries: true, promptSuggestions: false })
   })
 
   it('disables the toggle when the browser has no Notification', () => {

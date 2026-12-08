@@ -80,6 +80,8 @@ export type Settings = {
   claudePath: string | null
   cache: { models: ModelInfo[] | null; account: AccountInfo | null; cliVersion: string | null }
   appearance: Appearance
+  /** How new and woken sessions launch Claude. Each is off unless the person turns it on. */
+  launch: { thinkingSummaries: boolean; promptSuggestions: boolean }
 }
 
 export type Health = {

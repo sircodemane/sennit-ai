@@ -148,6 +148,19 @@ describe('appearance', () => {
     expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'sepia', accent: 'lagoon' } })).toThrow(/appearance/);
     expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'dark', accent: 'teal' } })).toThrow(/appearance/);
   });
+  it('has launch options off by default, also for a file without them', async () => {
+    expect(defaultSettings().launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
+    const h = await tmpHome();
+    homes.push(h);
+    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
+    expect((await loadSettings(h.dir)).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
+    const { launch: _l, ...rest } = defaultSettings();
+    expect(validateSettings(rest).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
+  });
+  it('rejects a launch option that is not true or false', () => {
+    expect(() => validateSettings({ ...defaultSettings(), launch: { thinkingSummaries: 'yes', promptSuggestions: false } })).toThrow('launch.thinkingSummaries must be true or false');
+    expect(() => validateSettings({ ...defaultSettings(), launch: { thinkingSummaries: false, promptSuggestions: 1 } })).toThrow('launch.promptSuggestions must be true or false');
+  });
   it('fills a missing appearance when validating', () => {
     const { appearance: _a, ...rest } = defaultSettings();
     expect(validateSettings(rest).appearance).toEqual({ theme: 'system', accent: 'lagoon' });

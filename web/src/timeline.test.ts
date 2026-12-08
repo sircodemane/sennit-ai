@@ -5,6 +5,40 @@ import { buildTimeline, splitUpNext } from './timeline.ts'
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
 describe('buildTimeline', () => {
+  describe('thoughts', () => {
+    const think = (id: string, text: string, parentToolUseId?: string): NormalizedEvent =>
+      ({ type: 'assistant.thinking', id, text, ...(parentToolUseId ? { parentToolUseId } : {}) })
+    const call = (id: string, parentToolUseId?: string): NormalizedEvent =>
+      ({ type: 'tool.call', id, name: 'Grep', input: {}, ...(parentToolUseId ? { parentToolUseId } : {}) })
+
+    it('drops empty and whitespace-only thoughts', () => {
+      expect(buildTimeline(log(think('a', ''), think('b', '  \n ')))).toEqual([])
+    })
+
+    it('keeps a thought with text', () => {
+      expect(buildTimeline(log(think('a', 'hmm')))).toEqual([{ kind: 'thinking', id: 'a', text: 'hmm' }])
+    })
+
+    it('a thought that arrives empty and then with text shows once, with the text', () => {
+      expect(buildTimeline(log(think('a', ''), think('a', 'later')))).toEqual([{ kind: 'thinking', id: 'a', text: 'later' }])
+    })
+
+    it('folds back-to-back thoughts into one, across an empty one', () => {
+      expect(buildTimeline(log(think('a', 'one'), think('b', ''), think('c', 'two'))))
+        .toEqual([{ kind: 'thinking', id: 'a', text: 'one\n\ntwo' }])
+    })
+
+    it('keeps thoughts apart when a tool row is between them', () => {
+      const items = buildTimeline(log(think('a', 'one'), call('t1'), think('c', 'two')))
+      expect(items.map((i) => i.kind)).toEqual(['thinking', 'action', 'thinking'])
+    })
+
+    it('folds back-to-back thoughts inside a subagent too', () => {
+      const [agent] = buildTimeline(log(call('ag'), think('a', 'one', 'ag'), think('b', 'two', 'ag')))
+      expect(agent.kind === 'action' && agent.children).toEqual([{ kind: 'thinking', id: 'a', text: 'one\n\ntwo' }])
+    })
+  })
+
   it('nests a subagent tool call under its Agent action, at any depth, with results and task status', () => {
     const t = buildTimeline(
       log(

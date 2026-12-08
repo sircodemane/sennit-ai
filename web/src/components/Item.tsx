@@ -25,10 +25,10 @@ export function Item({ item }: { item: TimelineItem }) {
       return <Markdown text={item.text} />
     case 'thinking':
       return (
-        <details className={styles.thinking}>
-          <summary>Thinking</summary>
-          <div className={styles.thinkingText}>{item.text}</div>
-        </details>
+        <div className={styles.thought}>
+          <div className={styles.thoughtLabel}>Thought</div>
+          <Markdown text={item.text} />
+        </div>
       )
     case 'action':
       return <ActionRow item={item} />
@@ -36,9 +36,9 @@ export function Item({ item }: { item: TimelineItem }) {
       return <NoticeBanner level={item.level} text={item.text} />
     case 'skill':
       return (
-        <details className={styles.thinking}>
+        <details className={styles.skillText}>
           <summary>Skill text</summary>
-          <div className={styles.thinkingText}>{item.text}</div>
+          <div className={styles.skillTextBody}>{item.text}</div>
         </details>
       )
     case 'decision':

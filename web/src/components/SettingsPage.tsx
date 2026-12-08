@@ -220,6 +220,15 @@ export function SettingsPage() {
           onChange={(e) => edit({ ...draft, sleepAfterMinutes: Math.max(0, Math.floor(Number(e.target.value))) })}
         />
       </label>
+      <label className={`${styles.field} ${styles.check}`}>
+        <input
+          type="checkbox"
+          checked={draft.launch.thinkingSummaries}
+          onChange={(e) => edit({ ...draft, launch: { ...draft.launch, thinkingSummaries: e.target.checked } })}
+        />
+        Show Claude's thinking summaries
+      </label>
+      <p className={styles.muted}>Applies to sessions started or woken after the change.</p>
       </section>
 
       <section className={styles.section}>

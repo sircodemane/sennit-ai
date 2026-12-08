@@ -12,6 +12,10 @@ import { compareVersions, MIN_CLI_VERSION, parseVersionOutput } from './version.
 export type ClaudeLaunch = {
   command: string; prefixArgs?: string[]; cwd: string; model: string; effort?: string
   permissionMode: PermissionMode; resumeId?: string; baseEnv?: NodeJS.ProcessEnv
+  /** Ask Claude Code for readable thinking (its showThinkingSummaries setting); without it thinking arrives empty. */
+  thinkingSummaries?: boolean
+  /** Ask for a `prompt_suggestion` frame after a turn (FINDINGS #23). */
+  promptSuggestions?: boolean
 }
 export type GateFn = (call: { toolName: string; toolInput: unknown; toolUseId: string; agentId?: string }) => GateVerdict
 export type ConnectionInfo = { claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
@@ -130,6 +134,7 @@ export function claudeArgs(launch: ClaudeLaunch): string[] {
   ]
   if (launch.effort) args.push('--effort', launch.effort)
   if (launch.resumeId) args.push('--resume', launch.resumeId)
+  if (launch.thinkingSummaries) args.push('--settings', JSON.stringify({ showThinkingSummaries: true }))
   return args
 }
 

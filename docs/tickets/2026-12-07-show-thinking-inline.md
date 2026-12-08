@@ -1,8 +1,9 @@
 ---
 title: Show Claude's thoughts in full, and drop the empty ones
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user while reading back a session log
+closed: 2026-12-08, feat: show Claude's thoughts in full, drop empty ones, fold back-to-back ones
 ---
 
 ## Now

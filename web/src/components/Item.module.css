@@ -24,13 +24,25 @@
   color: var(--muted);
 }
 
-.thinking {
+/* A thought: shown in full, set apart from replies so it reads as thinking. */
+.thought {
+  color: var(--muted);
+  border-left: 2px solid var(--line);
+  padding-left: var(--space-3);
+}
+.thoughtLabel {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: var(--space-1);
+}
+
+.skillText {
   color: var(--muted);
 }
-.thinking summary {
+.skillText summary {
   cursor: pointer;
 }
-.thinkingText {
+.skillTextBody {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding-left: var(--space-3);

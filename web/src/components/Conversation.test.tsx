@@ -36,7 +36,7 @@ describe('Conversation', () => {
 
   it('shows model display name, effort and branch chips', () => {
     useSennit.setState({
-      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' } },
+      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, launch: { thinkingSummaries: false, promptSuggestions: false } },
     })
     show([], { model: 'opus', effort: 'high', branch: 'fix/x' })
     expect(screen.getByText('Opus 5.5')).toBeTruthy()
@@ -182,12 +182,11 @@ describe('Conversation', () => {
     })
   })
 
-  it('collapses thinking until opened', async () => {
-    show([{ type: 'assistant.thinking', id: 'u:0', text: 'hmm secret' }])
-    const details = screen.getByText('Thinking').closest('details')!
-    expect(details.open).toBe(false)
-    await userEvent.click(screen.getByText('Thinking'))
-    expect(details.open).toBe(true)
+  it('shows thinking text without a click, labelled Thought', () => {
+    show([{ type: 'assistant.thinking', id: 'u:0', text: 'hmm `secret`' }])
+    expect(screen.getByText('Thought')).toBeTruthy()
+    expect(screen.getByText('secret').tagName).toBe('CODE')
+    expect(screen.queryByText('Thought')!.closest('details')).toBeNull()
   })
 
   it('shows the header with model and the server\'s background task count', () => {

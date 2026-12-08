@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import { describe, it, expect, afterEach } from 'vitest'
 import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
-import { startClaude, childEnv, createLineBuffer, StartupRefused } from './connection.ts'
+import { startClaude, childEnv, claudeArgs, createLineBuffer, StartupRefused } from './connection.ts'
 import type { ClaudeConnection, ClaudeLaunch, GateFn } from './connection.ts'
 
 const PUSH_RULE: GateRule = { id: 'r1', tool: 'Bash', pattern: 'git push', action: 'ask' }
@@ -139,6 +139,12 @@ describe('startClaude', () => {
     expect(s.events).toContainEqual(expect.objectContaining({ type: 'assistant.text', text: 'hi' }))
     expect(s.events).toContainEqual(expect.objectContaining({ type: 'session.info', claudeSessionId: 'fake-session-1', model: 'haiku' }))
     expect(s.conn.info.claudeSessionId).toBe('fake-session-1')
+  })
+
+  it('adds --settings for thinking summaries and --prompt-suggestions only when asked', () => {
+    const base: ClaudeLaunch = { command: 'claude', cwd: '/a', model: 'haiku', permissionMode: 'default' }
+    expect(claudeArgs(base)).not.toContain('--settings')
+    expect(claudeArgs({ ...base, thinkingSummaries: true }).slice(-2)).toEqual(['--settings', '{"showThinkingSummaries":true}'])
   })
 
   it('passes --resume and --effort and the session environment', async () => {

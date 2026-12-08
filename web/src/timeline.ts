@@ -72,6 +72,8 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
       case 'assistant.text':
       case 'assistant.thinking': {
         const kind = e.type === 'assistant.text' ? 'text' : 'thinking'
+        // Claude Code sends most thinking with no visible text (FINDINGS #22): nothing to show, and no blank to keep.
+        if (kind === 'thinking' && e.text.trim() === '') break
         const old = byId.get(e.id)
         if (old && old.kind === kind) (old as { text: string }).text = e.text
         else {
@@ -182,7 +184,19 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
       parent.children.push(item)
     } else top.push(item)
   }
-  return top
+  return foldThoughts(top)
+}
+
+/** Back-to-back thoughts read as one: each run of adjacent thinking items becomes the first, texts joined. */
+function foldThoughts(items: TimelineItem[]): TimelineItem[] {
+  const out: TimelineItem[] = []
+  for (const item of items) {
+    if (item.kind === 'action') item.children = foldThoughts(item.children)
+    const prev = out[out.length - 1]
+    if (item.kind === 'thinking' && prev?.kind === 'thinking') out[out.length - 1] = { ...prev, text: `${prev.text}\n\n${item.text}` }
+    else out.push(item)
+  }
+  return out
 }
 
 /** Queued messages wait below the conversation as "Up next"; everything else stays in the timeline. */
