@@ -29,7 +29,10 @@ export type GitOps = {
   copyIncludes(gitRoot: string, worktreeRoot: string): Promise<string[]>
   runSetup(command: string, cwd: string, o?: { timeoutMs?: number }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
-  removeWorktree(gitRoot: string, worktreePath: string): Promise<void>
+  /** `force` removes it even with changes in it; only for a worktree Sennit just made. */
+  removeWorktree(gitRoot: string, worktreePath: string, o?: { force?: boolean }): Promise<void>
+  /** `git branch -D`: only for a branch Sennit just made. */
+  deleteBranch(gitRoot: string, branch: string): Promise<void>
 }
 
 type GitError = Error & { code?: number | string; stderr?: string }
@@ -180,7 +183,11 @@ export const git: GitOps = {
     return runGit(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '-M', from, to])
   },
 
-  async removeWorktree(gitRoot, worktreePath) {
-    await runGit(gitRoot, ['worktree', 'remove', worktreePath])
+  async removeWorktree(gitRoot, worktreePath, o = {}) {
+    await runGit(gitRoot, ['worktree', 'remove', ...(o.force ? ['--force'] : []), worktreePath])
+  },
+
+  async deleteBranch(gitRoot, branch) {
+    await runGit(gitRoot, ['branch', '-D', branch])
   },
 }

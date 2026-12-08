@@ -125,6 +125,22 @@ describe('git', () => {
     expect(await exists(wt)).toBe(false)
   })
 
+  it('removeWorktree with force removes a worktree with changes in it', async () => {
+    await git.createWorktree({ projectPath: repo, gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' })
+    await fs.writeFile(path.join(wt, 'a.txt'), 'dirty\n')
+    await fs.writeFile(path.join(wt, 'new.txt'), 'untracked\n')
+    await git.removeWorktree(repo, wt, { force: true })
+    expect(await exists(wt)).toBe(false)
+  })
+
+  it('deleteBranch deletes a branch', async () => {
+    await git.createWorktree({ projectPath: repo, gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' })
+    await git.removeWorktree(repo, wt)
+    await git.deleteBranch(repo, 'sennit/csv')
+    expect((await run('git', ['branch', '--list', 'sennit/csv'], { cwd: repo })).stdout.trim()).toBe('')
+    await expect(git.deleteBranch(repo, 'sennit/csv')).rejects.toThrow(/sennit\/csv/)
+  })
+
   it('runSetup reports output and failure', async () => {
     expect(await git.runSetup('node -e "console.log(42)"', repo).done).toEqual({ ok: true, output: expect.stringContaining('42') })
     const failed = await git.runSetup('node -e "console.error(7); process.exit(3)"', repo).done

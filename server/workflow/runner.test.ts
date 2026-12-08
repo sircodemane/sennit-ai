@@ -336,6 +336,48 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(creates).toBe(1)
   })
 
+  it('a failed include copy undoes the new worktree and branch; retry starts clean', async () => {
+    let failCopy = true
+    const failing: GitOps = {
+      ...git,
+      async copyIncludes(gitRoot, worktreeRoot) {
+        if (failCopy) throw new Error('disk full')
+        return git.copyIncludes(gitRoot, worktreeRoot)
+      },
+    }
+    await runner.shutdown()
+    runner = await load(failing)
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
+    expect(blocked.detail).toContain('disk full')
+    expect(blocked.detail).not.toContain('could not remove')
+    expect(view(f.id).worktree).toBeUndefined()
+    expect(await exists(path.join(home, 'worktrees', project.id, 'csv-export'))).toBe(false)
+    expect((await run('git', ['branch', '--list', 'sennit/csv-export'], { cwd: repo })).stdout.trim()).toBe('')
+
+    failCopy = false
+    await runner.act(f.id, { type: 'retry' })
+    await waitLive(f.id, 's3')
+    expect(view(f.id)).toMatchObject({ phase: 'running', worktree: { branch: 'sennit/csv-export' } })
+  })
+
+  it('names a failed cleanup after a failed include copy', async () => {
+    const failing: GitOps = {
+      ...git,
+      async copyIncludes() { throw new Error('disk full') },
+      async deleteBranch() { throw new Error('branch locked') },
+    }
+    await runner.shutdown()
+    runner = await load(failing)
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    expect(blocked.detail).toContain('disk full')
+    expect(blocked.detail).toContain('(Sennit could not remove the new worktree: branch locked)')
+  })
+
   it('runs the setup command and copies included files', async () => {
     await fs.writeFile(path.join(repo, 'x.env'), 'SECRET=1\n')
     await fs.writeFile(path.join(repo, '.worktreeinclude'), 'x.env\n')

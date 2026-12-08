@@ -391,7 +391,7 @@ export class WorkflowRunner {
         worktree = await this.git.createWorktree({
           projectPath: project.path, gitRoot: project.gitRoot, worktreePath: worktreeDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
         })
-        await this.git.copyIncludes(project.gitRoot, worktree.path)
+        await this.copyIncludesOrUndo(project.path, project.gitRoot, worktree)
       }
       const setupCommand = setupCommandFor(this.deps.settings().workflow, f.projectId)
       event = { type: 'worktree_ready', worktree, ...(setupCommand !== undefined ? { setupCommand } : {}) }
@@ -399,6 +399,25 @@ export class WorkflowRunner {
       event = { type: 'prepare_failed', error: errorText(err) }
     }
     this.post(e, event)
+  }
+
+  /**
+   * Copies the included files into a worktree this prepare just made. On failure it removes that worktree and its
+   * branch (Sennit's own, with no commits beyond the base), so Retry starts clean, and throws naming the copy failure.
+   */
+  private async copyIncludesOrUndo(projectPath: string, gitRoot: string, worktree: WorktreeInfo): Promise<void> {
+    try {
+      await this.git.copyIncludes(gitRoot, worktree.path)
+    } catch (err) {
+      let message = `Sennit could not copy the .worktreeinclude files: ${errorText(err)}`
+      try {
+        await this.git.removeWorktree(projectPath, worktree.path, { force: true })
+        await this.git.deleteBranch(gitRoot, worktree.branch)
+      } catch (cleanup) {
+        message += ` (Sennit could not remove the new worktree: ${errorText(cleanup)})`
+      }
+      throw new Error(message)
+    }
   }
 
   private runSetup(e: Entry, f: Feature): void {
