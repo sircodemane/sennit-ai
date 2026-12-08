@@ -58,3 +58,4 @@ Thinking blocks in the five most recent Claude Code transcripts for this project
 
 - The `.thinking` and `.thinkingText` classes in `web/src/components/Item.module.css` are also used by the collapsed "Skill text" item (`Item.tsx:39-41`). Give the skill item its own class names, or a shared collapsible one, so restyling thoughts doesn't change it.
 - UI change: check it in a browser (screenshot harness, see project memory), not only jsdom.
+- **Verified in the app by the user, 2026-12-08:** with the setting on, a new session's thought arrived with text (418 characters) and showed in Sennit. Before that, all 6 of the session's thoughts were empty and stayed hidden, as intended.

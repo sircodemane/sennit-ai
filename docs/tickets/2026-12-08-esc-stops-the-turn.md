@@ -30,3 +30,4 @@ In `web/src/components/Composer.test.tsx`: with the session `working`, Esc in th
 
 - Claude Code's double-Esc (rewind to an earlier message) is not part of this.
 - `drop-send-menu` removes the ⋯ send menu whose own Esc handler (`Composer.tsx:63`) closes it; do that ticket first so there is one Esc handler in the box.
+- **Verified in the app by the user, 2026-12-08:** Esc stopped a running 10-second foreground command partway through, and Claude got it as "stopped while running".

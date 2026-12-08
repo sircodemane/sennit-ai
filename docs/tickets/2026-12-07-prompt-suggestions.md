@@ -36,3 +36,4 @@ Questions for the user:
 - Does → conflict with anything in the message box? Up and Down already cycle sent messages (`2026-12-07-message-history.md`).
 - `set_prompt_suggestions_paused` (a control request, untested) could turn them off per session without a restart.
 - **Changed by the user, 2026-12-08, after using it:** only → takes the suggestion. Tab moves focus as it does anywhere else, so tabbing through the page never fills the box.
+- **Verified in the app by the user, 2026-12-08:** a suggestion appeared in the message box after a turn.
