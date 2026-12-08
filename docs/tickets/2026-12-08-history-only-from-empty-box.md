@@ -1,8 +1,9 @@
 ---
 title: Up and Down recall history only from an empty message box
 type: qol
-status: open
+status: done
 found: 2026-12-08, raised by the user after using message history
+closed: 2026-12-08, fix: Up and Down recall history only from an empty message box
 ---
 
 ## What happens

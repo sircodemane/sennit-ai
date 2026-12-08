@@ -28,6 +28,8 @@ The history is already there: every sent message is in the session's log as a `u
 
 ## Notes
 
+- Replaced on 2026-12-08 by `2026-12-08-history-only-from-empty-box.md`: history browsing now starts only from an empty box and ends on any other key, instead of the first-line/last-line rule and the stashed draft below.
+
 - Messages sent from Claude Code itself before the session was opened in Sennit (a resumed session) aren't in Sennit's log, so they aren't in the history.
 - Cursor position after recall: at the end of the recalled text, as in Claude Code.
 

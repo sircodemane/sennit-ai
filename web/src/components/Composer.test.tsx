@@ -34,9 +34,9 @@ describe('Composer message history', () => {
   const sent = (id: string, text: string): NormalizedEvent => ({ type: 'user.message', id, text, mode: 'next' })
   const twoSent = [sent('a', 'first message'), sent('b', 'second message')]
 
-  it('Up recalls sent messages newest first, and Down returns to the draft', async () => {
+  it('Up in an empty box recalls newest first; Down goes forward and then to an empty box', async () => {
     show({}, twoSent)
-    await userEvent.type(box(), 'my draft')
+    box().focus()
     await userEvent.keyboard('{ArrowUp}')
     expect(box().value).toBe('second message')
     expect(box().selectionStart).toBe('second message'.length)
@@ -47,63 +47,89 @@ describe('Composer message history', () => {
     await userEvent.keyboard('{ArrowDown}')
     expect(box().value).toBe('second message')
     await userEvent.keyboard('{ArrowDown}')
-    expect(box().value).toBe('my draft')
-  })
-
-  it('Up below the first line of a multi-line draft only moves the cursor', async () => {
-    show({}, twoSent)
-    await userEvent.type(box(), 'line one{Shift>}{Enter}{/Shift}line two')
-    await userEvent.keyboard('{ArrowUp}')
-    expect(box().value).toBe('line one\nline two')
-  })
-
-  it('Down off the last line of a recalled multi-line message only moves the cursor', async () => {
-    show({}, [sent('a', 'top\nbottom')])
-    await userEvent.click(box())
-    await userEvent.keyboard('{ArrowUp}')
-    expect(box().value).toBe('top\nbottom')
-    box().setSelectionRange(0, 0)
-    await userEvent.keyboard('{ArrowDown}')
-    expect(box().value).toBe('top\nbottom')
-  })
-
-  it('an edit to a recalled message is dropped when moving to another entry', async () => {
-    show({}, twoSent)
-    await userEvent.click(box())
-    await userEvent.keyboard('{ArrowUp}')
-    await userEvent.type(box(), ' edited')
-    expect(box().value).toBe('second message edited')
-    await userEvent.keyboard('{ArrowUp}{ArrowDown}')
+    expect(box().value).toBe('')
+    await userEvent.keyboard('{ArrowUp}') // still browsing
     expect(box().value).toBe('second message')
   })
 
-  it('sending a recalled message sends it and starts over from the draft', async () => {
+  it('in a box with typed text, Up and Down never touch history', async () => {
     show({}, twoSent)
-    await userEvent.click(box())
+    await userEvent.type(box(), 'my draft')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('my draft')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('my draft')
+  })
+
+  it('any other key ends browsing; then Up moves the cursor instead', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}{ArrowLeft}{ArrowUp}')
+    expect(box().value).toBe('second message')
+  })
+
+  it('typing ends browsing too', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}!{ArrowUp}')
+    expect(box().value).toBe('second message!')
+  })
+
+  it('Shift alone does not end browsing', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}{Shift}{ArrowUp}')
+    expect(box().value).toBe('first message')
+  })
+
+  it('a click in the box ends browsing', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}')
+    fireEvent.mouseDown(box())
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('second message')
+  })
+
+  it('emptying the box makes Up recall again', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}{ArrowLeft}')
+    await userEvent.clear(box())
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('second message')
+  })
+
+  it('sending a recalled message sends it, and the next Up starts from the newest again', async () => {
+    show({}, twoSent)
+    box().focus()
     await userEvent.keyboard('{ArrowUp}{ArrowUp}{Enter}')
     expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/send', { text: 'first message', mode: 'next' })
     await waitFor(() => expect(box().value).toBe(''))
     await userEvent.keyboard('{ArrowDown}')
-    expect(box().value).toBe('') // back at the draft, not partway through the history
+    expect(box().value).toBe('') // not partway through the history
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('second message')
   })
 
   it('does nothing with no sent messages', async () => {
     show()
-    await userEvent.type(box(), 'hi')
+    box().focus()
     await userEvent.keyboard('{ArrowUp}')
-    expect(box().value).toBe('hi')
+    expect(box().value).toBe('')
   })
 
   it('keeps the place in the history when switching sessions and back', async () => {
     const { unmount } = show({}, twoSent)
-    await userEvent.type(box(), 'draft')
+    box().focus()
     await userEvent.keyboard('{ArrowUp}{ArrowUp}')
     unmount()
     render(<Composer />)
     expect(box().value).toBe('first message')
-    await userEvent.click(box())
-    await userEvent.keyboard('{ArrowDown}{ArrowDown}')
-    expect(box().value).toBe('draft')
+    box().focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('second message')
   })
 })
 
