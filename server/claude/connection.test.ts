@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
 import { startClaude, childEnv, claudeArgs, createLineBuffer, StartupRefused } from './connection.ts'
@@ -658,4 +658,23 @@ describe('process cleanup', () => {
     await conn.stop(500)
     await waitFor(() => !isAlive(gpid), 'grandchild gone', 5000)
   })
+  it('falls back to killTree when the job cannot take Claude', async () => {
+    let closed = 0
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { launch } = launchFor('ignore-eof.json')
+      const conn = await startClaude(launch, {
+        gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's',
+        createJob: () => ({ assign: () => false, close: () => { closed++ } }),
+      })
+      live.push(conn)
+      expect(closed).toBe(1)
+      expect(warn).toHaveBeenCalledOnce()
+      const t0 = Date.now()
+      await conn.stop(300) // ignores EOF: only killTree ends it
+      expect(Date.now() - t0).toBeLessThan(8000)
+    } finally {
+      warn.mockRestore()
+    }
+  }, 15_000)
 })

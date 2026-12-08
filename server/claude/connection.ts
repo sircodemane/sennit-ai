@@ -44,6 +44,8 @@ type Deps = {
   controlTimeoutMs?: number
   /** How long after the child's 'exit' to wait for its streams to close before reporting the exit anyway. Default 2 s. */
   exitGraceMs?: number
+  /** Test seam: makes the kill-on-close job (default `createKillOnCloseJob`). */
+  createJob?: () => KillOnCloseJob | null
 }
 
 export type StartupRefusal = 'hooks_not_guaranteed' | 'cli_too_old' | 'exited'
@@ -181,7 +183,7 @@ class Connection implements ClaudeConnection {
   private readonly deps: Deps
   private readonly child: ChildProcessWithoutNullStreams
   /** Windows only: kills everything Claude started when closed, even after Claude itself has gone. */
-  private readonly job: KillOnCloseJob | null
+  private job: KillOnCloseJob | null
   private readonly lines = createLineBuffer((line) => this.onLine(line))
   private resolveExited!: (v: { code: number | null; stderrTail: string }) => void
   private closed = false
@@ -217,8 +219,13 @@ class Connection implements ClaudeConnection {
       env: childEnv(launch.baseEnv ?? process.env),
     })
     this.pid = this.child.pid ?? -1
-    this.job = createKillOnCloseJob()
-    if (this.pid > 0) this.job?.assign(this.pid)
+    this.job = (deps.createJob ?? createKillOnCloseJob)()
+    if (this.job && !(this.pid > 0 && this.job.assign(this.pid))) {
+      // Not in the job, so closing it would kill nothing: use killTree instead.
+      console.warn(`Sennit: could not put Claude (pid ${this.pid}) in a job object; using taskkill for cleanup.`)
+      this.job.close()
+      this.job = null
+    }
     this.child.stdout.setEncoding('utf8')
     this.child.stderr.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.lines.push(chunk))

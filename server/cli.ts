@@ -4,7 +4,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSennit } from './app.ts'
-import { putSelfInKillOnCloseJob } from './claude/job-object.ts'
 import type { Sennit } from './app.ts'
 import { claimInstance, releaseInstance } from './instance.ts'
 import type { InstanceInfo } from './instance.ts'
@@ -110,7 +109,6 @@ export function signalHandler(deps: {
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const args = parseArgs(argv)
-  putSelfInKillOnCloseJob() // a crash or `taskkill /F` of the server then takes every session's processes with it (Windows)
   const home = sennitHome()
   const token = randomBytes(24).toString('base64url')
 

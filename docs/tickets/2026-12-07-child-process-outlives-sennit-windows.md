@@ -23,7 +23,7 @@ Probably also affected: deleting a session (`manager.ts:243`), and anything else
 
 ## Cause (confirmed 2026-12-08, spikes/job-object/FINDINGS.md)
 
-Both A and B applied. libuv's own job has SILENT_BREAKAWAY_OK, so what a child starts is outside it, and Git Bash breaks the parent chain that `taskkill /T` follows. Fix: each Claude gets its own kill-on-close Job Object (nothing set to break away), closed when Claude exits or on `stop()`; the Sennit server joins one too, so a crash or `taskkill /F` takes sessions' processes along. On macOS and Linux the group is also killed once Claude has gone.
+Both A and B applied. libuv's own job has SILENT_BREAKAWAY_OK, so what a child starts is outside it, and Git Bash breaks the parent chain that `taskkill /T` follows. Fix: each Claude gets its own kill-on-close Job Object (nothing set to break away), closed when Claude exits or on `stop()`; a crash or `taskkill /F` of the server closes those handles, which kills them too. On macOS and Linux the group is also killed once Claude has gone.
 
 ## Want
 
@@ -31,7 +31,8 @@ Nothing a session started survives that session being stopped.
 
 ## Evidence
 
-- Not reproduced with PowerShell, 2026-12-07 11:21: a background PowerShell `Start-Sleep 300` (chain `claude.exe` → `cmd.exe` → `powershell.exe`, Sennit started with `npm run sennit` from Git Bash) died when Sennit was quit; all four processes down to the server were gone. One run; quit with Ctrl+C, as in the failing case. This differs from the failing case in the shell Claude used, and in how Sennit was started (`npm run sennit`, not `node` directly). Keep open for more testing (user, 2026-12-07).
+- Not reproduced with PowerShell, 2026-12-07 11:21: a background PowerShell `Start-Sleep 300` (chain `claude.exe` → `cmd.exe` → `powershell.exe`, Sennit started with `npm run sennit` from Git Bash) died when Sennit was quit; all four processes down to the server were gone. One run; quit with Ctrl+C, as in the failing case. This differs from the failing case in the shell Claude used, and in how Sennit was started (`npm run sennit`, not `node` directly). Kept open for more testing (user, 2026-12-07); the job object spike (2026-12-08) settled it: a real `claude.exe` with `nohup sleep &` reproduced the bug and the job fixed it.
+- No job for the Sennit server itself: a job's members cannot leave it, so it would capture the browser Sennit opens (`rundll32` and whatever it starts) and kill it when Sennit stops. Per-session jobs already cover a server crash, since the OS closes the server's job handles when it dies.
 - Seen before without Sennit: the switchboard project tested this on 2026-11-28 (its memory note `no-schema-edits-with-app-open.md`, also `.claude/director.md`). Killing the shell of a Bash-tool (Git Bash) background dev server left bash → bash → npm node → cmd → vite node alive and the port still serving; the same server started with the PowerShell tool died as a whole tree. So Git Bash is the leading suspect. Sennit would still need to handle it, since sessions use the Bash tool on Windows.
 
 ## Test first

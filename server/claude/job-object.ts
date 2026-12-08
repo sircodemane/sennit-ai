@@ -110,18 +110,3 @@ export function createKillOnCloseJob(): KillOnCloseJob | null {
     },
   }
 }
-
-let selfJob: KillOnCloseJob | null = null
-
-/** Put this process in a kill-on-close job whose handle lives as long as it does: a crash or `taskkill /F` takes everything it started along. */
-export function putSelfInKillOnCloseJob(): boolean {
-  if (selfJob) return true
-  const job = createKillOnCloseJob()
-  if (!job) return false
-  if (!job.assign(process.pid)) {
-    job.close()
-    return false
-  }
-  selfJob = job
-  return true
-}

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import type { Readable } from 'node:stream'
 import { describe, it, expect, afterEach } from 'vitest'
+import type { KillOnCloseJob } from './job-object.ts'
 import { createKillOnCloseJob } from './job-object.ts'
 
 const isAlive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -35,15 +36,20 @@ console.log(g.pid)
 `
 
 let leftover: number | undefined
+let openJob: KillOnCloseJob | null = null
 afterEach(() => {
+  openJob?.close()
+  openJob = null
   if (leftover !== undefined) { try { process.kill(leftover) } catch { /* already gone */ } }
   leftover = undefined
 })
 
 describe.runIf(process.platform === 'win32')('kill-on-close job', () => {
   it('kills a detached grandchild whose parent already exited when the job closes', async () => {
-    const job = createKillOnCloseJob()!
+    const job = createKillOnCloseJob()
+    openJob = job
     expect(job).not.toBeNull()
+    if (!job) return
     const parent = spawn(process.execPath, ['-e', GRANDCHILD_SCRIPT], { stdio: ['ignore', 'pipe', 'ignore'] })
     expect(job.assign(parent.pid!)).toBe(true)
     const gpid = Number(await firstLine(parent.stdout))
@@ -57,7 +63,10 @@ describe.runIf(process.platform === 'win32')('kill-on-close job', () => {
   it('assign returns false (no throw) for a process that already exited', async () => {
     const child = spawn(process.execPath, ['-e', ''])
     await once(child, 'exit')
-    const job = createKillOnCloseJob()!
+    const job = createKillOnCloseJob()
+    openJob = job
+    expect(job).not.toBeNull()
+    if (!job) return
     expect(job.assign(child.pid!)).toBe(false)
     job.close()
     job.close() // idempotent
