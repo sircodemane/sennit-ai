@@ -1,6 +1,7 @@
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
 import { buildTimeline, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
@@ -26,10 +27,12 @@ const itemKey = (items: TimelineItem[], i: number): string => {
   return 'id' in it ? it.id : `${it.kind}:${i}`
 }
 
-function Timeline({ items }: { items: TimelineItem[] }) {
+function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem[] }) {
   const scroller = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
-  const [away, setAway] = useState(false)
+  // Where this session was left, read once: a session opened for the first time starts following the latest.
+  const [place] = useState(() => getScrollPlace(sessionId))
+  const stick = useRef(place?.stuck ?? true)
+  const [away, setAway] = useState(!stick.current)
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -38,9 +41,22 @@ function Timeline({ items }: { items: TimelineItem[] }) {
     overscan: 10,
     getItemKey: (i) => itemKey(items, i),
     initialRect: FALLBACK_RECT,
+    initialMeasurementsCache: place?.sizes ?? [],
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, (rect) => cb(rect.height === 0 ? FALLBACK_RECT : rect)),
   })
+
+  // Back where this session was left: the same first row, as far into it as before. If that row is gone, the top.
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el || !place || place.stuck || place.key === undefined) return
+    const i = items.findIndex((_, j) => itemKey(items, j) === place.key)
+    if (i < 0) return
+    el.scrollTop = (virtualizer.getOffsetForIndex(i, 'start')?.[0] ?? 0) + (place.offset ?? 0)
+  }, []) // only on mount: after that, the usual rules below
+
+  // Keep the measured row heights for the next visit; the virtualizer's cache does not need the DOM.
+  useEffect(() => () => saveScrollPlace(sessionId, { sizes: virtualizer.takeSnapshot() }), [sessionId, virtualizer])
 
   const total = virtualizer.getTotalSize()
   useLayoutEffect(() => {
@@ -53,10 +69,12 @@ function Timeline({ items }: { items: TimelineItem[] }) {
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX
     stick.current = atBottom
     setAway(!atBottom)
+    saveScrollPlace(sessionId, atBottom ? { stuck: true } : { stuck: false, ...anchorAt(virtualizer.getVirtualItems(), el.scrollTop) })
   }
   const jump = () => {
     stick.current = true
     setAway(false)
+    saveScrollPlace(sessionId, { stuck: true })
     const el = scroller.current!
     el.scrollTop = el.scrollHeight
   }
@@ -139,7 +157,7 @@ export function Conversation({ children }: { children?: ReactNode }) {
         // Only queued messages (a new session's prompt waits in Up next until Claude has started).
         <div className={styles.status}>{session.state === 'starting' && 'Starting…'}</div>
       ) : (
-        <Timeline key={id} items={items} />
+        <Timeline key={id} sessionId={id} items={items} />
       )}
       <TurnFooter sessionId={id} />
       {children}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
@@ -126,6 +126,60 @@ describe('Conversation', () => {
   it('does not load remote images', () => {
     const { container } = show([{ type: 'assistant.text', id: 'u:0', text: '![pic](https://e.com/a.png)' }])
     expect(container.querySelector('img')).toBeNull()
+  })
+
+  describe('scroll place', () => {
+    // jsdom lays nothing out: give every element a tall content and a short window, so a scroll can be away from the bottom.
+    let restore: (() => void) | undefined
+    beforeEach(() => {
+      const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+      const ch = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 5000 })
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+      restore = () => {
+        if (sh) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', sh)
+        else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+        if (ch) Object.defineProperty(HTMLElement.prototype, 'clientHeight', ch)
+        else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+      }
+    })
+    afterEach(() => restore?.())
+
+    const many = (n: number): NormalizedEvent[] =>
+      Array.from({ length: n }, (_, i): NormalizedEvent => ({ type: 'assistant.text', id: `t${i}`, text: `line ${i}` }))
+    // The scroll container: a rendered row's grandparent (row → column → scroller). Only some rows are rendered.
+    const scroller = () => document.querySelector('[data-index]')!.parentElement!.parentElement! as HTMLElement
+    const open = (id: string) => act(() => useSennit.setState({ selectedSessionId: id }))
+
+    function twoSessions() {
+      useSennit.setState({
+        sessions: { s1: summary({ id: 's1' }), s2: summary({ id: 's2', title: 'Other' }) },
+        selectedSessionId: 's1',
+        events: { s1: envelopes(...many(60)), s2: envelopes({ type: 'assistant.text', id: 'o', text: 'other session' }) },
+      })
+      return render(<Conversation />)
+    }
+
+    it('a session scrolled up comes back scrolled up, with Jump to latest', () => {
+      twoSessions()
+      const el = scroller()
+      el.scrollTop = 1000
+      fireEvent.scroll(el)
+      expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeTruthy()
+      open('s2')
+      expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
+      open('s1')
+      expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeTruthy()
+      expect(scroller().scrollTop).not.toBe(5000)
+    })
+
+    it('a session left at the bottom comes back following the latest', () => {
+      twoSessions()
+      open('s2')
+      open('s1')
+      expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
+      expect(scroller().scrollTop).toBe(5000)
+    })
   })
 
   it('collapses thinking until opened', async () => {

@@ -1,8 +1,9 @@
 ---
 title: Each session should keep its scroll position
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, branch feat/keep-scroll-position
 ---
 
 ## What happens
@@ -33,3 +34,7 @@ Each session keeps its own scroll position while Sennit's page is open: switchin
 ## Test first
 
 In `web/src/components/Conversation.test.tsx`: scroll a long session up, switch to another session and back, and the first visible item is the same one. Then the same through Settings. A session that was at the bottom, with a new message arriving while away, comes back at the new last item. jsdom doesn't lay out, so these may need fixed row sizes or a stubbed `scrollTop`/`scrollHeight`; if that proves too brittle, a manual check instead.
+
+## Done
+
+`web/src/scrollPlace.ts` keeps each session's place in memory: whether it was following the latest, else the first row showing (`anchorAt`) and the offset into it, plus the virtualizer's measured sizes (`takeSnapshot`, restored with `initialMeasurementsCache`). On return, the timeline scrolls that row back to the same place. A removed session's entry is dropped. jsdom tests cover the state (scrolled up comes back with Jump to latest; at the bottom comes back following). A headless Edge run covers the position, with 150 rows of uneven height: the same row was at the top after switching sessions and after Settings, and the same rows were rendered 100 ms after returning.
