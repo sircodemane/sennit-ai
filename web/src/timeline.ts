@@ -1,10 +1,10 @@
 import { actionSummary } from '../../shared/tools.ts'
-import type { EventEnvelope } from '../../shared/types.ts'
+import type { DecisionKind, DecisionOutcome, EventEnvelope } from '../../shared/types.ts'
 
 export type QueueState = 'queued' | 'started' | 'done' | 'cancelled'
 
 export type TimelineItem =
-  | { kind: 'user'; id: string; text: string; queue: QueueState }
+  | { kind: 'user'; id: string; text: string; queue: QueueState; started: boolean }
   | { kind: 'text'; id: string; text: string }
   | { kind: 'thinking'; id: string; text: string }
   | {
@@ -17,9 +17,18 @@ export type TimelineItem =
       task?: { status: string; description?: string; summary?: string }
     }
   | { kind: 'notice'; level: string; text: string }
-  | { kind: 'decision'; decisionId: string }
-  | { kind: 'turn'; ok: boolean; error?: string }
+  | {
+      kind: 'decision'
+      decisionId: string
+      decisionKind: DecisionKind
+      toolName: string
+      input: Record<string, unknown>
+      closed?: { how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
+    }
+  | { kind: 'turn'; ok: boolean; error?: string; durationMs?: number }
 
+export type UserItem = Extract<TimelineItem, { kind: 'user' }>
+export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
 type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 type KeyedItem = Extract<TimelineItem, { id: string }>
 
@@ -32,7 +41,7 @@ type KeyedItem = Extract<TimelineItem, { id: string }>
 export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
   const byId = new Map<string, KeyedItem>()
   const actions = new Map<string, ActionItem>()
-  const decisions = new Set<string>()
+  const decisions = new Map<string, DecisionItem>()
   const entries: { item: TimelineItem; parentId?: string }[] = []
 
   const add = (item: TimelineItem, parentId?: string) => entries.push(parentId === undefined ? { item } : { item, parentId })
@@ -44,7 +53,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         const old = byId.get(e.id)
         if (old?.kind === 'user') old.text = e.text
         else {
-          const item: KeyedItem = { kind: 'user', id: e.id, text: e.text, queue: 'queued' }
+          const item: KeyedItem = { kind: 'user', id: e.id, text: e.text, queue: 'queued', started: false }
           byId.set(e.id, item)
           add(item)
         }
@@ -77,15 +86,22 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
       }
       case 'decision.open':
         if (!decisions.has(e.decision.id)) {
-          decisions.add(e.decision.id)
-          add({ kind: 'decision', decisionId: e.decision.id })
+          const item: DecisionItem = {
+            kind: 'decision',
+            decisionId: e.decision.id,
+            decisionKind: e.decision.kind,
+            toolName: e.decision.toolName,
+            input: e.decision.input,
+          }
+          decisions.set(e.decision.id, item)
+          add(item)
         }
         break
       case 'notice':
         add({ kind: 'notice', level: e.level, text: e.text })
         break
       case 'turn.done':
-        add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}) })
+        add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}), ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}) })
         break
       default:
         break
@@ -97,7 +113,15 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     switch (e.type) {
       case 'user.queue': {
         const item = byId.get(e.id)
-        if (item?.kind === 'user') item.queue = e.queue
+        if (item?.kind === 'user') {
+          item.queue = e.queue
+          if (e.queue === 'started' || e.queue === 'done') item.started = true
+        }
+        break
+      }
+      case 'decision.closed': {
+        const item = decisions.get(e.id)
+        if (item) item.closed = { how: e.how, ...(e.outcome !== undefined ? { outcome: e.outcome } : {}) }
         break
       }
       case 'tool.result': {
@@ -143,6 +167,17 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     } else top.push(item)
   }
   return top
+}
+
+/** Queued messages wait below the conversation as "Up next"; everything else stays in the timeline. */
+export function splitUpNext(items: TimelineItem[]): { timeline: TimelineItem[]; upNext: UserItem[] } {
+  const timeline: TimelineItem[] = []
+  const upNext: UserItem[] = []
+  for (const item of items) {
+    if (item.kind === 'user' && item.queue === 'queued') upNext.push(item)
+    else timeline.push(item)
+  }
+  return { timeline, upNext }
 }
 
 export { actionSummary }

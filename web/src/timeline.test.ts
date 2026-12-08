@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
-import { buildTimeline } from './timeline.ts'
+import { buildTimeline, splitUpNext } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -57,7 +57,7 @@ describe('buildTimeline', () => {
     expect(t).toEqual([
       { kind: 'text', id: 'u:0', text: 'one!' },
       { kind: 'text', id: 'u:1', text: 'two' },
-      { kind: 'decision', decisionId: 'd1' },
+      { kind: 'decision', decisionId: 'd1', decisionKind: 'gate', toolName: 'Bash', input: {} },
     ])
   })
 })
@@ -108,5 +108,59 @@ describe('buildTimeline out-of-order and hostile input', () => {
   it('dedupes a repeated decision.open', () => {
     const d = { id: 'd1', sessionId: 's', createdAt: 't', kind: 'gate', toolName: 'Bash', input: {} } as const
     expect(buildTimeline(log({ type: 'decision.open', decision: d }, { type: 'decision.open', decision: d }))).toHaveLength(1)
+  })
+})
+
+describe('queue, decision and turn fields', () => {
+  const msg = (id: string): NormalizedEvent => ({ type: 'user.message', id, text: id, mode: 'next' })
+
+  it('marks a message started once it starts, and keeps that through a later cancel', () => {
+    const [m] = buildTimeline(
+      log(msg('m1'), { type: 'user.queue', id: 'm1', queue: 'started' }, { type: 'user.queue', id: 'm1', queue: 'cancelled' }),
+    )
+    expect(m).toMatchObject({ queue: 'cancelled', started: true })
+  })
+
+  it('a message cancelled while queued never started', () => {
+    const [m] = buildTimeline(log(msg('m1'), { type: 'user.queue', id: 'm1', queue: 'cancelled' }))
+    expect(m).toMatchObject({ queue: 'cancelled', started: false })
+  })
+
+  const open = (): NormalizedEvent => ({
+    type: 'decision.open',
+    decision: { id: 'd1', sessionId: 's', createdAt: 't', kind: 'permission', toolName: 'Bash', input: { command: 'rm -rf dist' } },
+  })
+
+  it('keeps the decision tool, input and outcome', () => {
+    const [d] = buildTimeline(
+      log(open(), { type: 'decision.closed', id: 'd1', how: 'answered', outcome: { kind: 'deny', message: 'Use npm run clean' } }),
+    )
+    expect(d).toMatchObject({
+      decisionId: 'd1',
+      decisionKind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf dist' },
+      closed: { how: 'answered', outcome: { kind: 'deny', message: 'Use npm run clean' } },
+    })
+  })
+
+  it('an old close without outcome keeps how only', () => {
+    const [d] = buildTimeline(log(open(), { type: 'decision.closed', id: 'd1', how: 'answered' }))
+    expect(d).toMatchObject({ closed: { how: 'answered' } })
+    expect((d as { closed: object }).closed).not.toHaveProperty('outcome')
+  })
+
+  it('carries the turn duration', () => {
+    const [t] = buildTimeline(log({ type: 'turn.done', ok: true, durationMs: 128000 }))
+    expect(t).toMatchObject({ kind: 'turn', durationMs: 128000 })
+  })
+
+  it('splitUpNext moves queued messages out, in order', () => {
+    const items = buildTimeline(
+      log(msg('a'), msg('b'), msg('c'), { type: 'user.queue', id: 'b', queue: 'started' }),
+    )
+    const { timeline, upNext } = splitUpNext(items)
+    expect(upNext.map((u) => u.id)).toEqual(['a', 'c'])
+    expect(timeline.map((t) => (t as { id: string }).id)).toEqual(['b'])
   })
 })
