@@ -525,6 +525,14 @@ class Connection implements ClaudeConnection {
       this.reply(requestId, { mcp_response: { jsonrpc: '2.0', result: {}, id: 0 } })
       return
     }
+    try {
+      this.dispatchMcp(host, msg, params, answer)
+    } catch (e) {
+      answer({ error: { code: -32603, message: `Sennit tool host failed: ${sanitizeText(e instanceof Error ? e.message : String(e))}` } })
+    }
+  }
+
+  private dispatchMcp(host: ToolHost, msg: Obj, params: Obj, answer: (body: Obj) => void): void {
     switch (msg.method) {
       case 'initialize':
         return answer({ result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: SENNIT_SERVER, version: SENNIT_SERVER_VERSION } } })
@@ -535,7 +543,12 @@ class Connection implements ClaudeConnection {
         const toolUseId = str(meta['claudecode/toolUseId']) ? meta['claudecode/toolUseId'] : undefined
         const name = str(params.name) ? params.name : ''
         void (async (): Promise<ToolResult> => {
-          try { return await host.call(name, params.arguments, { toolUseId }) }
+          try {
+            const r: unknown = await host.call(name, params.arguments, { toolUseId })
+            if (isObj(r) && r.ok === true && str(r.text)) return { ok: true, text: r.text }
+            if (isObj(r) && r.ok === false && str(r.error)) return { ok: false, error: r.error }
+            return { ok: false, error: 'Sennit tool error: the tool returned an invalid result' }
+          }
           catch (e) { return { ok: false, error: `Sennit tool error: ${e instanceof Error ? e.message : String(e)}` } }
         })().then((r) => {
           const text = sanitizeText(r.ok ? r.text : r.error)

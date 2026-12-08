@@ -736,6 +736,24 @@ describe('sennit tools', () => {
     expect(r.content[0].text).toContain('boom')
   })
 
+  it('answers a JSON-RPC error when tools() throws, and keeps working', async () => {
+    const h = host()
+    h.tools = () => { throw new Error('no list') }
+    const s = await start(await scenario([{ mcp: { method: 'tools/list' } }, callStep()]), { tools: h })
+    const r = (await s.replyTo(1)).response.mcp_response
+    expect(r.error.code).toBe(-32603)
+    expect(r.error.message).toContain('no list')
+    expect((await s.replyTo(2)).response.mcp_response.result.content[0].text).toBe('saved')
+  })
+
+  it('answers isError when the host returns a malformed result, and keeps working', async () => {
+    const bad = vi.fn(async () => undefined as unknown as ToolResult)
+    const s = await start(await scenario([callStep(), { mcp: { method: 'tools/list' } }]), { tools: host(bad) })
+    const r = (await s.replyTo(1)).response.mcp_response.result
+    expect(r.isError).toBe(true)
+    expect((await s.replyTo(2)).response.mcp_response.result.tools[0].name).toBe('save_note')
+  })
+
   it('refuses another server name, and any server when no tools are given, with a control error', async () => {
     const a = await start(await scenario([{ mcp: { method: 'tools/list' }, server: 'other' }]), { tools: host() })
     expect((await a.replyTo(1)).subtype).toBe('error')
