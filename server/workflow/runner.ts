@@ -1,0 +1,513 @@
+import { randomUUID } from 'node:crypto'
+import type { ToolHost, ToolResult } from '../claude/connection.ts'
+import type { WorkflowLaunch } from '../sessions/manager.ts'
+import type { SessionMeta } from '../store/session-log.ts'
+import { worktreeDir } from '../paths.ts'
+import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
+import {
+  ROLE_OF, setupCommandFor, workflowGatesFor,
+  type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
+  type WorkflowRole, type WorktreeInfo,
+} from '../../shared/workflow.ts'
+import { parseDiff } from './diff.ts'
+import { git as defaultGit, type GitOps } from './git.ts'
+import { step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
+import { briefPath, firstMessage, type MessageInput } from './messages.ts'
+import { FeatureStore, slugify } from './store.ts'
+import { editTasks, validatePlan } from './tasks.ts'
+import { allowedToolsFor, parseToolCall, toolDefs, type ToolCall } from './tools.ts'
+
+/** The part of SessionManager the runner uses (tests pass a fake). */
+export type WorkflowSessions = {
+  create(req: NewSessionRequest): Promise<SessionSummary>
+  send(id: string, text: string, mode: SendMode): string
+  interrupt(id: string): Promise<void>
+  remove(id: string): Promise<void>
+  get(id: string): SessionSummary | undefined
+}
+
+export type RunnerDeps = {
+  home: string
+  projects: { get(id: string): ProjectInfo | undefined }
+  settings(): Settings
+  sessions: WorkflowSessions
+  broadcast(e: ServerEvent): void
+  git?: GitOps
+  now?(): string
+}
+
+/** One feature in memory. `queue` serializes every job on it; `setup` is the running setup command, if any. */
+type Entry = {
+  feature: Feature
+  tasks: Task[]
+  queue: Promise<unknown>
+  setup?: { cancel(): void }
+  /** Bumped by each start_session effect; a start that is no longer the latest is stale. */
+  startSeq: number
+  removed: boolean
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const SHUTTING_DOWN = 'Sennit is shutting down.'
+
+function sessionTitle(f: Feature, kind: SessionKind, task?: Task): string {
+  return task ? `${f.title} · task ${task.order} · ${kind}` : `${f.title} · ${kind}`
+}
+
+export class WorkflowRunner {
+  private readonly deps: RunnerDeps
+  private readonly git: GitOps
+  private readonly store: FeatureStore
+  private readonly features = new Map<string, Entry>()
+  private closing = false
+
+  private constructor(deps: RunnerDeps) {
+    this.deps = deps
+    this.git = deps.git ?? defaultGit
+    this.store = new FeatureStore(deps.home)
+  }
+
+  /** Reads the store and applies `restarted` to each feature: agent work comes back paused. */
+  static async load(deps: RunnerDeps): Promise<WorkflowRunner> {
+    const r = new WorkflowRunner(deps)
+    for (const { feature, tasks } of await r.store.loadAll()) {
+      const e: Entry = { feature, tasks, queue: Promise.resolve(), startSeq: 0, removed: false }
+      r.features.set(feature.id, e)
+      try {
+        await r.enqueue(e, () => r.apply(e, { type: 'restarted' }))
+      } catch (err) {
+        console.error(`Sennit could not restore feature ${feature.id}: ${errorText(err)}`)
+      }
+    }
+    return r
+  }
+
+  // ---- reading ----
+
+  list(): FeatureView[] {
+    return [...this.features.values()].map((e) => this.view(e)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  get(id: string): FeatureView | undefined {
+    const e = this.features.get(id)
+    return e && this.view(e)
+  }
+
+  async spec(featureId: string, version?: number): Promise<{ version: number; markdown: string } | undefined> {
+    const e = this.features.get(featureId)
+    if (!e) return undefined
+    const v = version ?? e.feature.specVersion
+    if (!(v > 0)) return undefined
+    const markdown = await this.store.readSpec(e.feature, v)
+    return markdown === undefined ? undefined : { version: v, markdown }
+  }
+
+  async startText(featureId: string): Promise<string> {
+    return this.store.readStart(this.must(featureId).feature)
+  }
+
+  async diff(featureId: string, taskId: string): Promise<DiffFile[]> {
+    const e = this.must(featureId)
+    const t = e.tasks.find((x) => x.id === taskId)
+    if (!t) throw new Error(`Unknown task ${taskId}.`)
+    const wt = e.feature.worktree
+    if (!wt || t.startCommit === undefined) return []
+    return parseDiff(await this.git.diff(wt.sessionCwd, t.startCommit, t.endCommit ?? 'HEAD'))
+  }
+
+  async reviews(featureId: string, taskId: string): Promise<ReviewRecord[]> {
+    return this.store.readReviews(this.must(featureId).feature, taskId)
+  }
+
+  // ---- changing ----
+
+  async create(projectId: string, title: string, startText = ''): Promise<FeatureView> {
+    this.assertOpen()
+    const project = this.deps.projects.get(projectId)
+    if (!project?.gitRoot) throw new Error('Features need a git project.')
+    const name = typeof title === 'string' ? title.trim() : ''
+    if (!name) throw new Error('Give the feature a title.')
+    const now = this.now()
+    const feature: Feature = {
+      id: randomUUID(), projectId, title: name, slug: this.uniqueSlug(projectId, slugify(name)), createdAt: now, updatedAt: now,
+      phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [],
+    }
+    // In memory first, so the new session's launch finds its feature; the queue holds its tool calls until it is recorded.
+    const e: Entry = { feature, tasks: [], queue: Promise.resolve(), startSeq: 0, removed: false }
+    this.features.set(feature.id, e)
+    try {
+      await this.enqueue(e, async () => {
+        await this.store.create(feature, startText)
+        const s = await this.deps.sessions.create({
+          ...this.sessionDefaults(projectId), projectId, cwd: project.path, title: sessionTitle(feature, 'requirements'),
+          workflow: { featureId: feature.id, role: 'requirements', kind: 'requirements' },
+          prompt: firstMessage('requirements', { feature, startText }),
+        })
+        const saved: Feature = {
+          ...feature, requirementsSessionId: s.id,
+          live: { kind: 'requirements', sessionId: s.id, toolCalled: false, followUpSent: false },
+        }
+        await this.store.save(saved, [])
+        e.feature = saved
+      })
+    } catch (err) {
+      e.removed = true
+      this.features.delete(feature.id)
+      await this.store.remove(feature).catch(() => {})
+      throw err
+    }
+    this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    return this.view(e)
+  }
+
+  /** Throws Error(message) when the action is refused. */
+  async act(featureId: string, action: FeatureAction): Promise<FeatureView> {
+    const e = this.must(featureId)
+    if (action.type === 'set_tasks') {
+      await this.enqueue(e, () => this.setTasks(e, action.tasks))
+    } else {
+      await this.enqueue(e, async () => {
+        const r = await this.apply(e, { type: 'action', action })
+        if (r.error !== undefined) throw new Error(r.error)
+      })
+    }
+    return this.view(e)
+  }
+
+  async remove(featureId: string, o: { removeWorktree: boolean }): Promise<void> {
+    const e = this.must(featureId)
+    const wt = e.feature.worktree
+    if (o.removeWorktree && wt) {
+      const gitRoot = this.deps.projects.get(e.feature.projectId)?.gitRoot
+      if (!gitRoot) throw new Error("Sennit can't find this feature's project to remove its worktree.")
+      await this.git.removeWorktree(gitRoot, wt.path)
+    }
+    e.removed = true
+    this.features.delete(featureId)
+    e.setup?.cancel()
+    e.setup = undefined
+    await e.queue.catch(() => {})
+    for (const id of this.sessionIdsOf(e)) await this.deps.sessions.remove(id).catch(() => {})
+    await this.store.remove(e.feature)
+    this.deps.broadcast({ type: 'feature.removed', featureId })
+  }
+
+  async shutdown(): Promise<void> {
+    this.closing = true
+    for (const e of this.features.values()) {
+      e.setup?.cancel()
+      e.setup = undefined
+    }
+    await Promise.all([...this.features.values()].map((e) => e.queue.catch(() => {})))
+  }
+
+  // ---- session events and tools ----
+
+  /** Maps session events to their feature: a finished turn, or a session that failed. */
+  observe(ev: ServerEvent): void {
+    if (this.closing) return
+    if (ev.type === 'session.event' && ev.envelope.event.type === 'turn.done') {
+      const e = this.entryOfSession(ev.sessionId)
+      if (e) this.post(e, { type: 'turn_ended', sessionId: ev.sessionId })
+    } else if (ev.type === 'session.updated' && ev.session.state === 'error') {
+      const e = this.entryOfSession(ev.session.id, ev.session)
+      if (e) this.post(e, { type: 'session_failed', sessionId: ev.session.id, error: ev.session.error ?? 'The session failed.' })
+    }
+  }
+
+  launchFor(meta: SessionMeta): WorkflowLaunch | undefined {
+    const wf = meta.workflow
+    if (!wf || !this.features.has(wf.featureId)) return undefined
+    const role = wf.role
+    const tools: ToolHost = {
+      tools: () => toolDefs(role),
+      call: (name, args) => this.callTool(wf.featureId, meta.id, role, name, args),
+    }
+    return { briefFile: briefPath(role), allowedTools: allowedToolsFor(role), tools }
+  }
+
+  // ---- the queue ----
+
+  /** Runs `job` after every earlier job on this feature. */
+  private enqueue<T>(e: Entry, job: () => Promise<T>): Promise<T> {
+    if (this.closing) return Promise.reject(new Error(SHUTTING_DOWN))
+    const p = e.queue.then(job)
+    e.queue = p.catch(() => {})
+    return p
+  }
+
+  /** Enqueues an event from an effect or a session. Dropped once the feature is gone or Sennit is closing. */
+  private post(e: Entry, event: MachineEvent): void {
+    if (this.closing || e.removed) return
+    this.enqueue(e, () => this.apply(e, event)).catch((err) => {
+      console.error(`Sennit could not apply ${event.type} to feature ${e.feature.id}: ${errorText(err)}`)
+    })
+  }
+
+  /** Reads the context, steps the machine, saves and broadcasts a change, then starts the effects. Runs inside a job. */
+  private async apply(e: Entry, event: MachineEvent): Promise<StepResult> {
+    const before = { feature: e.feature, tasks: e.tasks }
+    if (e.removed) return { state: before, effects: [], reply: { ok: false, error: 'Sennit no longer has this feature. Stop here.' } }
+    // worktree_ready brings the worktree the first task starts in, so its HEAD is read there.
+    const worktree = event.type === 'worktree_ready' ? event.worktree : e.feature.worktree
+    const ctx = await this.ctx(e, event.type === 'restarted' ? undefined : worktree)
+    const r = step(before, event, ctx)
+    if (JSON.stringify(r.state) !== JSON.stringify(before)) {
+      await this.store.save(r.state.feature, r.state.tasks)
+      e.feature = r.state.feature
+      e.tasks = r.state.tasks
+      this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    }
+    for (const effect of r.effects) this.runEffect(e, effect)
+    return r
+  }
+
+  /** Read inside the job: the time, the live gates and, once there is a worktree, its HEAD and cleanliness. */
+  private async ctx(e: Entry, wt: WorktreeInfo | undefined): Promise<Ctx> {
+    const ctx: Ctx = { now: this.now(), gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId) }
+    if (wt) {
+      const [head, clean] = await Promise.all([this.git.head(wt.sessionCwd), this.git.isClean(wt.sessionCwd)])
+      ctx.head = head
+      ctx.clean = clean
+    }
+    return ctx
+  }
+
+  private async setTasks(e: Entry, edits: unknown): Promise<void> {
+    const phase = e.feature.phase
+    if (phase === 'planning') throw new Error('Wait for the planner to finish.')
+    if (phase !== 'plan_review' && phase !== 'preparing' && phase !== 'running') throw new Error(`set_tasks isn't possible while the feature is ${phase}.`)
+    const r = editTasks(e.tasks, edits)
+    if (!r.ok) throw new Error(r.errors.join('\n'))
+    const feature: Feature = { ...e.feature, tasksEdited: true, updatedAt: this.now() }
+    await this.store.save(feature, r.tasks)
+    e.feature = feature
+    e.tasks = r.tasks
+    this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+  }
+
+  // ---- effects: started after the job's state is saved; they report back by posting events ----
+
+  private runEffect(e: Entry, effect: Effect): void {
+    const feature = e.feature
+    const tasks = e.tasks
+    switch (effect.kind) {
+      case 'start_session':
+        void this.startSession(e, feature, tasks, effect.session, effect.taskId)
+        return
+      case 'send':
+        this.sendTo(e, effect.sessionId, effect.text)
+        return
+      case 'interrupt':
+        this.interruptQuietly(effect.sessionId)
+        return
+      case 'prepare':
+        void this.prepare(e, feature)
+        return
+      case 'run_setup':
+        this.runSetup(e, feature)
+        return
+      case 'write_review':
+        this.store.writeReview(feature, effect.taskId, effect.review).catch((err) => {
+          console.error(`Sennit could not save a review for feature ${feature.id}: ${errorText(err)}`)
+        })
+        return
+    }
+  }
+
+  private async startSession(e: Entry, f: Feature, tasks: Task[], kind: SessionKind, taskId: string | undefined): Promise<void> {
+    const seq = ++e.startSeq
+    let event: MachineEvent
+    try {
+      const project = this.deps.projects.get(f.projectId)
+      if (!project) throw new Error(`Unknown project: ${f.projectId}`)
+      const task = taskId === undefined ? undefined : tasks.find((t) => t.id === taskId)
+      if (taskId !== undefined && !task) throw new Error(`Unknown task ${taskId}.`)
+      const cwd = task ? f.worktree?.sessionCwd : project.path
+      if (!cwd) throw new Error('The feature has no worktree yet.')
+      const prompt = firstMessage(kind, await this.messageInput(f, tasks, kind, task))
+      const s = await this.deps.sessions.create({
+        ...this.sessionDefaults(f.projectId), projectId: f.projectId, cwd, title: sessionTitle(f, kind, task),
+        workflow: { featureId: f.id, ...(taskId !== undefined ? { taskId } : {}), role: ROLE_OF[kind], kind }, prompt,
+      })
+      event = { type: 'session_started', sessionId: s.id }
+    } catch (err) {
+      event = { type: 'session_failed', error: errorText(err) }
+    }
+    if (seq !== e.startSeq) {
+      // A newer start replaced this one (e.g. Re-plan twice quickly). Never let it claim the new live step.
+      if (event.type === 'session_started') this.interruptQuietly(event.sessionId)
+      return
+    }
+    this.post(e, event)
+  }
+
+  /** What the first message needs, read from the store and the worktree. */
+  private async messageInput(f: Feature, tasks: Task[], kind: SessionKind, task: Task | undefined): Promise<MessageInput> {
+    const input: MessageInput = { feature: f }
+    if (kind === 'requirements') {
+      input.startText = await this.store.readStart(f)
+      return input
+    }
+    input.spec = await this.store.readSpec(f)
+    if (!task) return input
+    input.task = task
+    const ordered = [...tasks].sort((a, b) => a.order - b.order)
+    input.earlier = ordered.filter((t) => t.order < task.order && (t.status === 'approved' || t.status === 'skipped'))
+    if (kind === 'fixer') input.review = (await this.store.readReviews(f, task.id)).at(-1)
+    if (kind === 'reviewer' || (kind === 'implementer' && task.pass > 1)) {
+      const wt = f.worktree
+      if (wt && task.startCommit !== undefined) {
+        input.diff = { command: `git diff ${task.startCommit}..HEAD`, text: await this.git.diff(wt.sessionCwd, task.startCommit, 'HEAD') }
+      }
+    }
+    return input
+  }
+
+  private sendTo(e: Entry, sessionId: string, text: string): void {
+    try {
+      this.deps.sessions.send(sessionId, text, 'next')
+    } catch (err) {
+      this.post(e, { type: 'session_failed', sessionId, error: errorText(err) })
+    }
+  }
+
+  /** A session a pause already stopped may be interrupted again; any error is ignored. */
+  private interruptQuietly(sessionId: string): void {
+    try {
+      this.deps.sessions.interrupt(sessionId).catch(() => {})
+    } catch {
+      // ignored
+    }
+  }
+
+  private async prepare(e: Entry, f: Feature): Promise<void> {
+    let event: MachineEvent
+    try {
+      let worktree = f.worktree
+      if (!worktree) {
+        const project = this.deps.projects.get(f.projectId)
+        if (!project?.gitRoot) throw new Error('Features need a git project.')
+        worktree = await this.git.createWorktree({
+          projectPath: project.path, gitRoot: project.gitRoot, worktreePath: worktreeDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
+        })
+        await this.git.copyIncludes(project.gitRoot, worktree.path)
+      }
+      const setupCommand = setupCommandFor(this.deps.settings().workflow, f.projectId)
+      event = { type: 'worktree_ready', worktree, ...(setupCommand !== undefined ? { setupCommand } : {}) }
+    } catch (err) {
+      event = { type: 'prepare_failed', error: errorText(err) }
+    }
+    this.post(e, event)
+  }
+
+  private runSetup(e: Entry, f: Feature): void {
+    const command = f.setup?.command
+    const cwd = f.worktree?.sessionCwd
+    if (!command || !cwd) {
+      this.post(e, { type: 'setup_finished', ok: false, output: 'Sennit has no setup command or worktree to run it in.' })
+      return
+    }
+    e.setup?.cancel()
+    const handle = this.git.runSetup(command, cwd)
+    e.setup = handle
+    void handle.done.then((r) => {
+      if (e.setup === handle) e.setup = undefined
+      this.post(e, { type: 'setup_finished', ok: r.ok, output: r.output })
+    })
+  }
+
+  // ---- tool calls ----
+
+  private async callTool(featureId: string, sessionId: string, role: WorkflowRole, name: string, args: unknown): Promise<ToolResult> {
+    const parsed = parseToolCall(role, name, args)
+    if (!parsed.ok) return { ok: false, error: parsed.error }
+    const e = this.features.get(featureId)
+    if (!e) return { ok: false, error: 'Sennit no longer has this feature. Stop here.' }
+    try {
+      return await this.enqueue(e, () => this.toolJob(e, sessionId, parsed.call))
+    } catch (err) {
+      return { ok: false, error: `Sennit could not handle this call: ${errorText(err)}` }
+    }
+  }
+
+  private async toolJob(e: Entry, sessionId: string, call: ToolCall): Promise<ToolResult> {
+    let event: MachineEvent
+    switch (call.tool) {
+      case 'save_spec': {
+        const f = e.feature
+        let version = f.specVersion
+        // Only the live requirements session writes the spec; anyone else gets the machine's refusal.
+        if (f.phase === 'requirements' && f.live?.kind === 'requirements' && f.live.sessionId === sessionId) {
+          version = await this.store.saveSpec(f, call.markdown)
+        }
+        event = { type: 'spec_saved', sessionId, version }
+        break
+      }
+      case 'save_tasks': {
+        const v = validatePlan(call.tasks)
+        if (!v.ok) return { ok: false, error: `Sennit could not save these tasks:\n- ${v.errors.join('\n- ')}` }
+        event = { type: 'tasks_saved', sessionId, tasks: v.tasks }
+        break
+      }
+      case 'finish_task':
+        event = { type: 'task_finished', sessionId, summary: call.summary }
+        break
+      case 'report_review':
+        event = { type: 'review_reported', sessionId, result: call.result, issues: call.issues }
+        break
+    }
+    const r = await this.apply(e, event)
+    return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  // ---- helpers ----
+
+  private view(e: Entry): FeatureView {
+    return {
+      ...structuredClone(e.feature), tasks: structuredClone(e.tasks),
+      gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
+    }
+  }
+
+  private must(featureId: string): Entry {
+    const e = this.features.get(featureId)
+    if (!e) throw new Error(`Unknown feature: ${featureId}`)
+    return e
+  }
+
+  private entryOfSession(sessionId: string, summary?: SessionSummary): Entry | undefined {
+    const wf = this.deps.sessions.get(sessionId)?.workflow ?? summary?.workflow
+    return wf ? this.features.get(wf.featureId) : undefined
+  }
+
+  private sessionIdsOf(e: Entry): string[] {
+    const ids = new Set<string>()
+    const f = e.feature
+    if (f.requirementsSessionId) ids.add(f.requirementsSessionId)
+    for (const id of f.planningSessionIds) ids.add(id)
+    if (f.live?.sessionId) ids.add(f.live.sessionId)
+    if (f.paused?.resume.kind === 'message') ids.add(f.paused.resume.sessionId)
+    for (const t of e.tasks) for (const s of t.sessions) ids.add(s.sessionId)
+    return [...ids]
+  }
+
+  private uniqueSlug(projectId: string, base: string): string {
+    const taken = new Set([...this.features.values()].filter((e) => e.feature.projectId === projectId).map((e) => e.feature.slug))
+    if (!taken.has(base)) return base
+    for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`
+  }
+
+  private sessionDefaults(projectId: string): Pick<NewSessionRequest, 'model' | 'effort' | 'permissionMode'> {
+    const d = this.deps.settings().defaults[projectId] ?? { model: 'default', permissionMode: 'default' as const }
+    return { model: d.model, ...(d.effort ? { effort: d.effort } : {}), permissionMode: d.permissionMode }
+  }
+
+  private now(): string {
+    return this.deps.now?.() ?? new Date().toISOString()
+  }
+
+  private assertOpen(): void {
+    if (this.closing) throw new Error(SHUTTING_DOWN)
+  }
+}
