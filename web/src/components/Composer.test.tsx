@@ -178,18 +178,6 @@ describe('Composer', () => {
     expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/interrupt')
   })
 
-  it('queued chips cancel by id; other queue states show no chip', async () => {
-    show({ state: 'working' }, [
-      { type: 'user.message', mode: 'next', id: 'u1', text: 'first line\nsecond' },
-      { type: 'user.message', mode: 'next', id: 'u2', text: 'sent' },
-      { type: 'user.queue', id: 'u2', queue: 'done' },
-    ])
-    expect(screen.getAllByRole('button', { name: /Cancel queued message/ })).toHaveLength(1)
-    expect(screen.getByText('first line').getAttribute('title')).toBe('first line\nsecond')
-    await userEvent.click(screen.getByRole('button', { name: /Cancel queued message/ }))
-    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/cancel-message', { messageId: 'u1' })
-  })
-
   it('has the Message Claude placeholder', () => {
     show()
     expect(box().placeholder).toBe('Message Claude')

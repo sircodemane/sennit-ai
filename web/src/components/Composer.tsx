@@ -1,15 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { useSennit } from '../store.ts'
-import { buildTimeline } from '../timeline.ts'
 import { Button } from '../ui/Button.tsx'
-import { Chip } from '../ui/Chip.tsx'
 import styles from './Composer.module.css'
 
 type SendMode = 'next' | 'now' | 'later'
 
-const CHIP_CHARS = 40
 const PLACEHOLDER = 'Message Claude'
 const WAKE_PLACEHOLDER = 'Send a message to wake this session'
 
@@ -41,57 +38,6 @@ useSennit.subscribe((s) => {
 export const resetDrafts = (): void => {
   ui.clear()
   for (const l of [...listeners]) l()
-}
-
-const chipLabel = (text: string): string => {
-  const first = text.split('\n')[0] ?? ''
-  return first.length > CHIP_CHARS ? `${first.slice(0, CHIP_CHARS)}…` : first
-}
-
-function QueuedChips({ sessionId }: { sessionId: string }) {
-  const events = useSennit((s) => s.events[sessionId])
-  const queued = useMemo(
-    () => (events ? buildTimeline(events).flatMap((it) => (it.kind === 'user' && it.queue === 'queued' ? [it] : [])) : []),
-    [events],
-  )
-  const [cancelling, setCancelling] = useState<Set<string>>(new Set())
-  const [error, setError] = useState<string | null>(null)
-
-  if (queued.length === 0 && error === null) return null
-
-  const cancel = async (messageId: string) => {
-    setError(null)
-    setCancelling((s) => new Set(s).add(messageId))
-    try {
-      await post(`/api/sessions/${sessionId}/cancel-message`, { messageId })
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setCancelling((s) => {
-        const next = new Set(s)
-        next.delete(messageId)
-        return next
-      })
-    }
-  }
-
-  return (
-    <div className={styles.chips}>
-      {queued.map((q) => (
-        <Chip key={q.id}>
-          <span title={q.text}>{chipLabel(q.text)}</span>
-          <button type="button" aria-label={`Cancel queued message: ${chipLabel(q.text)}`} disabled={cancelling.has(q.id)} onClick={() => void cancel(q.id)}>
-            ×
-          </button>
-        </Chip>
-      ))}
-      {error !== null && (
-        <span className={styles.error} role="alert">
-          {error}
-        </span>
-      )}
-    </div>
-  )
 }
 
 function SendMenu({ disabled, onPick }: { disabled: boolean; onPick: (mode: SendMode) => void }) {
@@ -197,7 +143,6 @@ function SessionComposer({ id }: { id: string }) {
   const empty = text.trim() === ''
   return (
     <div className={styles.composer}>
-      <QueuedChips sessionId={id} />
       <div className={styles.box}>
         <textarea
           ref={area}

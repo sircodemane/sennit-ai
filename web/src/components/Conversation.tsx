@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { EventEnvelope } from '../../../shared/types.ts'
 import { useSennit } from '../store.ts'
-import { buildTimeline } from '../timeline.ts'
+import { buildTimeline, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
 import { modelLabel, effortLabel } from '../sessionLabels.ts'
@@ -11,6 +11,7 @@ import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import styles from './Conversation.module.css'
 import { Item } from './Item.tsx'
+import { TurnFooter } from './TurnFooter.tsx'
 
 /** How close to the bottom (px) still counts as "at the bottom" for sticking. */
 const STICK_PX = 40
@@ -102,7 +103,7 @@ export function Conversation({ children }: { children?: ReactNode }) {
   const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
   const background = useMemo(() => (events ? latestBackgroundCount(events) : 0), [events])
-  const items = useMemo(() => (events ? buildTimeline(events) : []), [events])
+  const items = useMemo(() => (events ? splitUpNext(buildTimeline(events)).timeline : []), [events])
 
   if (id === null || !session) {
     return (
@@ -146,7 +147,7 @@ export function Conversation({ children }: { children?: ReactNode }) {
       ) : (
         <Timeline key={id} items={items} />
       )}
-      {/* The activity line (Task 11) goes here, between the timeline and the message box. */}
+      <TurnFooter sessionId={id} />
       {children}
     </main>
   )
