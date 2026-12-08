@@ -32,6 +32,11 @@ describe('parseTicket', () => {
     expect(parseTicket('a.md', open.replace(/\n/g, '\r\n'))).toEqual(parseTicket('a.md', open))
   })
 
+  it('a UTF-8 BOM parses like no BOM', () => {
+    expect(parseTicket('a.md', '﻿' + open)).toEqual(parseTicket('a.md', open))
+    expect(parseTicket('a.md', '﻿' + open.replace(/\n/g, '\r\n'))).toEqual(parseTicket('a.md', open))
+  })
+
   it('title keeps colons and drops quotes', () => {
     expect(parseTicket('a.md', ticket({ title: '"Gate: ask before push"', type: 'feature', status: 'open' })).title)
       .toBe('Gate: ask before push')
@@ -50,6 +55,10 @@ describe('readTickets', () => {
   it('skips README and the template', () => {
     const dir = dirWith({ 'README.md': '# Tickets\n', '_template.md': open, '2026-12-07-a.md': open })
     expect(readTickets(dir).map((t) => t.file)).toEqual(['2026-12-07-a.md'])
+  })
+
+  it('an upper-case .MD extension is still a ticket', () => {
+    expect(readTickets(dirWith({ '2026-12-07-a.MD': open })).map((t) => t.file)).toEqual(['2026-12-07-a.MD'])
   })
 
   it('missing folder is empty', () => {

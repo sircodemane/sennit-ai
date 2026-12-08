@@ -17,7 +17,8 @@ const DEFAULT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 /** Reads a ticket's front matter. Never throws: whatever is wrong goes in `problems`. */
 export function parseTicket(file: string, text: string): Ticket {
   const ticket: Ticket = { file, title: '', type: '', status: '', problems: [] }
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  // PowerShell 5.1 and some Windows editors start UTF-8 files with a BOM.
+  const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')
   const end = lines.indexOf('---', 1)
   if (lines[0] !== '---' || end === -1) {
     ticket.problems.push('no header')
@@ -48,7 +49,7 @@ export function readTickets(dir: string): Ticket[] {
   if (!fs.existsSync(dir)) return []
   const rank = (t: Ticket) => (t.problems.length > 0 ? STATUSES.length : STATUSES.indexOf(t.status))
   return fs.readdirSync(dir)
-    .filter((f) => f.endsWith('.md') && !NOT_TICKETS.has(f))
+    .filter((f) => f.toLowerCase().endsWith('.md') && !NOT_TICKETS.has(f))
     .map((f) => parseTicket(f, fs.readFileSync(path.join(dir, f), 'utf8')))
     .sort((a, b) => rank(a) - rank(b) || a.file.localeCompare(b.file))
 }
