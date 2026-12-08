@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -298,16 +298,54 @@ describe('SettingsPage', () => {
       expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
     })
 
-    it('Save carries the latest appearance even before the store has echoed it', async () => {
+    it('Save carries the latest appearance when the draft is stale', async () => {
       const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
       render(<SettingsPage />)
       await editGate()
+      // Another change arrives too, so the draft is flagged "elsewhere" and keeps its old appearance.
+      useSennit.setState({ settings: { ...makeSettings(), sleepAfterMinutes: 99 } })
+      expect(await screen.findByText('Settings changed elsewhere')).toBeTruthy()
       await userEvent.click(screen.getByRole('radio', { name: 'Dark' }))
       await userEvent.click(screen.getByRole('button', { name: 'Save' }))
       expect(post).toHaveBeenCalledTimes(2)
       const body = lastBody(post)
       expect(body.appearance.theme).toBe('dark')
       expect(body.gates.personal[0].pattern).toBe('git push --force')
+    })
+
+    describe('when saving fails', () => {
+      afterEach(() => {
+        delete document.documentElement.dataset.theme
+        delete document.documentElement.dataset.accent
+      })
+
+      it('puts the choice back and says so', async () => {
+        vi.spyOn(api, 'post').mockRejectedValue(new api.ApiError(500, 'nope'))
+        render(<SettingsPage />)
+        await userEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+        expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the appearance")
+        expect(useSennit.getState().settings?.appearance).toEqual({ theme: 'system', accent: 'lagoon' })
+        expect(document.documentElement.dataset.theme).toBeUndefined()
+        expect(document.documentElement.dataset.accent).toBe('lagoon')
+        expect(screen.getByRole('radio', { name: 'System' }).getAttribute('aria-checked')).toBe('true')
+      })
+
+      it('rolls back to what the server confirmed when two overlapping choices both fail', async () => {
+        const rejects: ((e: Error) => void)[] = []
+        vi.spyOn(api, 'post').mockImplementation(() => new Promise((_res, rej) => void rejects.push(rej)))
+        render(<SettingsPage />)
+        await userEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+        await userEvent.click(screen.getByRole('radio', { name: 'Iris' }))
+        expect(useSennit.getState().settings?.appearance).toEqual({ theme: 'dark', accent: 'iris' })
+        await act(async () => rejects[0](new Error('a')))
+        // The older failure does not roll back while a newer choice is pending.
+        expect(useSennit.getState().settings?.appearance).toEqual({ theme: 'dark', accent: 'iris' })
+        await act(async () => rejects[1](new Error('b')))
+        expect(useSennit.getState().settings?.appearance).toEqual({ theme: 'system', accent: 'lagoon' })
+        expect(document.documentElement.dataset.theme).toBeUndefined()
+        expect(document.documentElement.dataset.accent).toBe('lagoon')
+        expect(screen.getByRole('alert').textContent).toBe("Couldn't save the appearance")
+      })
     })
 
     it('moves between options with the arrow keys', async () => {

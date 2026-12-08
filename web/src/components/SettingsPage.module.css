@@ -133,13 +133,13 @@
   border: 1px solid var(--line);
 }
 .swatchLagoon {
-  background: #0a7c9a;
+  background: var(--swatch-lagoon);
 }
 .swatchIris {
-  background: #5b5bd6;
+  background: var(--swatch-iris);
 }
 .swatchMarigold {
-  background: #f0ae32;
+  background: var(--swatch-marigold);
 }
 
 /* Gate rules */

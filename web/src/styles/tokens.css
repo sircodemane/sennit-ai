@@ -42,6 +42,11 @@
   --rail-width: 264px;
   --inbox-width: 316px;
   --column-max: 660px;
+
+  /* Fixed accent colours for the Settings swatches, whichever accent is active. */
+  --swatch-lagoon: #0A7C9A;
+  --swatch-iris: #5B5BD6;
+  --swatch-marigold: #F0AE32;
 }
 
 :root[data-accent='lagoon'] {

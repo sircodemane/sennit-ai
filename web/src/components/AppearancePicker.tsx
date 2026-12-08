@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import type { AccentChoice, Appearance, ThemeChoice } from '../../../shared/types.ts'
 import { post } from '../api.ts'
 import { useSennit } from '../store.ts'
@@ -17,22 +17,35 @@ const ACCENTS: { value: AccentChoice; label: string; swatch: string }[] = [
 ]
 
 /** Choose an appearance: applied at once, then saved from the store's settings (never the page's draft). */
-async function choose(next: Partial<Appearance>): Promise<void> {
+// The last appearance the server confirmed, while choices are in flight; null when none are.
+let confirmed: Appearance | null = null
+let inFlight = 0
+let latest = 0
+
+async function choose(next: Partial<Appearance>, onFail: (failed: boolean) => void): Promise<void> {
   const current = useSennit.getState().settings
   if (!current) return
+  if (inFlight === 0) confirmed = current.appearance
   const appearance = { ...current.appearance, ...next }
+  const mine = ++latest
+  inFlight++
+  onFail(false)
   applyAppearance(appearance)
   // Update the store now so the page, and Save, see the latest choice before the server echoes it.
   useSennit.setState({ settings: { ...current, appearance } })
   try {
     await post('/api/settings', { ...current, appearance })
+    confirmed = appearance
   } catch {
-    // The save failed: go back to what the server still has.
+    // Only the newest choice rolls back, to what the server last confirmed; an older failure is overruled by it.
     const now = useSennit.getState().settings
-    if (now && now.appearance.theme === appearance.theme && now.appearance.accent === appearance.accent) {
-      useSennit.setState({ settings: { ...now, appearance: current.appearance } })
-      applyAppearance(current.appearance)
+    if (mine === latest && confirmed && now) {
+      useSennit.setState({ settings: { ...now, appearance: confirmed } })
+      applyAppearance(confirmed)
+      onFail(true)
     }
+  } finally {
+    inFlight--
   }
 }
 
@@ -87,11 +100,17 @@ function Segmented<T extends string>({
 
 export function AppearancePicker() {
   const appearance = useSennit((s) => s.settings?.appearance)
+  const [failed, setFailed] = useState(false)
   if (!appearance) return null
   return (
     <>
-      <Segmented label="Theme" options={THEMES} value={appearance.theme} onPick={(theme) => void choose({ theme })} />
-      <Segmented label="Accent" options={ACCENTS} value={appearance.accent} onPick={(accent) => void choose({ accent })} />
+      <Segmented label="Theme" options={THEMES} value={appearance.theme} onPick={(theme) => void choose({ theme }, setFailed)} />
+      <Segmented label="Accent" options={ACCENTS} value={appearance.accent} onPick={(accent) => void choose({ accent }, setFailed)} />
+      {failed && (
+        <p role="alert" className={styles.error}>
+          Couldn&apos;t save the appearance
+        </p>
+      )}
     </>
   )
 }
