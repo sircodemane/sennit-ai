@@ -6,6 +6,10 @@ node_modules/
 # Spike output: raw session logs and the probe's working folder
 spikes/stream-json/logs/
 spikes/stream-json/sandbox/
+spikes/role-brief/logs/
+spikes/role-brief/sandbox/
+spikes/sdk-mcp/logs/
+spikes/sdk-mcp/sandbox/
 
 # Git worktrees for isolated work
 .claude/worktrees/
