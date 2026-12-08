@@ -261,6 +261,48 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(statuses).not.toContain('needs_you')
   })
 
+  it('an agent review with important issues starts a fixer with that review, two rounds, then your review', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human' }
+    const { f, wt } = await toImplementer()
+    await commitIn(wt.sessionCwd, 'a.txt')
+    expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
+    await waitLive(f.id, 's4')
+    const issue = (problem: string) => ({ file: 'a.txt', problem, severity: 'important' })
+    expect(await tool('s4', 'report_review', { result: 'issues', issues: [issue('round one bug')] })).toMatchObject({ ok: true })
+    await waitLive(f.id, 's5')
+    expect(view(f.id).tasks[0]).toMatchObject({ status: 'fixing', round: 1 })
+    expect(fake.created[4]).toMatchObject({ workflow: { kind: 'fixer' }, prompt: expect.stringContaining('round one bug') })
+    await commitIn(wt.sessionCwd, 'fix1.txt')
+    expect(await tool('s5', 'finish_task', { summary: 'fixed one' })).toEqual({ ok: true, text: FINISHED_REPLY })
+    await waitLive(f.id, 's6')
+    expect(await tool('s6', 'report_review', { result: 'issues', issues: [issue('round two bug')] })).toMatchObject({ ok: true })
+    await waitLive(f.id, 's7')
+    // The second fixer answers the second review, never the first one again.
+    expect(fake.created[6].prompt).toContain('round two bug')
+    expect(fake.created[6].prompt).not.toContain('round one bug')
+    await commitIn(wt.sessionCwd, 'fix2.txt')
+    expect(await tool('s7', 'finish_task', { summary: 'fixed two' })).toEqual({ ok: true, text: FINISHED_REPLY })
+    await waitLive(f.id, 's8')
+    expect(await tool('s8', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
+    expect(view(f.id).tasks[0]).toMatchObject({ status: 'your_review', round: 3 })
+    expect(view(f.id).tasks[0].needsYou).toBeUndefined()
+    await waitFor(async () => (await runner.reviews(f.id, 't1')).length === 3, 'three reviews written')
+  })
+
+  it('a retried fixer answers the latest review', async () => {
+    const { f, wt } = await toImplementer()
+    await commitIn(wt.sessionCwd, 'a.txt')
+    await tool('s3', 'finish_task', { summary: 'did a' })
+    await waitLive(f.id, 's4')
+    await tool('s4', 'report_review', { result: 'issues', issues: [{ file: 'a.txt', problem: 'the bug', severity: 'important' }] })
+    await waitLive(f.id, 's5')
+    runner.observe({ type: 'session.updated', session: { ...fake.get('s5')!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await runner.act(f.id, { type: 'retry', taskId: 't1' })
+    await waitLive(f.id, 's6')
+    expect(fake.created[5]).toMatchObject({ workflow: { kind: 'fixer' }, prompt: expect.stringContaining('the bug') })
+  })
+
   it('treats turn.done without the tool call as stopped without finishing', async () => {
     const { f } = await toImplementer()
     runner.observe(turnDone('s3'))

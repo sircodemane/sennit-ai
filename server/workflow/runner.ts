@@ -49,10 +49,12 @@ type Entry = {
   /** Set while removing (and for every feature at shutdown): no new effects start and no new input is taken. */
   stopping: boolean
   removed: boolean
+  /** Settles once every review write started so far is done; a fixer that was not handed its review reads it after. */
+  reviewWrites: Promise<void>
 }
 
 function newEntry(feature: Feature, tasks: Task[]): Entry {
-  return { feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false }
+  return { feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false, reviewWrites: Promise.resolve() }
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -353,7 +355,7 @@ export class WorkflowRunner {
     const tasks = e.tasks
     switch (effect.kind) {
       case 'start_session':
-        this.track(e, this.startSession(e, feature, tasks, effect.session, effect.taskId))
+        this.track(e, this.startSession(e, feature, tasks, effect.session, effect.taskId, effect.review))
         return
       case 'send':
         this.sendTo(e, effect.sessionId, effect.text)
@@ -367,15 +369,19 @@ export class WorkflowRunner {
       case 'run_setup':
         this.runSetup(e, feature)
         return
-      case 'write_review':
-        this.store.writeReview(feature, effect.taskId, effect.review).catch((err) => {
+      case 'write_review': {
+        const write = this.store.writeReview(feature, effect.taskId, effect.review).then(() => {}, (err) => {
           console.error(`Sennit could not save a review for feature ${feature.id}: ${errorText(err)}`)
         })
+        e.reviewWrites = Promise.all([e.reviewWrites, write]).then(() => {})
         return
+      }
     }
   }
 
-  private async startSession(e: Entry, f: Feature, tasks: Task[], kind: SessionKind, taskId: string | undefined): Promise<void> {
+  private async startSession(
+    e: Entry, f: Feature, tasks: Task[], kind: SessionKind, taskId: string | undefined, review: ReviewRecord | undefined,
+  ): Promise<void> {
     const seq = ++e.startSeq
     let event: MachineEvent
     try {
@@ -385,7 +391,7 @@ export class WorkflowRunner {
       if (taskId !== undefined && !task) throw new Error(`Unknown task ${taskId}.`)
       const cwd = task ? f.worktree?.sessionCwd : project.path
       if (!cwd) throw new Error('The feature has no worktree yet.')
-      const prompt = firstMessage(kind, await this.messageInput(f, tasks, kind, task))
+      const prompt = firstMessage(kind, await this.messageInput(e, f, tasks, kind, task, review))
       const s = await this.deps.sessions.create({
         ...this.sessionDefaults(f.projectId), projectId: f.projectId, cwd, title: sessionTitle(f, kind, task),
         workflow: { featureId: f.id, ...(taskId !== undefined ? { taskId } : {}), role: ROLE_OF[kind], kind }, prompt,
@@ -406,8 +412,13 @@ export class WorkflowRunner {
     return this.post(e, event, { landing: true })
   }
 
-  /** What the first message needs, read from the store and the worktree. */
-  private async messageInput(f: Feature, tasks: Task[], kind: SessionKind, task: Task | undefined): Promise<MessageInput> {
+  /**
+   * What the first message needs, read from the store and the worktree. A fixer answers `review` when the machine handed
+   * it over; a fixer started later (Retry, Resume) reads the task's latest review once every pending write is done.
+   */
+  private async messageInput(
+    e: Entry, f: Feature, tasks: Task[], kind: SessionKind, task: Task | undefined, review: ReviewRecord | undefined,
+  ): Promise<MessageInput> {
     const input: MessageInput = { feature: f }
     if (kind === 'requirements') {
       input.startText = await this.store.readStart(f)
@@ -418,7 +429,7 @@ export class WorkflowRunner {
     input.task = task
     const ordered = [...tasks].sort((a, b) => a.order - b.order)
     input.earlier = ordered.filter((t) => t.order < task.order && (t.status === 'approved' || t.status === 'skipped'))
-    if (kind === 'fixer') input.review = (await this.store.readReviews(f, task.id)).at(-1)
+    if (kind === 'fixer') input.review = review ?? await this.latestReview(e, f, task)
     if (kind === 'reviewer' || (kind === 'implementer' && task.pass > 1)) {
       const wt = f.worktree
       if (wt && task.startCommit !== undefined) {
@@ -426,6 +437,14 @@ export class WorkflowRunner {
       }
     }
     return input
+  }
+
+  /** The record of the task's latest review summary, once every review write still running is done. */
+  private async latestReview(e: Entry, f: Feature, task: Task): Promise<ReviewRecord | undefined> {
+    await e.reviewWrites
+    const last = task.reviews.at(-1)
+    if (!last) return undefined
+    return (await this.store.readReviews(f, task.id)).find((r) => r.pass === last.pass && r.round === last.round)
   }
 
   private sendTo(e: Entry, sessionId: string, text: string): void {

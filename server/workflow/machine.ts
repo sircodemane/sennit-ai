@@ -22,7 +22,8 @@ export type MachineEvent =
   | { type: 'prepare_failed'; error: string }
   | { type: 'restarted' }
 export type Effect =
-  | { kind: 'start_session'; session: SessionKind; taskId?: string }
+  /** `review`: the review a fixer answers, carried here so the runner never reads it back before it is written. */
+  | { kind: 'start_session'; session: SessionKind; taskId?: string; review?: ReviewRecord }
   | { kind: 'send'; sessionId: string; text: string }
   | { kind: 'interrupt'; sessionId: string }
   | { kind: 'prepare' } // create the worktree (or reuse feature.worktree), copy includes, then setup
@@ -107,7 +108,7 @@ const wrongPhase = (st: Step, action: MachineAction['type']): string =>
 // ---- shared steps ----
 
 /** Starts a fresh session of `kind`, or queues it to start on resume when the feature is paused. */
-function begin(st: Step, kind: SessionKind, taskId?: string): void {
+function begin(st: Step, kind: SessionKind, taskId?: string, review?: ReviewRecord): void {
   const f = st.s.feature
   if (f.paused) {
     f.paused.resume = { kind: 'start', session: kind, ...(taskId !== undefined ? { taskId } : {}) }
@@ -118,7 +119,9 @@ function begin(st: Step, kind: SessionKind, taskId?: string): void {
     kind, ...(taskId !== undefined ? { taskId } : {}), ...(st.ctx.head !== undefined ? { startHead: st.ctx.head } : {}),
     toolCalled: false, followUpSent: false,
   }
-  st.effects.push({ kind: 'start_session', session: kind, ...(taskId !== undefined ? { taskId } : {}) })
+  st.effects.push({
+    kind: 'start_session', session: kind, ...(taskId !== undefined ? { taskId } : {}), ...(review !== undefined ? { review: structuredClone(review) } : {}),
+  })
 }
 
 /** Marks the live step as needing you. `live` is kept, so a reply in the chat can still finish the step. */
@@ -318,7 +321,7 @@ function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues
       needYou(st, 'review_limit', 'Three agent reviews in a row found important issues', 'reviewer')
     } else {
       t.status = 'fixing'
-      begin(st, 'fixer', t.id)
+      begin(st, 'fixer', t.id, review)
     }
     return
   }

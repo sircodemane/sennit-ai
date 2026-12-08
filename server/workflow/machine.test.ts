@@ -598,7 +598,7 @@ describe('task runner: brief cases', () => {
       r = step(started(r.state, `rv${round}`), report(`rv${round}`, [important]), ctx({ head: `c${round}` }))
       if (round < 3) {
         expect(r.state.tasks[0].status).toBe('fixing')
-        expect(r.effects).toEqual([{ kind: 'write_review', taskId: 't1', review: expect.anything() }, { kind: 'start_session', session: 'fixer', taskId: 't1' }])
+        expect(r.effects).toEqual([{ kind: 'write_review', taskId: 't1', review: expect.objectContaining({ round }) }, { kind: 'start_session', session: 'fixer', taskId: 't1', review: r.effects[0].kind === 'write_review' ? r.effects[0].review : undefined }])
         r = step(started(r.state, `fx${round}`), finish(`fx${round}`), ctx({ head: `c${round + 1}`, clean: true }))
       }
     }
@@ -737,7 +737,8 @@ describe('task runner: table rows', () => {
       const r = step(reviewing('rv1', REVIEW_ROUND_LIMIT - 1), report('rv1', [important]), ctx({ head: 'c2' }))
       expect(r.state.tasks[0].status).toBe('fixing')
       expect(r.state.feature.live).toEqual({ kind: 'fixer', taskId: 't1', startHead: 'c2', toolCalled: false, followUpSent: false })
-      expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'fixer', taskId: 't1' })
+      const review = { pass: 1, round: REVIEW_ROUND_LIMIT - 1, sessionId: 'rv1', result: 'issues', issues: [important], at: NOW }
+      expect(r.effects).toEqual([{ kind: 'write_review', taskId: 't1', review }, { kind: 'start_session', session: 'fixer', taskId: 't1', review }])
     })
     it('row T2: important issues at the limit need you', () => {
       const r = step(reviewing('rv1', REVIEW_ROUND_LIMIT), report('rv1', [important]), ctx({ head: 'c2' }))
