@@ -68,6 +68,12 @@ describe('App', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('shows no health strip when claude is only newer than tested (Settings carries that note)', () => {
+    useSennit.setState({ health: { ...okHealth, claude: { status: 'newer', message: 'Newer than the version Sennit was tested with (2.1.339).' } } })
+    render(<App />)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows the health message and refreshes on Check again', async () => {
     useSennit.setState({ health: { ...okHealth, claude: { status: 'missing', message: 'Claude Code was not found.' } } })
     const post = vi.spyOn(api, 'post').mockResolvedValue({})

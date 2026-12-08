@@ -4,7 +4,7 @@ import { compareVersions, parseVersionOutput, MIN_CLI_VERSION, TESTED_CLI_VERSIO
 describe('versions', () => {
   it('pins the supported and tested CLI versions', () => {
     expect(MIN_CLI_VERSION).toBe('2.1.337')
-    expect(TESTED_CLI_VERSION).toBe('2.1.337')
+    expect(TESTED_CLI_VERSION).toBe('2.1.339')
   })
 
   it('compares numerically, segment by segment', () => {

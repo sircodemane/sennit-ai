@@ -1,7 +1,7 @@
 /** Oldest Claude Code that Sennit runs (needs `hook_on_failure_supported` and the control requests it uses). */
 export const MIN_CLI_VERSION = '2.1.337'
-/** Newest Claude Code Sennit was tested against; newer ones run, with a quiet note. */
-export const TESTED_CLI_VERSION = '2.1.337'
+/** Newest Claude Code Sennit was tested against; newer ones run, with a quiet note in Settings (no strip). */
+export const TESTED_CLI_VERSION = '2.1.339'
 
 /** Numeric, segment-by-segment comparison of dotted versions; missing segments count as 0. */
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {

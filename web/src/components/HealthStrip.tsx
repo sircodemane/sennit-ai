@@ -28,7 +28,8 @@ export function HealthStrip() {
   const { busy, failed, check } = useHealthCheck()
   if (!health) return null
 
-  const claudeOk = health.claude.status === 'ok'
+  // "Newer than tested" still runs, so it is not worth a strip; Settings shows that note.
+  const claudeOk = health.claude.status === 'ok' || health.claude.status === 'newer'
   const writable = health.store.writable
   if (claudeOk && writable) return null
 

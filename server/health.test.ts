@@ -65,7 +65,7 @@ describe('computeHealth', () => {
   it('newer than tested', () => withHome(async (home) => {
     const h = await computeHealth({ home, settings: defaultSettings(), resolve: ver('2.2.0') })
     expect(h.claude.status).toBe('newer')
-    expect(h.claude.message).toBe('Newer than the version Sennit was tested with (2.1.337).')
+    expect(h.claude.message).toBe('Newer than the version Sennit was tested with (2.1.339).')
   }))
 
   it('takes the account from the settings cache', () => withHome(async (home) => {
