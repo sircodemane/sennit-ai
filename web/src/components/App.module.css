@@ -1,0 +1,52 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Three regions, no borders between them: the tinted rail and inbox separate themselves. */
+.layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--inbox-width);
+}
+
+.reconnect {
+  padding: var(--space-1) var(--space-3);
+  text-align: center;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.pageMessage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: 100%;
+  padding: var(--space-4);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  text-align: center;
+}
+
+.pageMessage p {
+  margin: 0;
+}
+
+/* Narrow windows: the inbox drops under the conversation rather than being crushed. */
+@media (max-width: 860px) {
+  .layout {
+    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .layout > :nth-child(3) {
+    grid-column: 1 / -1;
+    max-height: 40vh;
+  }
+}

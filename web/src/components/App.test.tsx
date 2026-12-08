@@ -29,6 +29,21 @@ describe('App', () => {
     expect(screen.getByText('Sennit restarted: open the new link from the terminal.')).toBeTruthy()
   })
 
+  it('shows the logo and message on the restarted page', () => {
+    useSennit.setState({ connection: 'restarted' })
+    render(<App />)
+    const message = screen.getByRole('alert')
+    expect(message.querySelector('svg')).not.toBeNull()
+    expect(message.textContent).toContain('Sennit restarted: open the new link from the terminal.')
+  })
+
+  it('shows the logo and message on the stopped page', () => {
+    useSennit.setState({ stopped: true })
+    render(<App />)
+    const message = screen.getByText('Sennit has stopped.').parentElement!
+    expect(message.querySelector('svg')).not.toBeNull()
+  })
+
   it('marks the session on screen viewed when its turn finishes (R20)', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue(undefined)
     vi.spyOn(api, 'get').mockResolvedValue([])

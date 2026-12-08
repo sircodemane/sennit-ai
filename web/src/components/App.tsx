@@ -1,12 +1,25 @@
+import type { ReactNode } from 'react'
 import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
 import { useAppearance } from '../theme.ts'
+import { Logo } from '../ui/Logo.tsx'
+import styles from './App.module.css'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { StreamList } from './StreamList.tsx'
+
+/** A whole-page message on the plain background, with the logo above the text. */
+export function PageMessage({ children, role }: { children: ReactNode; role?: 'alert' }) {
+  return (
+    <div className={styles.pageMessage} role={role}>
+      <Logo size={40} />
+      <p>{children}</p>
+    </div>
+  )
+}
 
 /** Layout A: streams, one conversation, and the inbox. The regions take no props: each reads the store itself. */
 export function App() {
@@ -16,21 +29,17 @@ export function App() {
   useAttention()
   useAppearance()
 
-  if (stopped) return <div className="page-message">Sennit has stopped.</div>
+  if (stopped) return <PageMessage>Sennit has stopped.</PageMessage>
 
   if (connection === 'restarted') {
-    return (
-      <div className="page-message" role="alert">
-        Sennit restarted: open the new link from the terminal.
-      </div>
-    )
+    return <PageMessage role="alert">Sennit restarted: open the new link from the terminal.</PageMessage>
   }
 
   return (
-    <div className="app">
-      {connection === 'lost' && <div className="reconnect-bar">Reconnecting…</div>}
+    <div className={styles.app}>
+      {connection === 'lost' && <div className={styles.reconnect}>Reconnecting…</div>}
       <HealthStrip />
-      <div className="layout-a">
+      <div className={styles.layout}>
         <StreamList />
         {view === 'settings' ? (
           <SettingsPage />

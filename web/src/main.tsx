@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { connectEvents, initToken } from './api.ts'
-import { App } from './components/App.tsx'
+import { App, PageMessage } from './components/App.tsx'
 import { DEFAULT_APPEARANCE } from '../../shared/types.ts'
 import { applyAppearance, storedAppearance } from './theme.ts'
 import { handleServerEvent, setDisconnect, useSennit } from './store.ts'
@@ -14,7 +14,7 @@ applyAppearance(storedAppearance() ?? DEFAULT_APPEARANCE)
 const token = initToken(window.location, window.sessionStorage)
 
 if (token === null) {
-  root.render(<div className="page-message">Open Sennit from the link printed in the terminal.</div>)
+  root.render(<PageMessage>Open Sennit from the link printed in the terminal.</PageMessage>)
 } else {
   setDisconnect(
     connectEvents(handleServerEvent, (connection) => {

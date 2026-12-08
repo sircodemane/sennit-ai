@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { post } from '../api.ts'
 import { useSennit } from '../store.ts'
+import { Button } from '../ui/Button.tsx'
+import styles from './HealthStrip.module.css'
 
 /** "Check again": asks the server to re-run the health check (the result arrives as a `health` event). */
 export function useHealthCheck() {
@@ -35,14 +37,14 @@ export function HealthStrip() {
   if (!writable) messages.push(`Sennit cannot write to its folder (${health.store.path}), so changes will not be saved.`)
 
   return (
-    <div className="health-strip" role="alert">
-      <span className="health-message">
+    <div className={styles.strip} role="alert">
+      <span>
         {messages.join(' ')}
         {failed && ' The check failed; try again.'}
       </span>
-      <button type="button" onClick={() => void check()} disabled={busy}>
+      <Button onClick={() => void check()} disabled={busy}>
         Check again
-      </button>
+      </Button>
     </div>
   )
 }
