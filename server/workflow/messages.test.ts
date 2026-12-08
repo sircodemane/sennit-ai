@@ -1,0 +1,104 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { Feature, ReviewRecord, Task } from '../../shared/workflow.ts'
+import { DIFF_INLINE_CHARS, PROMPTS_DIR, briefPath, firstMessage } from './messages.ts'
+import { allowedToolsFor } from './tools.ts'
+
+const feature: Feature = {
+  id: 'f1', projectId: 'p1', title: 'Dark mode', slug: 'dark-mode', createdAt: '2026-12-08T00:00:00Z', updatedAt: '2026-12-08T00:00:00Z',
+  phase: 'running', specVersion: 1, tasksEdited: false, planningSessionIds: [],
+  worktree: { branch: 'sennit/dark-mode', path: '/w', sessionCwd: '/w', baseCommit: 'abc' },
+}
+const task: Task = {
+  id: 't2', order: 2, title: 'Theme toggle', now: 'No toggle exists.', want: 'A toggle in the header.', doneWhen: 'Clicking it flips the theme.',
+  testFirst: 'toggle.test.ts: clicking flips data-theme', areas: ['web/Header.tsx'], dependsOn: [],
+  status: 'implementing', pass: 1, round: 0, sessions: [], reviews: [],
+}
+const earlier: Task = { ...task, id: 't1', order: 1, title: 'Theme tokens', status: 'approved', summary: 'Added CSS variables.' }
+const review: ReviewRecord = {
+  pass: 1, round: 1, sessionId: 's', result: 'issues', at: '2026-12-08T00:00:00Z',
+  issues: [{ file: 'a.ts', problem: 'off by one', severity: 'important' }, { file: 'b.ts', problem: 'name', severity: 'minor' }],
+}
+
+describe('briefs', () => {
+  it('lives next to this module', () => {
+    expect(briefPath('planning')).toBe(path.join(PROMPTS_DIR, 'planning.md'))
+  })
+  it.each(['requirements', 'planning', 'implementer', 'reviewer'] as const)('the %s brief exists, names its tools and its sources', async (role) => {
+    const text = await fs.readFile(briefPath(role), 'utf8')
+    expect(text).toMatch(/^<!-- adapted from superpowers 7\.0\.2: /)
+    for (const tool of allowedToolsFor(role)) expect(text).toContain(tool)
+    expect(text).toMatch(/Skill tool/)
+    expect(text).toMatch(/ToolSearch/)
+    const body = text.slice(text.indexOf('\n'))
+    expect(body).not.toMatch(/human partner|docs\/superpowers|subagent|superpowers:/i)
+  })
+  it('THIRD_PARTY_NOTICES carries the MIT notice', async () => {
+    const text = await fs.readFile('THIRD_PARTY_NOTICES.md', 'utf8')
+    expect(text).toMatch(/Copyright \(c\) 2025 Jesse Vincent/)
+    expect(text).toContain('https://github.com/obra/superpowers')
+  })
+})
+
+describe('firstMessage', () => {
+  it('requirements gets the title and starting point', () => {
+    expect(firstMessage('requirements', { feature, startText: 'Make it dark' })).toBe('# Feature: Dark mode\n\n## Starting point\n\nMake it dark\n')
+    expect(firstMessage('requirements', { feature })).toContain('## Starting point\n\n(none given)')
+  })
+  it('planning gets the spec', () => {
+    expect(firstMessage('planning', { feature, spec: '# Spec\nbody' })).toBe('# Feature: Dark mode\n\n## Spec\n\n# Spec\nbody\n')
+  })
+  it('the implementer gets the task, earlier tasks and the spec, and the closing line', () => {
+    const m = firstMessage('implementer', { feature, task, earlier: [earlier], spec: 'SPEC' })
+    expect(m.startsWith('# Task 2: Theme toggle\n')).toBe(true)
+    const order = ['## Now', '## Want', '## Done when', '## Test first', '## Areas', '## Earlier tasks', '## Spec'].map((h) => m.indexOf(h))
+    expect(order.every((at) => at >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    expect(m).toContain('- web/Header.tsx')
+    expect(m).toContain('- Theme tokens: Added CSS variables.')
+    expect(m).not.toContain('## Requested changes')
+    expect(m.trimEnd().endsWith('Work in this folder on branch sennit/dark-mode. When done, call mcp__sennit__finish_task with a short summary.')).toBe(true)
+  })
+  it('the implementer leaves out empty optional sections', () => {
+    const m = firstMessage('implementer', { feature, task: { ...task, testFirst: undefined, areas: [] }, earlier: [], spec: 'SPEC' })
+    expect(m).not.toContain('## Test first')
+    expect(m).not.toContain('## Areas')
+    expect(m).not.toContain('## Earlier tasks')
+  })
+  it('the implementer after Request changes gets the note and the change so far', () => {
+    const m = firstMessage('implementer', {
+      feature, task: { ...task, pass: 2, note: 'Use the system setting too.' }, spec: 'SPEC',
+      diff: { command: 'git diff a..HEAD', text: '+toggle' },
+    })
+    expect(m).toContain('## Requested changes\n\nUse the system setting too.')
+    expect(m).toContain('## The change so far')
+    expect(m).toContain('git diff a..HEAD')
+    expect(m).toContain('```diff\n+toggle')
+    expect(m.indexOf('## Requested changes')).toBeLessThan(m.indexOf('Work in this folder'))
+  })
+  it('the fixer gets every issue with its severity', () => {
+    const m = firstMessage('fixer', { feature, task, review, earlier: [earlier], spec: 'SPEC' })
+    expect(m).toContain('## Review issues to fix')
+    expect(m).toContain('- [important] a.ts: off by one')
+    expect(m).toContain('- [minor] b.ts: name')
+    expect(m).toContain('Fix the important issues; fix minor ones if they are quick. Then commit and call mcp__sennit__finish_task.')
+    expect(m).not.toContain('## Earlier tasks')
+    expect(m).not.toContain('## Spec')
+    expect(m).toContain('## Want')
+  })
+  it('the reviewer gets the diff inline only when it is small', () => {
+    const small = firstMessage('reviewer', { feature, task, diff: { command: 'git diff a..b', text: '+x' } })
+    expect(small.startsWith('# Review task 2: Theme toggle\n')).toBe(true)
+    expect(small).toContain('## Want')
+    expect(small).toContain('## Done when')
+    expect(small).toContain('## The change\n\nRun `git diff a..b` to see it.')
+    expect(small).toContain('```diff\n+x')
+    expect(small.trimEnd().endsWith('Call mcp__sennit__report_review when done.')).toBe(true)
+    const big = firstMessage('reviewer', { feature, task, diff: { command: 'git diff a..b', text: 'x'.repeat(DIFF_INLINE_CHARS + 1) } })
+    expect(big).toContain('The diff is too large to include; run the command above.')
+    expect(big).not.toContain('```diff')
+    const edge = firstMessage('reviewer', { feature, task, diff: { command: 'git diff a..b', text: 'x'.repeat(DIFF_INLINE_CHARS) } })
+    expect(edge).toContain('```diff')
+  })
+})
