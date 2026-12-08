@@ -1,0 +1,121 @@
+import type { Task, TaskEdit, TaskStatus } from '../../shared/workflow.js'
+
+export const MAX_TASKS = 50
+export const MAX_FIELD_CHARS = 4000 // now/want/doneWhen/testFirst; title <= MAX_TITLE_CHARS
+const MAX_TITLE_CHARS = 200
+
+/** The planner's input: tasks in run order; `key` is the planner's own label, used in dependsOn. */
+export type PlannedTask = { key: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
+type Result = { ok: true; tasks: Task[] } | { ok: false; errors: string[] }
+
+const LOCKED: TaskStatus[] = ['approved', 'skipped', 'implementing', 'agent_review', 'fixing', 'your_review']
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const label = (i: number, title: string): string => `Task ${i + 1} "${title}"`
+
+function fresh(id: string, order: number, f: { title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas: string[]; dependsOn: string[] }): Task {
+  const t: Task = { id, order, title: f.title, now: f.now, want: f.want, doneWhen: f.doneWhen, areas: f.areas, dependsOn: f.dependsOn, status: 'waiting', pass: 1, round: 0, sessions: [], reviews: [] }
+  if (f.testFirst !== undefined) t.testFirst = f.testFirst
+  return t
+}
+
+/** Field, dependency and order checks shared by validatePlan and editTasks. `dependsOn` holds ids. */
+function checkList(tasks: Task[], name: (i: number) => string): string[] {
+  const errors: string[] = []
+  const index = new Map(tasks.map((t, i) => [t.id, i]))
+  tasks.forEach((t, i) => {
+    const n = name(i)
+    if (!t.title.trim()) errors.push(`${n} needs a title.`)
+    else if (t.title.length > MAX_TITLE_CHARS) errors.push(`${n} has a title over ${MAX_TITLE_CHARS} characters.`)
+    if (!t.want.trim()) errors.push(`${n} needs a want.`)
+    if (!t.doneWhen.trim()) errors.push(`${n} needs a doneWhen.`)
+    for (const f of ['now', 'want', 'doneWhen', 'testFirst'] as const) {
+      if ((t[f] ?? '').length > MAX_FIELD_CHARS) errors.push(`${n} has ${f} over ${MAX_FIELD_CHARS} characters.`)
+    }
+    for (const d of t.dependsOn) {
+      const at = index.get(d)
+      if (at === undefined) errors.push(`${n} depends on "${d}", which is not in the list.`)
+      else if (at >= i) errors.push(`${n} depends on "${tasks[at].title}", which does not come before it. Put dependencies first.`)
+    }
+  })
+  return errors
+}
+
+export function validatePlan(input: unknown): Result {
+  if (!Array.isArray(input) || input.length === 0) return { ok: false, errors: ['Give at least one task.'] }
+  const errors: string[] = []
+  if (input.length > MAX_TASKS) errors.push(`Give at most ${MAX_TASKS} tasks (got ${input.length}).`)
+  const items = input.map((x) => (isObj(x) ? x : {}))
+  const idOfKey = new Map<string, string>()
+  const titleOf = (i: number) => str(items[i].title)
+  items.forEach((it, i) => {
+    const key = str(it.key).trim()
+    if (!key) errors.push(`${label(i, titleOf(i))} needs a key.`)
+    else if (idOfKey.has(key)) errors.push(`${label(i, titleOf(i))} has a duplicate key "${key}".`)
+    else idOfKey.set(key, `t${i + 1}`)
+  })
+  const tasks = items.map((it, i) => {
+    const dependsOn: string[] = []
+    for (const k of strList(it.dependsOn)) {
+      const id = idOfKey.get(k)
+      if (id === undefined) errors.push(`${label(i, titleOf(i))} depends on "${k}", which no task has.`)
+      else dependsOn.push(id)
+    }
+    return fresh(`t${i + 1}`, i + 1, {
+      title: titleOf(i), now: str(it.now), want: str(it.want), doneWhen: str(it.doneWhen),
+      testFirst: typeof it.testFirst === 'string' ? it.testFirst : undefined, areas: strList(it.areas), dependsOn,
+    })
+  })
+  errors.push(...checkList(tasks, (i) => label(i, tasks[i].title)))
+  return errors.length ? { ok: false, errors } : { ok: true, tasks }
+}
+
+const TEXT_FIELDS = ['title', 'now', 'want', 'doneWhen', 'testFirst'] as const
+function sameText(t: Task, e: Task): boolean {
+  return TEXT_FIELDS.every((f) => (t[f] ?? undefined) === (e[f] ?? undefined))
+    && JSON.stringify(t.areas) === JSON.stringify(e.areas) && JSON.stringify(t.dependsOn) === JSON.stringify(e.dependsOn)
+}
+
+export function editTasks(current: Task[], edits: unknown): Result {
+  if (!Array.isArray(edits)) return { ok: false, errors: ['Give the task list as an array.'] }
+  if (edits.length > MAX_TASKS) return { ok: false, errors: [`Give at most ${MAX_TASKS} tasks (got ${edits.length}).`] }
+  const errors: string[] = []
+  const byId = new Map(current.map((t) => [t.id, t]))
+  let next = current.reduce((m, t) => Math.max(m, Number(/^t(\d+)$/.exec(t.id)?.[1] ?? 0)), 0) + 1
+  const seen = new Set<string>()
+  const built: Task[] = edits.map((raw, i) => {
+    const e: Partial<TaskEdit> = isObj(raw) ? raw : {}
+    const fields = {
+      title: str(e.title), now: str(e.now), want: str(e.want), doneWhen: str(e.doneWhen),
+      testFirst: typeof e.testFirst === 'string' ? e.testFirst : undefined, areas: strList(e.areas), dependsOn: strList(e.dependsOn),
+    }
+    if (e.id === undefined) return fresh(`t${next++}`, i + 1, fields)
+    const old = byId.get(e.id)
+    if (!old) {
+      errors.push(`${label(i, fields.title)} has an unknown id "${e.id}".`)
+      return fresh(e.id, i + 1, fields)
+    }
+    if (seen.has(e.id)) errors.push(`${label(i, fields.title)} repeats id "${e.id}".`)
+    seen.add(e.id)
+    const t: Task = { ...old, ...fields, order: i + 1 }
+    if (fields.testFirst === undefined) delete t.testFirst
+    return t
+  })
+
+  const locked = current.filter((t) => LOCKED.includes(t.status))
+  const needsYou = current.filter((t) => t.status === 'needs_you')
+  const mustLead = [...locked, ...needsYou]
+  mustLead.forEach((old, i) => {
+    if (built[i]?.id !== old.id) {
+      errors.push(`Task "${old.title}" must stay at position ${i + 1}: ${LOCKED.includes(old.status) ? 'tasks that have started come first, in their current order' : 'the task that needs you comes right after them'}.`)
+    }
+  })
+  locked.forEach((old) => {
+    const b = built.find((t) => t.id === old.id)
+    if (b && !sameText(old, b)) errors.push(`Task "${old.title}" is locked: it has started.`)
+  })
+
+  errors.push(...checkList(built, (i) => label(i, built[i].title)))
+  return errors.length ? { ok: false, errors } : { ok: true, tasks: built }
+}
