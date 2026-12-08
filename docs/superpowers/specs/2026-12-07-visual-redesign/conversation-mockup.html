@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sennit: conversation states</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; background: #e4e5e9; color: #222; font: 15px/1.5 system-ui, sans-serif; }
+  .page { max-width: 1500px; margin: 0 auto; padding: 28px 28px 80px; }
+  .intro h1 { font-size: 22px; margin: 0 0 6px; }
+  .intro p { margin: 0 0 6px; max-width: 80ch; color: #444; }
+  .intro ol { margin: 6px 0 0; padding-left: 22px; color: #444; max-width: 90ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; align-items: start; }
+  .mode { font: 600 13px system-ui; color: #555; margin: 0 0 6px; }
+  .frame { border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
+  h2.sub { font-size: 18px; margin: 40px 0 0; }
+
+  .t-q { --font: 'Hanken Grotesk', sans-serif; --r-card: 12px; --r-btn: 8px; --r-chip: 6px; }
+  .t-q.light { --bg:#FFFFFF; --rail:#F5F6F8; --surface:#FFFFFF; --line:#E8EAEE; --text:#22262E; --text-2:#4B505B; --muted:#8A909C; --chip:#EEF0F3; --you:#F0F2F5; --need:#D6336C; --on-need:#FFFFFF; --code:#F5F6F8; --accent:#0A7C9A; --on-accent:#FFFFFF; --sel:#E0F1F6; --ok:#2F7D4F; --warn-bg:#FBF3DF; --warn:#8A5A00; }
+  .t-q.dark  { --bg:#22262D; --rail:#1C1F25; --surface:#2A2E36; --line:#30343C; --text:#E8EAEE; --text-2:#B5BAC4; --muted:#868C98; --chip:#30353E; --you:#2E333C; --need:#FF6B9A; --on-need:#2A0714; --code:#1C1F25; --accent:#5CC6E0; --on-accent:#062730; --sel:#213F49; --ok:#7DCB98; --warn-bg:#3A3222; --warn:#F2C66B; }
+
+  .conv { background: var(--bg); color: var(--text); font: 14px/1.55 var(--font); display: flex; flex-direction: column; }
+  .conv * { box-sizing: border-box; }
+  .conv-head { display: flex; align-items: center; gap: 8px; padding: 16px 24px 6px; }
+  .conv-head h1 { font-size: 16.5px; font-weight: 650; margin: 0 8px 0 0; }
+  .pill { font-size: 12px; color: var(--text-2); background: var(--chip); border-radius: var(--r-chip); padding: 1px 8px; white-space: nowrap; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .col { padding: 18px 24px 8px; display: flex; flex-direction: column; gap: 14px; }
+  .you { align-self: flex-end; max-width: 82%; background: var(--you); border-radius: 12px; padding: 10px 14px; }
+  .claude { margin: 0; }
+  .claude code { font: 12.5px 'JetBrains Mono', monospace; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+
+  /* actions */
+  .acts { display: flex; flex-direction: column; gap: 3px; border-left: 2px solid var(--chip); padding: 2px 0 2px 14px; }
+  .act { display: flex; gap: 10px; align-items: baseline; font-size: 13px; color: var(--muted); min-width: 0; }
+  .act .tool { font: 600 12px 'JetBrains Mono', monospace; color: var(--text-2); flex: none; min-width: 40px; }
+  .act .arg { font: 12px 'JetBrains Mono', monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act .res { margin-left: auto; font-size: 12px; white-space: nowrap; }
+  .act .chev { color: var(--muted); font-size: 11px; width: 10px; flex: none; }
+  .act.open .tool, .act.open .arg { color: var(--text); }
+  .out { margin: 2px 0 6px 20px; font: 12px/1.5 'JetBrains Mono', monospace; background: var(--code); border-radius: 8px; padding: 8px 12px; color: var(--text-2); white-space: pre; overflow: hidden; }
+  .sub-acts { margin: 2px 0 4px 20px; border-left: 2px solid var(--chip); padding-left: 12px; display: flex; flex-direction: column; gap: 3px; }
+  .agent-sum { margin: 0 0 4px 20px; font-size: 13px; color: var(--text-2); }
+
+  /* closed decisions */
+  .closed { display: flex; flex-direction: column; gap: 6px; }
+  .closed-line { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
+  .verdict { font-weight: 650; flex: none; display: inline-flex; gap: 5px; align-items: baseline; }
+  .verdict.allowed { color: var(--ok); }
+  .verdict.denied { color: var(--need); }
+  .verdict.answered { color: var(--accent); }
+  .verdict.gone { color: var(--muted); font-weight: 500; }
+  .closed-line .arg { font: 12px 'JetBrains Mono', monospace; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .closed-line .why { color: var(--muted); }
+  .closed-detail { margin-left: 22px; background: var(--rail); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .closed-detail .k { color: var(--muted); font-size: 12px; }
+  .closed-detail .code { font: 12px 'JetBrains Mono', monospace; color: var(--text); }
+  .note { border-left: 2px solid var(--line); padding-left: 10px; color: var(--text); }
+
+  .notice { display: flex; gap: 10px; background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
+  .notice b { flex: none; }
+
+  .turn-end { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+  .turn-end::before, .turn-end::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+  .you.cancelled { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+  .you.cancelled .txt { text-decoration: line-through; text-decoration-color: var(--muted); }
+  .you-meta { align-self: flex-end; font-size: 12px; color: var(--muted); margin-top: -10px; }
+
+  .activity { display: flex; gap: 10px; align-items: center; color: var(--text-2); font-size: 13px; padding-left: 2px; }
+  .activity .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .activity .arg { font: 12px 'JetBrains Mono', monospace; color: var(--muted); }
+  .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--chip); border-top-color: var(--accent); animation: spin 1s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-color: var(--accent); } }
+
+  .upnext { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; padding-top: 4px; }
+  .upnext .lbl { font-size: 12px; color: var(--muted); }
+  .queued { display: flex; gap: 12px; align-items: center; max-width: 82%; border: 1.5px dashed var(--line); border-radius: 12px; padding: 8px 8px 8px 14px; color: var(--text-2); }
+  .t-q.dark .queued { border-color: #4A505B; }
+  .light .queued { border-color: #CDD1D8; }
+  .btn { font: 600 13px var(--font); padding: 5px 12px; border-radius: var(--r-btn); border: 0; background: var(--chip); color: var(--text); white-space: nowrap; }
+  .btn.primary { background: var(--accent); color: var(--on-accent); }
+  .btn.quiet { background: transparent; color: var(--muted); }
+
+  .composer { padding: 10px 24px 20px; }
+  .box { background: var(--rail); border-radius: 12px; padding: 10px 10px 10px 18px; display: flex; gap: 10px; align-items: center; }
+  .box .ph { flex: 1; color: var(--muted); }
+
+  .empty { height: 330px; }
+  .empty .middle { flex: 1; display: grid; place-items: center; text-align: center; color: var(--muted); }
+  .empty .middle b { display: block; color: var(--text); font-size: 15px; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <h1>The conversation, in every state the redesign touches</h1>
+    <p>One made-up session, top to bottom, in Lagoon. What to look for:</p>
+    <ol>
+      <li>Tool calls stay quiet grey until you open one. A subagent nests its own calls under its <code>Agent</code> row.</li>
+      <li>A closed card becomes one line saying what you decided (allowed, denied, answered or withdrawn) and opens for details, including your note.</li>
+      <li>Each turn ends with a quiet rule saying how long it took.</li>
+      <li>A cancelled message is outlined and struck through, and says it was never sent.</li>
+      <li>While a turn runs, one line above the message box says what’s happening, with a timer. That spinner is the only thing on screen that moves.</li>
+      <li>Queued messages wait below it, under “Up next”, dashed, each with a Cancel.</li>
+      <li>Lines Claude breaks with a single newline stay on separate lines.</li>
+    </ol>
+  </div>
+
+  <div class="pair">
+    <div><div class="mode">Light</div><div class="frame t-q light"></div></div>
+    <div><div class="mode">Dark</div><div class="frame t-q dark"></div></div>
+  </div>
+
+  <h2 class="sub">A new session, before the first message</h2>
+  <div class="pair">
+    <div><div class="mode">Light</div><div class="frame t-q light e"></div></div>
+    <div><div class="mode">Dark</div><div class="frame t-q dark e"></div></div>
+  </div>
+</div>
+
+<template id="conv">
+  <div class="conv">
+    <div class="conv-head"><h1>Stop shows as turn failed</h1><span class="pill">Opus 5.5</span><span class="pill">high effort</span><span class="pill mono">fix/stop-status</span></div>
+    <div class="col">
+      <div class="you">When I press Stop, the turn shows as “Turn failed”. Can you find where that’s decided?</div>
+      <div class="acts">
+        <div class="act open"><span class="chev">▾</span><span class="tool">Agent</span><span class="arg">Explore: find where turn results are mapped</span><span class="res">done in 14s</span></div>
+        <div class="sub-acts">
+          <div class="act"><span class="tool">Grep</span><span class="arg">"turn.failed" in server/</span><span class="res">6 matches</span></div>
+          <div class="act"><span class="tool">Read</span><span class="arg">server/claude/translate.ts</span></div>
+        </div>
+        <div class="agent-sum">Every <code class="mono">result</code> with an error subtype becomes <code class="mono">turn.failed</code> in translate.ts:142.</div>
+        <div class="act"><span class="chev">▸</span><span class="tool">Edit</span><span class="arg">server/claude/translate.ts</span><span class="res">+14 −3</span></div>
+        <div class="act open"><span class="chev">▾</span><span class="tool">Bash</span><span class="arg">npm test -- translate</span><span class="res">31 passed</span></div>
+      </div>
+      <div class="out"> ✓ server/claude/translate.test.ts (31 tests) 412ms
+ Test Files  1 passed (1)
+      Tests  31 passed (31)</div>
+      <p class="claude">Fixed. Changes:<br>– a stop you asked for now ends as <code>turn.stopped</code><br>– a crash still ends as <code>turn.failed</code></p>
+      <div class="closed">
+        <div class="closed-line"><span class="verdict allowed">✓ Allowed</span><span class="arg">git push -u origin fix/stop-status</span></div>
+      </div>
+      <div class="closed">
+        <div class="closed-line"><span class="chev" style="color:var(--muted);font-size:11px">▾</span><span class="verdict denied">✕ Denied</span><span class="arg">rm -rf dist</span><span class="why">with your note</span></div>
+        <div class="closed-detail">
+          <span class="k">Bash command</span><span class="code">rm -rf dist</span>
+          <span class="k">Your note</span><span class="note">Use npm run clean, it keeps the cache folder.</span>
+        </div>
+      </div>
+      <div class="closed">
+        <div class="closed-line"><span class="verdict answered">✓ Answered</span><span>Open a pull request now?</span><span class="why">Yes, as a draft</span></div>
+      </div>
+      <div class="notice"><b>Warning</b><span>Claude Code 2.1.340 is newer than Sennit has been tested with.</span></div>
+      <div class="turn-end">Finished in 2m 08s</div>
+      <div class="you cancelled"><span class="txt">Also bump the version number</span></div>
+      <div class="you-meta">Cancelled, never sent</div>
+      <div class="you">Run the whole test suite before you open the PR.</div>
+      <div class="activity"><span class="spin"></span>Running Bash <span class="arg">npm test</span><span class="t">0:42</span></div>
+      <div class="upnext">
+        <span class="lbl">Up next</span>
+        <div class="queued"><span>Then add a line to the changelog</span><span class="btn quiet">Cancel</span></div>
+      </div>
+    </div>
+    <div class="composer"><div class="box"><span class="ph">Message Claude</span><span class="btn primary">Send</span></div></div>
+  </div>
+</template>
+
+<template id="empty">
+  <div class="conv empty">
+    <div class="conv-head"><h1>New session</h1><span class="pill">Sonnet 5.5</span><span class="pill">default effort</span><span class="pill mono">main</span></div>
+    <div class="middle"><div><b>Nothing here yet</b>Send a message to start this session.</div></div>
+    <div class="composer"><div class="box"><span class="ph">Message Claude</span><span class="btn primary">Send</span></div></div>
+  </div>
+</template>
+
+<script>
+  const c = document.getElementById('conv'), e = document.getElementById('empty');
+  document.querySelectorAll('.frame').forEach(f => f.appendChild((f.classList.contains('e') ? e : c).content.cloneNode(true)));
+</script>
+</body>
+</html>

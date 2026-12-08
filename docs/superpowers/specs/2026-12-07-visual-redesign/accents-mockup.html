@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sennit: quiet ink, softened</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; background: #e4e5e9; color: #222; font: 15px/1.5 system-ui, sans-serif; }
+  .page { max-width: 1500px; margin: 0 auto; padding: 28px 28px 80px; }
+  .intro h1 { font-size: 22px; margin: 0 0 6px; }
+  .intro p { margin: 0 0 6px; max-width: 78ch; color: #444; }
+  nav { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; padding: 10px 0; background: #e4e5e9; }
+  nav a { color: #222; background: #fff; border-radius: 8px; padding: 4px 14px; text-decoration: none; font-weight: 600; font-size: 14px; }
+  section.dir { margin-top: 36px; }
+  .dir-head { display: flex; gap: 24px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+  .dir-head h2 { margin: 0 0 4px; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .dir-head p { margin: 0; max-width: 80ch; color: #444; }
+  .sw { display: inline-block; width: 18px; height: 18px; border-radius: 5px; }
+  .pick { flex: none; font: 600 14px system-ui; padding: 8px 18px; border-radius: 8px; border: 2px solid #222; background: #fff; cursor: pointer; }
+  .pick.selected { background: #222; color: #fff; }
+  .mode { font: 600 13px system-ui; color: #555; margin: 14px 0 6px; }
+  .frame { border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
+
+  /* ---------- base: quiet ink, softened ---------- */
+  .t-q { --font: 'Hanken Grotesk', sans-serif; --r-row: 8px; --r-card: 12px; --r-box: 12px; --r-btn: 8px; --r-chip: 6px; --r-you: 12px; }
+  .t-q.light { --bg:#FFFFFF; --rail:#F5F6F8; --inbox:#F5F6F8; --surface:#FFFFFF; --line:#E8EAEE; --text:#22262E; --text-2:#4B505B; --muted:#8A909C; --chip:#EEF0F3; --you:#F0F2F5; --need:#D6336C; --on-need:#FFFFFF; --work:#4B505B; --done:#22262E; --idle:#C5C9D0; --code:#F5F6F8; }
+  .t-q.dark  { --bg:#22262D; --rail:#1C1F25; --inbox:#1C1F25; --surface:#2A2E36; --line:#30343C; --text:#E8EAEE; --text-2:#B5BAC4; --muted:#868C98; --chip:#30353E; --you:#2E333C; --need:#FF6B9A; --on-need:#2A0714; --work:#B5BAC4; --done:#E8EAEE; --idle:#4E535D; --code:#1C1F25; }
+  /* accents */
+  .iris.light    { --accent:#5B5BD6; --on-accent:#FFFFFF; --sel:#ECECFB; }
+  .iris.dark     { --accent:#A5A6FF; --on-accent:#17173A; --sel:#363859; }
+  .lagoon.light  { --accent:#0A7C9A; --on-accent:#FFFFFF; --sel:#E0F1F6; }
+  .lagoon.dark   { --accent:#5CC6E0; --on-accent:#062730; --sel:#213F49; }
+  .marigold.light{ --accent:#F0AE32; --on-accent:#2E1F00; --sel:#FCF0D6; }
+  .marigold.dark { --accent:#F5C25E; --on-accent:#2E1F00; --sel:#463A20; }
+
+  /* ---------- the app ---------- */
+  .app { display: grid; grid-template-columns: 264px minmax(0,1fr) 316px; height: 600px; background: var(--bg); color: var(--text); font: 14px/1.55 var(--font); }
+  .app * { box-sizing: border-box; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .rail { background: var(--rail); padding: 18px 12px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; padding: 0 8px; letter-spacing: -.01em; }
+  .brand svg path { fill: none; stroke-width: 2.6; stroke-linecap: round; }
+  .brand .w1 { stroke: var(--accent); } .brand .w2 { stroke: var(--text-2); opacity: .7; } .brand .w3 { stroke: var(--text-2); opacity: .35; }
+  .new { align-self: flex-start; display: flex; gap: 8px; align-items: center; font: 600 14px var(--font); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-btn); padding: 8px 16px; margin-left: 4px; }
+  .proj-name { font-size: 13px; font-weight: 600; color: var(--text-2); padding: 0 10px 4px; }
+  .proj-name span { display: block; font-weight: 400; font-size: 11.5px; color: var(--muted); }
+  .sessions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .s { position: relative; display: grid; grid-template-columns: 12px minmax(0,1fr) auto; gap: 0 10px; align-items: center; padding: 7px 12px; border-radius: var(--r-row); }
+  .s .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--text-2); }
+  .s .pre { grid-column: 2 / 4; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s.hot .title { font-weight: 700; color: var(--text); }
+  .s.sel { background: var(--sel); }
+  .s.sel .title { color: var(--text); }
+  .badge { font-size: 11.5px; font-weight: 700; line-height: 18px; min-width: 20px; text-align: center; padding: 0 6px; border-radius: 999px; background: var(--need); color: var(--on-need); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .dot.needs { background: var(--need); }
+  .dot.work { border: 2px solid var(--work); }
+  .dot.done { background: var(--done); width: 6px; height: 6px; margin-left: 2px; }
+  .dot.idle { background: var(--idle); }
+  .dot.asleep { border: 1.5px dashed var(--idle); }
+  .rail-foot { margin-top: auto; padding: 0 10px; color: var(--muted); font-size: 13px; }
+  .conv { display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+  .conv-head { display: flex; align-items: center; gap: 8px; padding: 16px 28px 6px; }
+  .conv-head h1 { font-size: 16.5px; font-weight: 650; margin: 0 8px 0 0; letter-spacing: -.005em; }
+  .pill { font-size: 12px; color: var(--text-2); background: var(--chip); border-radius: var(--r-chip); padding: 1px 8px; white-space: nowrap; }
+  .scroll { flex: 1; overflow: hidden; padding: 22px 28px 8px; }
+  .col { max-width: 660px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .you { align-self: flex-end; max-width: 82%; background: var(--you); border-radius: var(--r-you); padding: 10px 14px; }
+  .claude { margin: 0; }
+  .claude code { font: 12.5px 'JetBrains Mono', monospace; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+  .acts { display: flex; flex-direction: column; gap: 3px; border-left: 2px solid var(--chip); padding: 2px 0 2px 14px; }
+  .act { display: flex; gap: 10px; align-items: baseline; font-size: 13px; color: var(--muted); min-width: 0; }
+  .act .tool { font: 600 12px 'JetBrains Mono', monospace; color: var(--text-2); flex: none; width: 40px; }
+  .act .arg { font: 12px 'JetBrains Mono', monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act .res { margin-left: auto; font-size: 12px; white-space: nowrap; }
+  .ok { color: var(--muted); }
+  .wait { display: flex; align-items: center; gap: 12px; background: var(--rail); box-shadow: inset 3px 0 0 var(--need); border-radius: var(--r-card); padding: 10px 14px; }
+  .wait .what { flex: 1; min-width: 0; }
+  .wait .what b { display: block; }
+  .wait .what span { font: 12px 'JetBrains Mono', monospace; color: var(--text-2); }
+  .activity { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; padding-left: 2px; }
+  .activity .t { font-variant-numeric: tabular-nums; }
+  .composer { padding: 10px 28px 20px; }
+  .box { max-width: 660px; margin: 0 auto; background: var(--rail); border-radius: var(--r-box); padding: 10px 10px 10px 18px; display: flex; gap: 10px; align-items: center; }
+  .box .ph { flex: 1; color: var(--muted); }
+  .btn { font: 600 13px var(--font); padding: 6px 16px; border-radius: var(--r-btn); border: 0; background: var(--chip); color: var(--text); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); }
+  .inbox { background: var(--inbox); padding: 20px 16px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+  .inbox h2 { font-size: 15.5px; margin: 0 4px; display: flex; gap: 8px; align-items: center; }
+  .card { background: var(--surface); border-radius: var(--r-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .src { font-size: 12.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .src b { color: var(--text-2); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .src .when { margin-left: auto; flex: none; }
+  .kind { font-weight: 650; font-size: 14.5px; }
+  .code { font: 12px 'JetBrains Mono', monospace; background: var(--code); border-radius: 8px; padding: 8px 10px; color: var(--text); }
+  .btns { display: flex; gap: 8px; }
+  .opts { display: flex; flex-direction: column; gap: 8px; }
+  .opt { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; }
+  .opt small { display: block; color: var(--muted); font-size: 12.5px; }
+  .radio { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--muted); }
+  .opt.on .radio { border: 5px solid var(--accent); }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <h1>Quiet ink, softened</h1>
+    <p>C’s structure, with three changes: slate ink instead of black, a lifted blue-grey dark mode instead of charcoal, and modest rounded corners instead of pills. One accent colour is used sparingly, the way A used colour: the main button, the selected session and chosen options. “Needs you” keeps its own pink-red, and everything else stays grey. The three versions differ only in the accent.</p>
+  </div>
+  <nav><a href="#iris">Iris</a><a href="#lagoon">Lagoon</a><a href="#marigold">Marigold</a></nav>
+
+  <section class="dir" id="iris">
+    <div class="dir-head">
+      <div>
+        <h2><span class="sw" style="background:#5B5BD6"></span>Iris</h2>
+        <p>A blue-violet. Reads as calm and modern, and is far enough from bootstrap blue that it doesn’t feel stock.</p>
+      </div>
+      <button class="pick" data-choice="iris" onclick="pick(this)">I like this one</button>
+    </div>
+    <div class="mode">Light</div><div class="frame t-q iris light"></div>
+    <div class="mode">Dark</div><div class="frame t-q iris dark"></div>
+  </section>
+
+  <section class="dir" id="lagoon">
+    <div class="dir-head">
+      <div>
+        <h2><span class="sw" style="background:#0A7C9A"></span>Lagoon</h2>
+        <p>A deep blue-teal: water rather than leaves, so it stays clear of the sage you didn’t like. Cool and steady.</p>
+      </div>
+      <button class="pick" data-choice="lagoon" onclick="pick(this)">I like this one</button>
+    </div>
+    <div class="mode">Light</div><div class="frame t-q lagoon light"></div>
+    <div class="mode">Dark</div><div class="frame t-q lagoon dark"></div>
+  </section>
+
+  <section class="dir" id="marigold">
+    <div class="dir-head">
+      <div>
+        <h2><span class="sw" style="background:#F0AE32"></span>Marigold</h2>
+        <p>A warm yellow with dark text on it: the friendliest of the three and the nearest to a sunny office. It brings warmth without going beige.</p>
+      </div>
+      <button class="pick" data-choice="marigold" onclick="pick(this)">I like this one</button>
+    </div>
+    <div class="mode">Light</div><div class="frame t-q marigold light"></div>
+    <div class="mode">Dark</div><div class="frame t-q marigold dark"></div>
+  </section>
+</div>
+<template id="app">
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <path class="w3" d="M3 14 H25"/>
+          <path class="w1" d="M3 9 C9 9, 9 19, 14 19 S19 9, 25 9"/>
+          <path class="w2" d="M3 19 C9 19, 9 9, 14 9 S19 19, 25 19"/>
+        </svg>
+        Sennit
+      </div>
+      <div class="new">+ New session</div>
+      <div>
+        <div class="proj-name">agent-dashboard <span>D:\projects\agent-dashboard</span></div>
+        <ul class="sessions">
+          <li class="s hot sel k1"><span class="dot needs"></span><span class="title">Stop shows as turn failed</span><span class="badge">1</span><span class="pre">Waiting for you: git push</span></li>
+          <li class="s k2"><span class="dot work"></span><span class="title">Redesign brainstorm</span><span></span><span class="pre">Running Bash: npm test</span></li>
+          <li class="s hot k3"><span class="dot needs"></span><span class="title">Slash command suggestions</span><span class="badge">1</span><span class="pre">Asked you a question</span></li>
+          <li class="s hot k4"><span class="dot done"></span><span class="title">Ticket tracking</span><span></span><span class="pre">Finished 4 min ago</span></li>
+        </ul>
+      </div>
+      <div>
+        <div class="proj-name">workstreams <span>D:\projects\skills</span></div>
+        <ul class="sessions">
+          <li class="s k5"><span class="dot idle"></span><span class="title">Board polish</span><span></span><span class="pre">Idle since 11:20</span></li>
+          <li class="s k6"><span class="dot asleep"></span><span class="title">Lead escalations</span><span></span><span class="pre">Asleep</span></li>
+        </ul>
+      </div>
+      <div class="rail-foot">Settings</div>
+    </aside>
+
+    <main class="conv">
+      <div class="conv-head">
+        <h1>Stop shows as turn failed</h1>
+        <span class="pill">Opus 5.5</span><span class="pill">high effort</span><span class="pill mono">fix/stop-status</span>
+      </div>
+      <div class="scroll"><div class="col">
+        <div class="you">When I press Stop, the turn shows as “Turn failed”. A stop I asked for should read as stopped. Can you fix that?</div>
+        <p class="claude">The CLI ends an interrupted turn with an <code>error_during_execution</code> result, and <code>translate.ts</code> maps every error to <code>turn.failed</code>. I’ll tell the two apart using the interrupt Sennit sent.</p>
+        <div class="acts">
+          <div class="act"><span class="tool">Read</span><span class="arg">server/claude/translate.ts</span></div>
+          <div class="act"><span class="tool">Grep</span><span class="arg">"turn.failed" in server/</span><span class="res">6 matches</span></div>
+          <div class="act"><span class="tool">Edit</span><span class="arg">server/claude/translate.ts</span><span class="res">+14 −3</span></div>
+          <div class="act"><span class="tool">Bash</span><span class="arg">npm test -- translate</span><span class="res ok">31 passed</span></div>
+        </div>
+        <p class="claude">The fix is in and the tests pass. I’ll push the branch so you can open a pull request.</p>
+        <div class="wait">
+          <div class="what"><b>Allow git push?</b><span>git push -u origin fix/stop-status</span></div>
+          <span class="btn primary">Allow</span><span class="btn">Deny</span>
+        </div>
+        <div class="activity">Waiting for you <span class="t">1:12</span></div>
+      </div></div>
+      <div class="composer"><div class="box"><span class="ph">Message Claude</span><span class="btn primary">Send</span></div></div>
+    </main>
+
+    <aside class="inbox">
+      <h2>Needs you <span class="badge">2</span></h2>
+      <div class="card k1">
+        <div class="src"><b>Stop shows as turn failed</b><span class="when">1 min</span></div>
+        <div class="kind">Ask before git push</div>
+        <div class="code">git push -u origin fix/stop-status</div>
+        <div class="btns"><span class="btn primary">Allow</span><span class="btn">Deny</span></div>
+      </div>
+      <div class="card k3">
+        <div class="src"><b>Slash command suggestions</b><span class="when">6 min</span></div>
+        <div class="kind">When should suggestions open?</div>
+        <div class="opts">
+          <div class="opt on"><span class="radio"></span><span>At the start of a message<small>As in Claude Code’s own box</small></span></div>
+          <div class="opt"><span class="radio"></span><span>After any space<small>Also mid-sentence</small></span></div>
+        </div>
+        <div class="btns"><span class="btn primary">Send answer</span></div>
+      </div>
+    </aside>
+  </div>
+</template>
+<script>
+  const tpl = document.getElementById('app');
+  document.querySelectorAll('.frame').forEach(f => f.appendChild(tpl.content.cloneNode(true)));
+  function pick(el) {
+    document.querySelectorAll('.pick').forEach(b => { b.classList.toggle('selected', b === el); b.textContent = b === el ? 'Picked' : 'I like this one'; });
+  }
+</script>
+</body>
+</html>
