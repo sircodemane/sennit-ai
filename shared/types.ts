@@ -21,10 +21,16 @@ export type NormalizedEvent =
   | { type: 'task'; taskId: string; toolUseId?: string; kind: string; status: string; description?: string; summary?: string }
   | { type: 'background'; tasks: { id: string; description: string }[] }
   | { type: 'decision.open'; decision: Decision }
-  | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn' }
+  | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }
-  | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number }
+  | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number; durationMs?: number }
   | { type: 'session.exited'; code: number | null; reason: string }
+
+/** What was decided, kept in the log so a closed card can say it. A withdrawn decision has none. */
+export type DecisionOutcome =
+  | { kind: 'allow'; always?: true }
+  | { kind: 'deny'; message?: string }
+  | { kind: 'answers'; answers: Record<string, string> }
 
 export type EventEnvelope = { seq: number; at: string; event: NormalizedEvent }
 
@@ -80,7 +86,7 @@ export type Health = {
   store: { path: string; writable: boolean }
 }
 
-export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health }
+export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string }
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'session.event'; sessionId: string; envelope: EventEnvelope }

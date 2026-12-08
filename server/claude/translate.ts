@@ -42,7 +42,7 @@ function translateLifecycle(f: Frame): Event[] {
 function translateResult(f: Frame): Event[] {
   if (!str(f.subtype)) return []
   const ok = f.subtype === 'success'
-  return [{ type: 'turn.done', ok, error: ok ? undefined : f.subtype, costUsd: typeof f.total_cost_usd === 'number' ? f.total_cost_usd : undefined }]
+  return [{ type: 'turn.done', ok, error: ok ? undefined : f.subtype, costUsd: typeof f.total_cost_usd === 'number' ? f.total_cost_usd : undefined, ...(typeof f.duration_ms === 'number' ? { durationMs: f.duration_ms } : {}) }]
 }
 
 function translateAssistant(f: Frame): Event[] {

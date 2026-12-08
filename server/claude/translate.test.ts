@@ -112,6 +112,12 @@ describe('translateFrame', () => {
     expect(translateFrame({ type: 'result', subtype: 'error_during_execution', total_cost_usd: 0.1 }))
       .toEqual([{ type: 'turn.done', ok: false, error: 'error_during_execution', costUsd: 0.1 }])
   })
+  it('result copies a numeric duration_ms into durationMs, and only then', () => {
+    expect(translateFrame({ type: 'result', subtype: 'success', duration_ms: 128000 }))
+      .toEqual([{ type: 'turn.done', ok: true, error: undefined, costUsd: undefined, durationMs: 128000 }])
+    expect(translateFrame({ type: 'result', subtype: 'success', duration_ms: '5' })[0]).not.toHaveProperty('durationMs')
+    expect(translateFrame({ type: 'result', subtype: 'success' })[0]).not.toHaveProperty('durationMs')
+  })
   it('unknown or malformed frames -> []', () => {
     for (const f of [null, undefined, 'x', 1, {}, { type: 'mystery' }, { type: 'system' }, { type: 'system', subtype: 'init' },
       { type: 'assistant' }, { type: 'assistant', uuid: 'u', message: {} }, { type: 'user' }, { type: 'command_lifecycle' },

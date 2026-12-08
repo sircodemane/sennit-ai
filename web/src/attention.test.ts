@@ -11,7 +11,7 @@ const dec = (id: string): Decision => ({ id, sessionId: 's1', createdAt: 't', ki
 const snapshot = (decisions: Decision[], desktop = true) =>
   handleServerEvent({
     type: 'snapshot',
-    snapshot: { projects: [], sessions: [{ id: 's1', title: 'Sess' } as never], decisions, settings: settings(desktop), health: {} as never },
+    snapshot: { projects: [], sessions: [{ id: 's1', title: 'Sess' } as never], decisions, settings: settings(desktop), health: {} as never, homeDir: '/home/me' },
   })
 
 const created: { text: string; onclick?: () => void }[] = []

@@ -7,6 +7,8 @@ export type State = {
   decisions: Decision[]
   settings: Settings | null
   health: Health | null
+  /** The server's home folder, so paths can show as `~`. */
+  homeDir: string | null
   events: Record<string, EventEnvelope[]>
   /** Sessions whose event load is in flight (the log is buffered but not yet complete). */
   loading: Record<string, boolean>
@@ -23,6 +25,7 @@ export const initialState: State = {
   decisions: [],
   settings: null,
   health: null,
+  homeDir: null,
   events: {},
   loading: {},
   selectedSessionId: null,
@@ -47,6 +50,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         decisions: e.snapshot.decisions,
         settings: e.snapshot.settings,
         health: e.snapshot.health,
+        homeDir: e.snapshot.homeDir,
         // Loaded conversations may have missed events while disconnected: they are refetched when shown.
         events: {},
         loading: {},

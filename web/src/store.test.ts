@@ -16,7 +16,7 @@ const state = (over: Partial<State> = {}): State => ({ ...initialState, ...over 
 
 describe('applyServerEvent', () => {
   it('snapshot replaces data, clears events, keeps an existing selection and the view', () => {
-    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health }
+    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health, homeDir: '/home/me' }
     const s = state({ selectedSessionId: 's1', view: 'settings', events: { s1: [envelope(1)] }, sessions: { old: session('old') } })
     const patch = applyServerEvent(s, { type: 'snapshot', snapshot })
     expect(Object.keys(patch.sessions ?? {})).toEqual(['s1'])
@@ -24,13 +24,14 @@ describe('applyServerEvent', () => {
     expect(patch.projects).toHaveLength(1)
     expect(patch.settings).toBe(settings)
     expect(patch.health).toBe(health)
+    expect(patch.homeDir).toBe('/home/me')
     expect(patch.events).toEqual({})
     expect(patch.selectedSessionId).toBe('s1')
     expect(patch).not.toHaveProperty('view')
   })
 
   it('snapshot drops a selection whose session is gone', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/home/me' }
     expect(applyServerEvent(state({ selectedSessionId: 'gone' }), { type: 'snapshot', snapshot }).selectedSessionId).toBeNull()
   })
 

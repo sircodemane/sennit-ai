@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
-  AccountInfo, Decision, DecisionAnswer, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode,
+  AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode,
 } from '../../shared/types.ts'
 import { killTree } from './kill-tree.ts'
 import { sanitizeText } from './sanitize.ts'
@@ -315,15 +315,25 @@ class Connection implements ClaudeConnection {
     const d = this.decisions.get(decisionId)
     if (!d) throw new Error('decision not open')
     let response: Obj
-    if (d.elicitation) response = { action: 'decline' }
-    else if (answer.kind === 'allow') response = { behavior: 'allow', updatedInput: d.input, updatedPermissions: answer.alwaysAllow ? d.suggestions : undefined }
-    else if (answer.kind === 'deny') response = { behavior: 'deny', message: answer.message || DEFAULT_DENY }
-    else if (answer.kind === 'answers') response = { behavior: 'allow', updatedInput: { ...d.input, answers: answer.answers } }
-    else throw new Error('unknown answer kind')
+    let outcome: DecisionOutcome
+    if (d.elicitation) {
+      response = { action: 'decline' }
+      outcome = { kind: 'deny' }
+    } else if (answer.kind === 'allow') {
+      response = { behavior: 'allow', updatedInput: d.input, updatedPermissions: answer.alwaysAllow ? d.suggestions : undefined }
+      outcome = answer.alwaysAllow ? { kind: 'allow', always: true } : { kind: 'allow' }
+    } else if (answer.kind === 'deny') {
+      response = { behavior: 'deny', message: answer.message || DEFAULT_DENY }
+      // The default text goes to Claude; only the user's own note is recorded.
+      outcome = answer.message ? { kind: 'deny', message: answer.message } : { kind: 'deny' }
+    } else if (answer.kind === 'answers') {
+      response = { behavior: 'allow', updatedInput: { ...d.input, answers: answer.answers } }
+      outcome = { kind: 'answers', answers: answer.answers }
+    } else throw new Error('unknown answer kind')
     this.decisions.delete(decisionId)
     this.decisionByRequest.delete(d.requestId)
     this.reply(d.requestId, response)
-    this.emit({ type: 'decision.closed', id: decisionId, how: 'answered' })
+    this.emit({ type: 'decision.closed', id: decisionId, how: 'answered', outcome })
   }
 
   async stop(graceMs = 3000): Promise<void> {

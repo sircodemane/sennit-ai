@@ -172,7 +172,7 @@ describe('startClaude', () => {
     expect(d).toMatchObject({ kind: 'gate', gateRule: PUSH_RULE, sessionId: 'sess-1', toolName: 'Bash', input: { command: 'git push' }, reason: 'Sennit gate: Bash git push' })
     s.conn.answer(d.id, { kind: 'allow' })
     expect((await s.replyTo(2)).response).toEqual({ behavior: 'allow', updatedInput: { command: 'git push' } })
-    expect(s.events).toContainEqual({ type: 'decision.closed', id: d.id, how: 'answered' })
+    expect(s.events).toContainEqual({ type: 'decision.closed', id: d.id, how: 'answered', outcome: { kind: 'allow' } })
     expect(() => s.conn.answer(d.id, { kind: 'allow' })).toThrow('decision not open')
   })
 
@@ -308,6 +308,40 @@ describe('startClaude', () => {
     expect(s.events).toContainEqual({ type: 'notice', level: 'warning', text: 'Sennit does not support mystery_request' })
     s.conn.answer(d.id, { kind: 'allow' })
     expect((await s.replyToId('el-1')).response).toEqual({ action: 'decline' })
+  })
+
+  it('records what was decided when a decision is answered', async () => {
+    const closedOf = (s: { events: { type: string }[] }, id: string) => s.events.find((e) => e.type === 'decision.closed' && (e as { id?: string }).id === id)
+    const s = await start('permission.json')
+    const d1 = await s.opened(1)
+    s.conn.answer(d1.id, { kind: 'allow', alwaysAllow: true })
+    expect(closedOf(s, d1.id)).toEqual({ type: 'decision.closed', id: d1.id, how: 'answered', outcome: { kind: 'allow', always: true } })
+    const d2 = await s.opened(2)
+    s.conn.answer(d2.id, { kind: 'deny' })
+    // The default deny text goes to Claude; it is not the user's note.
+    expect(closedOf(s, d2.id)).toEqual({ type: 'decision.closed', id: d2.id, how: 'answered', outcome: { kind: 'deny' } })
+
+    const t = await start('permission.json')
+    const e1 = await t.opened(1)
+    t.conn.answer(e1.id, { kind: 'deny', message: 'Use npm run clean' })
+    expect(closedOf(t, e1.id)).toMatchObject({ outcome: { kind: 'deny', message: 'Use npm run clean' } })
+
+    const q = await start('question.json')
+    const dq = await q.opened()
+    q.conn.answer(dq.id, { kind: 'answers', answers: { 'Open a PR?': 'Yes, as a draft' } })
+    expect(closedOf(q, dq.id)).toMatchObject({ outcome: { kind: 'answers', answers: { 'Open a PR?': 'Yes, as a draft' } } })
+
+    const el = await start('elicitation.json')
+    const de = await el.opened()
+    el.conn.answer(de.id, { kind: 'allow' })
+    expect(closedOf(el, de.id)).toMatchObject({ outcome: { kind: 'deny' } })
+  })
+
+  it('records no outcome for a withdrawn decision', async () => {
+    const s = await start('cancel.json')
+    await s.opened()
+    await waitFor(() => s.events.some((e) => e.type === 'decision.closed'), 'withdrawal')
+    expect(s.events.find((e) => e.type === 'decision.closed')).not.toHaveProperty('outcome')
   })
 
   it('control_cancel_request withdraws the open decision', async () => {
