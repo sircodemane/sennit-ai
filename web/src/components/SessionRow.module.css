@@ -77,8 +77,14 @@
   font-size: 13px;
   color: var(--text-2);
 }
+/* On a surface chip: need on the selected row's sel falls under 4.5:1; on surface it passes in every mode and accent. */
 .error {
   grid-column: 2 / -1;
+  justify-self: start;
+  margin-top: var(--space-1);
+  padding: 1px var(--space-2);
+  border-radius: var(--r-chip);
+  background: var(--surface);
   font-size: 12.5px;
   color: var(--need);
 }

@@ -106,6 +106,10 @@ Contrast check (Task 14), run on tokens.css: 204 pairs (text, text-2, muted on b
 | `need` (light) | `#D6336C` | `#CC2A63` | 4.27:1 as text on `rail`. `on-need` still passes on it. |
 | `idle` | `#C5C9D0` / `#4E535D` | `#7F8591` / `#848A97` | 1.4 to 2.1:1 as a dot on `rail` and `sel`; now at least 3:1. Idle dots are a mid grey in both modes. |
 
+Focus ring (final review): the ring needs 3:1 against the background it sits on (WCAG 1.4.11). Marigold light's `accent` (`#F0AE32`) is 1.9:1 on `bg` and 1.8:1 on `rail`, so a `focus` token draws every ring: `accent`, except Marigold light, where it is `accent-text` (`#8A5A00`, 5.9:1 on `bg`, 5.5:1 on `rail`, 5.2:1 on `sel`). The other accents' rings pass on `bg` and `rail` (lowest: Lagoon light, 4.45:1 on `rail`).
+
+A row's action error (rename or delete failed) shows on a `surface` chip: `need` on `sel` is 4.2:1 in the dark accents and 4.43:1 in Lagoon light; on `surface` it is 5.15:1 light and 5.07:1 dark.
+
 Syntax highlighting gets its own muted palette per mode, derived from the tokens (keywords in `text` and bold, strings in `ok`, comments in `muted` italic, titles in `accent-text`). It must not reuse `need`: today keywords borrow the "needs you" red.
 
 ### Type
@@ -197,7 +201,7 @@ Three strands braided: two curves crossing over a straight middle line (see the 
 - **Health strip:** a `warn-bg` bar across the top, with the message and a quiet "Check again" button.
 - **Reconnecting bar:** a slim `warn-bg` bar.
 - **Page messages** ("Sennit has stopped.", "Sennit restarted…", "Open Sennit from the link…"): centred on `bg`, with the logo above, in `text`.
-- **Focus:** every interactive element shows a 2px `accent` outline, 2px offset, on keyboard focus (`:focus-visible`).
+- **Focus:** every interactive element shows a 2px `focus` outline (the accent; `accent-text` in Marigold light, see Colour contrast), 2px offset, on keyboard focus (`:focus-visible`).
 - **Narrow windows:** keep today's behaviour (the inbox drops under the conversation below 860px), with the new spacing scaled down where it would crush the content.
 
 ## Folded-in tickets

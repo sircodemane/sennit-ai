@@ -12,7 +12,8 @@
 }
 
 html,
-body {
+body,
+#root {
   margin: 0;
   height: 100%;
 }
@@ -24,13 +25,19 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 /* Markdown output and highlight.js classes: markup we don't control. */
 .markdown {
   overflow-wrap: anywhere;
+}
+/* Underlined so a link isn't told by colour alone; visited links keep the same colour. */
+.markdown a,
+.markdown a:visited {
+  color: var(--accent-text);
+  text-decoration: underline;
 }
 .markdown > :first-child {
   margin-top: 0;

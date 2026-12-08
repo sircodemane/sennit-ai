@@ -22,6 +22,8 @@
   --on-accent: #FFFFFF;
   --accent-text: #07708C;
   --sel: #E0F1F6;
+  /* The keyboard focus ring: the accent, except where the fill is too light for 3:1 (Marigold light). */
+  --focus: var(--accent);
 
   --font: 'Hanken Grotesk', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -68,6 +70,7 @@
   --on-accent: #2E1F00;
   --accent-text: #8A5A00;
   --sel: #FCF0D6;
+  --focus: #8A5A00;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -105,6 +108,7 @@
   --on-accent: #2E1F00;
   --accent-text: #F5C25E;
   --sel: #463A20;
+  --focus: var(--accent);
   }
 }
 
@@ -151,4 +155,5 @@
   --on-accent: #2E1F00;
   --accent-text: #F5C25E;
   --sel: #463A20;
+  --focus: var(--accent);
 }
