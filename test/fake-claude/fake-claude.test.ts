@@ -12,9 +12,10 @@ function outerEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function run(launch: ReturnType<typeof fakeLaunch>, args: string[] = [], env: Record<string, string> = {}) {
+function run(launch: ReturnType<typeof fakeLaunch>, args: string[] = [], env: Record<string, string> = {}, cwd?: string) {
   const child = spawn(launch.command, [...launch.prefixArgs, ...args], {
     env: { ...outerEnv(), ...launch.env, ...env },
+    ...(cwd ? { cwd } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const frames: any[] = [];
@@ -239,6 +240,32 @@ describe('fake claude', () => {
       p.init();
       expect(await p.exited).toBe(3);
     });
+  });
+
+  it('runs an sh step in its cwd, records the outcome, and carries on after a failure', async () => {
+    const work = await tmpHome();
+    try {
+      await withScenario([
+        { sh: `node -e "require('fs').writeFileSync('made.txt','x')"` },
+        { sh: 'node -e "process.exit(4)"' },
+        { emit: { type: 'system', subtype: 'after_sh' } },
+      ], async (file) => {
+        const launch = fakeLaunch(file);
+        try {
+          const p = run(launch, [], {}, work.dir);
+          p.init();
+          await p.until((f) => f.some((x) => x.subtype === 'after_sh'));
+          expect(await fs.readFile(path.join(work.dir, 'made.txt'), 'utf8')).toBe('x');
+          const t = await readTranscript(launch.transcript);
+          expect(t.filter((x) => 'sh' in x)).toEqual([
+            { sh: `node -e "require('fs').writeFileSync('made.txt','x')"`, ok: true },
+            { sh: 'node -e "process.exit(4)"', ok: false },
+          ]);
+          p.child.stdin.end();
+          expect(await p.exited).toBe(0);
+        } finally { await fs.rm(launch.transcript, { force: true }); }
+      });
+    } finally { await work.cleanup(); }
   });
 
   it('exits 3 on a malformed scenario', async () => {

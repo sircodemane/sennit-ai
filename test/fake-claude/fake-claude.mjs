@@ -26,10 +26,13 @@
 //        { grandchildPid } in the transcript; it outlives the fake, to test that the host cleans up the tree
 //   { mcp: { method, params?, notification? }, server?, as? }   mcp_message control_request to MCP server `server`
 //        (default 'sennit') with an auto-numbered JSON-RPC id (none when `notification`); waits for the reply unless `as`
+//   { sh: command }                    run `command` in a shell (cmd.exe on Windows, sh on POSIX) in the fake's cwd,
+//        stdio ignored, and record { sh, ok } in the transcript; a failing command records ok: false and the steps carry on.
+//        Keep the quoting portable to both shells: double quotes outside, single quotes inside (e.g. node -e "...").
 // After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
 // stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
 // sleep/stderr/exit steps (a real CLI keeps running after the host closes stdin).
-import { spawn } from 'node:child_process'
+import { execSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import readline from 'node:readline'
 import { randomUUID } from 'node:crypto'
@@ -184,6 +187,10 @@ async function runSteps() {
       const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: process.platform === 'win32', stdio: 'ignore' }) // win32: leave libuv's job; POSIX: stay in Claude's process group so killTree(-pid) reaches it
       g.unref()
       record({ grandchildPid: g.pid })
+    } else if (step.sh !== undefined) {
+      let ok = true
+      try { execSync(step.sh, { cwd: process.cwd(), stdio: 'ignore', shell: true }) } catch { ok = false }
+      record({ sh: step.sh, ok })
     } else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')
     else if (step.exit !== undefined) {
       // Flush stderr and stdout first: pipes are asynchronous on macOS, and exit() would drop queued text.
