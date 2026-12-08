@@ -41,7 +41,7 @@ type Entry = {
   feature: Feature
   tasks: Task[]
   queue: Promise<unknown>
-  setup?: { cancel(): void }
+  setup?: { cancel(): void; done: Promise<unknown> }
   /** Bumped by each start_session effect; a start that is no longer the latest is stale. */
   startSeq: number
   /** The running prepare and start_session effects, each including the apply of the event it reports. */
@@ -191,21 +191,34 @@ export class WorkflowRunner {
     // A prepare or session start still running must land first, so its worktree and session are known here.
     await this.drain(e)
     const wt = e.feature.worktree
-    if (o.removeWorktree && wt) {
-      const gitRoot = this.deps.projects.get(e.feature.projectId)?.gitRoot
-      if (!gitRoot) throw new Error("Sennit can't find this feature's project to remove its worktree.")
-      await this.git.removeWorktree(gitRoot, wt.path)
-    }
+    const gitRoot = this.deps.projects.get(e.feature.projectId)?.gitRoot
+    if (o.removeWorktree && wt && !gitRoot) throw new Error("Sennit can't find this feature's project to remove its worktree.")
     // From here no new effect starts; what is already running is applied, then the feature is gone.
     e.stopping = true
-    e.setup?.cancel()
+    const setup = e.setup
     e.setup = undefined
+    if (setup) {
+      setup.cancel()
+      await setup.done
+    }
     await this.drain(e)
     e.removed = true
     this.features.delete(featureId)
+    // Stop Claude before the worktree goes: Windows won't delete a folder a running process has as its cwd.
     for (const id of this.sessionIdsOf(e)) await this.deps.sessions.remove(id).catch(() => {})
+    let worktreeError: unknown
+    if (o.removeWorktree && wt && gitRoot) {
+      try {
+        await this.git.removeWorktree(gitRoot, wt.path)
+      } catch (err) {
+        worktreeError = err
+      }
+    }
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
+    if (worktreeError !== undefined) {
+      throw new Error(`Sennit removed the feature but could not remove its worktree; delete ${wt!.path} yourself. (${errorText(worktreeError)})`)
+    }
   }
 
   /**

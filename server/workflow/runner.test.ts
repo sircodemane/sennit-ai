@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -68,6 +68,7 @@ let fake: FakeSessions
 let events: ServerEvent[]
 let runner: WorkflowRunner
 const runners: WorkflowRunner[] = []
+const cleanups: (() => Promise<unknown>)[] = []
 
 function depsWith(gitOps: GitOps = git) {
   return {
@@ -102,6 +103,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  for (const c of cleanups.splice(0)) await c()
   for (const r of runners.splice(0)) await r.shutdown()
   await fs.rm(home, { recursive: true, force: true })
   await fs.rm(repo, { recursive: true, force: true })
@@ -580,6 +582,52 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await removing
     expect(fake.removed.sort()).toEqual(['s1', 's2'])
     expect(fake.get('s2')).toBeUndefined()
+  })
+
+  it('remove stops the sessions before removing the worktree they run in', async () => {
+    const { f, wt } = await toImplementer()
+    // Stands in for Claude: a process whose cwd is the worktree, which Windows won't let git delete.
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: wt.sessionCwd, stdio: 'ignore' })
+    const exited = new Promise<void>((r) => child.once('exit', () => r()))
+    cleanups.push(async () => { child.kill(); await exited })
+    const removeSession = fake.remove.bind(fake)
+    fake.remove = async (id) => {
+      if (id === 's3') {
+        child.kill()
+        await exited
+      }
+      return removeSession(id)
+    }
+    await runner.remove(f.id, { removeWorktree: true })
+    expect(await exists(wt.path)).toBe(false)
+    expect(runner.get(f.id)).toBeUndefined()
+    expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
+  })
+
+  it('remove during setup stops the setup before removing the worktree', async () => {
+    settings.workflow.projects[project.id] = { setupCommand: 'node -e "setTimeout(() => {}, 60000)"' }
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    const wt = await waitFor(() => view(f.id).worktree, 'worktree')
+    expect(view(f.id).setup?.status).toBe('running')
+    await runner.remove(f.id, { removeWorktree: true })
+    expect(await exists(wt.path)).toBe(false)
+    expect(runner.get(f.id)).toBeUndefined()
+  })
+
+  it('a failed worktree removal still removes the feature and names the folder to delete', async () => {
+    const failing: GitOps = { ...git, async removeWorktree() { throw new Error('Permission denied') } }
+    await runner.shutdown()
+    runner = await load(failing)
+    const { f, wt } = await toImplementer()
+    const err = await runner.remove(f.id, { removeWorktree: true }).then(() => undefined, (e: Error) => e)
+    expect(err?.message).toContain(wt.path)
+    expect(err?.message).toContain('Permission denied')
+    expect(runner.get(f.id)).toBeUndefined()
+    expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
+    expect(fake.removed.sort()).toEqual(['s1', 's2', 's3'])
+    expect(events).toContainEqual({ type: 'feature.removed', featureId: f.id })
+    await git.removeWorktree(repo, wt.path, { force: true })
   })
 
   it('remove deletes the store folder and the worktree, keeps the branch', async () => {
