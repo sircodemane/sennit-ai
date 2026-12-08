@@ -121,6 +121,29 @@ describe('begin', () => {
   })
 })
 
+describe('coordinator rulings', () => {
+  it('back_to_requirements clears paused', () => {
+    const s = state({ phase: 'planning', requirementsSessionId: 'r1', paused: { resume: { kind: 'start', session: 'planning' } } })
+    const r = step(s, act({ type: 'back_to_requirements' }), ctx())
+    expect(r.state.feature.phase).toBe('requirements')
+    expect(r.state.feature.paused).toBeUndefined()
+  })
+  it('tasks_saved while paused drops the stale resume message for the old planner', () => {
+    const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx())
+    expect(r.state.feature.live).toBeUndefined()
+    expect(r.state.feature.paused).toEqual({ resume: { kind: 'none' } })
+  })
+  it('retrying setup resets the setup record and runs it again', () => {
+    const s = state({ phase: 'preparing', setup: { status: 'failed', command: 'npm i', output: 'boom' }, blocked: { reason: 'setup_failed', detail: 'boom', retry: 'setup' } })
+    const r = step(s, act({ type: 'retry' }), ctx())
+    expect(r.state.feature.setup).toEqual({ status: 'running', command: 'npm i', output: '' })
+    expect(r.effects).toEqual([{ kind: 'run_setup' }])
+    const p = state({ phase: 'preparing', setup: { status: 'failed', command: 'npm i', output: 'boom' }, blocked: { reason: 'setup_failed', detail: 'x', retry: 'prepare' } })
+    expect(step(p, act({ type: 'retry' }), ctx()).state.feature.setup).toEqual({ status: 'failed', command: 'npm i', output: 'boom' })
+  })
+})
+
 describe('table rows', () => {
   describe('session_started', () => {
     it('row 1: sets the requirements session id', () => {

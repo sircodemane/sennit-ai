@@ -149,6 +149,18 @@ function next(st: Step): void {
   begin(st, 'implementer', t.id)
 }
 
+/**
+ * Clears `live`. A paused feature that would resume by messaging the old live session resumes with nothing instead.
+ * (`begin` replaces `live` itself and, when paused, sets a `start` resume that is kept.)
+ */
+function endLive(st: Step): void {
+  const f = st.s.feature
+  const old = f.live?.sessionId
+  f.live = undefined
+  const r = f.paused?.resume
+  if (r?.kind === 'message' && r.sessionId === old) f.paused!.resume = { kind: 'none' }
+}
+
 /** Interrupts the live planner if it has a session and has not saved its tasks. */
 function interruptPlanner(st: Step): void {
   const live = st.s.feature.live
@@ -198,7 +210,7 @@ function onTasksSaved(st: Step, sessionId: string, tasks: Task[]): undefined {
   accept(st)
   st.s.tasks = tasks
   f.tasksEdited = false
-  f.live = undefined
+  endLive(st)
   if (st.ctx.gates.planReview === 'auto') {
     f.phase = 'preparing'
     st.effects.push({ kind: 'prepare' })
@@ -330,6 +342,8 @@ function backToRequirements(st: Step): string | undefined {
   interruptPlanner(st)
   f.phase = 'requirements'
   f.blocked = undefined
+  endLive(st)
+  f.paused = undefined // requirements can't be paused
   f.live = {
     kind: 'requirements', ...(f.requirementsSessionId !== undefined ? { sessionId: f.requirementsSessionId } : {}),
     toolCalled: false, followUpSent: false,
@@ -377,7 +391,12 @@ function retry(st: Step, taskId: string | undefined): string | undefined {
   const blocked = f.blocked
   if (f.phase === 'preparing' && blocked) {
     f.blocked = undefined
-    st.effects.push(blocked.retry === 'setup' ? { kind: 'run_setup' } : { kind: 'prepare' })
+    if (blocked.retry === 'setup') {
+      if (f.setup) f.setup = { status: 'running', command: f.setup.command, output: '' }
+      st.effects.push({ kind: 'run_setup' })
+    } else {
+      st.effects.push({ kind: 'prepare' }) // the following worktree_ready resets setup
+    }
     return
   }
   if (f.phase === 'planning' && blocked) {
