@@ -54,15 +54,24 @@
   color: var(--need);
 }
 
+/* Neutral by default (info, notice, suggestion); warning colours only for warnings and errors. */
 .notice {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--r-row);
+  background: var(--chip);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.notice[data-level='warning'],
+.notice[data-level='error'] {
   background: var(--warn-bg);
   color: var(--warn);
-  overflow-wrap: anywhere;
 }
 .noticeLevel {
   font-weight: 700;
+}
+.notice:not([data-level='warning']):not([data-level='error']) .noticeLevel {
+  color: var(--muted);
 }
 .noticeError .noticeLevel {
   color: var(--need);

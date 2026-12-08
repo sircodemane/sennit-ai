@@ -45,6 +45,37 @@ describe('buildTimeline', () => {
     expect(t[3]).toEqual({ kind: 'turn', ok: false, error: 'boom' })
   })
 
+  describe('skill text', () => {
+    const SKILL = 'Base directory for this skill: /x/probe-skill\n\n# Probe skill'
+    const skillCall = (id: string): NormalizedEvent[] => [
+      { type: 'tool.call', id, name: 'Skill', input: { skill: 'probe-skill' } },
+      { type: 'tool.result', id, ok: true, content: 'Launching skill: probe-skill' },
+    ]
+
+    it('goes on the Skill call before it', () => {
+      const t = buildTimeline(log(...skillCall('k1'), { type: 'skill.loaded', text: SKILL }))
+      expect(t).toEqual([expect.objectContaining({ kind: 'action', id: 'k1', skillText: SKILL })])
+    })
+
+    it("an older log's info notice carrying it goes on the Skill call too", () => {
+      const t = buildTimeline(log(...skillCall('k1'), { type: 'notice', level: 'info', text: SKILL }))
+      expect(t).toEqual([expect.objectContaining({ kind: 'action', id: 'k1', skillText: SKILL })])
+    })
+
+    it('each Skill call gets its own text', () => {
+      const t = buildTimeline(log(...skillCall('k1'), { type: 'skill.loaded', text: 'Base directory for this skill: a' },
+        ...skillCall('k2'), { type: 'skill.loaded', text: 'Base directory for this skill: b' }))
+      expect(t).toEqual([
+        expect.objectContaining({ id: 'k1', skillText: 'Base directory for this skill: a' }),
+        expect.objectContaining({ id: 'k2', skillText: 'Base directory for this skill: b' }),
+      ])
+    })
+
+    it('with no Skill call to go on, stands alone as a skill item', () => {
+      expect(buildTimeline(log({ type: 'skill.loaded', text: SKILL }))).toEqual([{ kind: 'skill', text: SKILL }])
+    })
+  })
+
   it('keeps a stopped turn marked as stopped', () => {
     const t = buildTimeline(log({ type: 'turn.done', ok: false, error: 'error_during_execution', stopped: true }))
     expect(t).toEqual([{ kind: 'turn', ok: false, error: 'error_during_execution', stopped: true }])

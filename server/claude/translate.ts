@@ -1,4 +1,5 @@
 import type { NormalizedEvent, NoticeLevel } from '../../shared/types.ts'
+import { SKILL_TEXT_PREFIX } from '../../shared/tools.ts'
 import { sanitizeText, stripAnsi } from './sanitize.ts'
 
 export const MAX_TOOL_RESULT_CHARS = 65536
@@ -88,6 +89,7 @@ function translateUser(f: Frame): Event[] {
     : Array.isArray(content)
       ? content.filter((b) => isObj(b) && b.type === 'text' && str(b.text)).map((b) => b.text).join('\n')
       : ''
+  if (f.isSynthetic && raw.startsWith(SKILL_TEXT_PREFIX)) return [{ type: 'skill.loaded', text: sanitizeText(raw).trim() }]
   const text = raw.replace(/<\/?local-command-stdout>/g, '').trim()
   return text ? [notice('info', text)] : []
 }

@@ -1,4 +1,4 @@
-import { actionSummary } from '../../shared/tools.ts'
+import { actionSummary, SKILL_TEXT_PREFIX } from '../../shared/tools.ts'
 import type { DecisionKind, DecisionOutcome, EventEnvelope } from '../../shared/types.ts'
 
 export type QueueState = 'queued' | 'started' | 'done' | 'cancelled'
@@ -15,8 +15,12 @@ export type TimelineItem =
       result?: { ok: boolean; content: string; truncated?: boolean }
       children: TimelineItem[]
       task?: { status: string; description?: string; summary?: string }
+      /** For a Skill call: the text of the skill it loaded. */
+      skillText?: string
     }
   | { kind: 'notice'; level: string; text: string }
+  /** A skill's text with no Skill call before it to go on. */
+  | { kind: 'skill'; text: string }
   | {
       kind: 'decision'
       decisionId: string
@@ -45,6 +49,12 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
   const entries: { item: TimelineItem; parentId?: string }[] = []
 
   const add = (item: TimelineItem, parentId?: string) => entries.push(parentId === undefined ? { item } : { item, parentId })
+  // A skill's text arrives just after its Skill call's result and does not name the call: it goes on the latest one.
+  let lastSkill: ActionItem | undefined
+  const skillText = (text: string) => {
+    if (lastSkill && lastSkill.skillText === undefined) lastSkill.skillText = text
+    else add({ kind: 'skill', text })
+  }
 
   // Pass 1: create items.
   for (const { event: e } of events) {
@@ -81,6 +91,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
           actions.set(e.id, item)
           byId.set(e.id, item)
           add(item, e.parentToolUseId)
+          if (e.name === 'Skill') lastSkill = item
         }
         break
       }
@@ -98,7 +109,12 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         }
         break
       case 'notice':
-        add({ kind: 'notice', level: e.level, text: e.text })
+        // Older logs kept a loaded skill's text as an info notice.
+        if (e.level === 'info' && e.text.startsWith(SKILL_TEXT_PREFIX)) skillText(e.text)
+        else add({ kind: 'notice', level: e.level, text: e.text })
+        break
+      case 'skill.loaded':
+        skillText(e.text)
         break
       case 'turn.done':
         add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}), ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}), ...(e.stopped ? { stopped: true as const } : {}) })

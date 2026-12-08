@@ -1,8 +1,9 @@
 ---
 title: A loaded skill's whole text is shown as a yellow INFO notice
 type: bug
-status: open
+status: done
 found: 2026-12-07, raised by the user (Claude loaded superpowers:systematic-debugging)
+closed: 2026-12-07, branch fix/skill-text-notice
 ---
 
 ## What happens
@@ -35,3 +36,11 @@ In `server/claude/translate.test.ts`: a synthetic user frame that follows a Skil
 - Telling them apart: the skill body comes right after a tool result whose `tool_use_result.commandName` names the skill, and starts with "Base directory for this skill:". The first is the sturdier signal; translateFrame handles one frame at a time, so it needs to remember the last Skill result per connection.
 - Check what a skill started by the user with a slash command (`/r16-push`) sends: there is no Skill tool call then, so it needs its own signal.
 - The notice colours are a separate small fix: `info` should look neutral and keep yellow for `warning`. Worth doing with this, since it is what made the dump look alarming.
+
+## Fix
+
+- `translate.ts` turns a synthetic frame that starts with `SKILL_TEXT_PREFIX` (in `shared/tools.ts`) into a `skill.loaded` event. Other synthetic frames still become info notices.
+- The timeline puts the skill text on the latest Skill call that doesn't have any yet, and it is shown inside that row when opened, under "Skill text". Older logs' info notices that start with the prefix are handled the same way, so sessions recorded before the fix are tidied too. Skill text with no Skill call before it shows as a closed "Skill text" section.
+- Notices are neutral (the chip grey) for info, notice and suggestion. Warnings and errors keep the warning colours.
+
+The open questions, settled by a real-CLI probe (FINDINGS #21): a skill the user starts with `/name` sends no text to the host, so there is nothing to show; `/cost` replies as assistant text. Checked by screenshot in light and dark, from a scratch build.

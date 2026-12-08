@@ -80,6 +80,12 @@ export function ActionRow({ item }: { item: ActionItem }) {
         <div className={styles.detail}>
           <CappedText text={JSON.stringify(item.input, null, 2) ?? ''} />
           {item.result ? <ResultView result={item.result} /> : <div className={styles.note}>No result yet</div>}
+          {item.skillText !== undefined && (
+            <>
+              <div className={styles.note}>Skill text</div>
+              <CappedText text={item.skillText} />
+            </>
+          )}
         </div>
       )}
       {item.children.length > 0 && (

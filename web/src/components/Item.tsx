@@ -34,6 +34,13 @@ export function Item({ item }: { item: TimelineItem }) {
       return <ActionRow item={item} />
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
+    case 'skill':
+      return (
+        <details className={styles.thinking}>
+          <summary>Skill text</summary>
+          <div className={styles.thinkingText}>{item.text}</div>
+        </details>
+      )
     case 'decision':
       return <InlineDecision item={item} />
     case 'turn':

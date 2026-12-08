@@ -77,3 +77,9 @@ export function actionSummary(name: string, input: unknown): string {
   s ??= Object.values(o).find((v): v is string => typeof v === 'string');
   return (s ?? '').replace(/\s+/g, ' ').trim();
 }
+
+/**
+ * How the text of a skill Claude loaded begins (2.1.337 sends it as a synthetic user message). The server uses it to
+ * tell skill text from command output; the web uses it to tidy older logs, where that text was kept as an info notice.
+ */
+export const SKILL_TEXT_PREFIX = 'Base directory for this skill:'

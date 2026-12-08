@@ -63,6 +63,12 @@ describe('translateFrame', () => {
     const out2 = translateFrame({ type: 'user', isSynthetic: true, message: { content: [{ type: 'text', text: 'hello' }] } })
     expect(out2).toEqual([{ type: 'notice', level: 'info', text: 'hello' }])
   })
+  it('a skill Claude loaded with its Skill tool -> skill.loaded, not a notice', () => {
+    // As 2.1.337 sends it, right after the Skill tool's result (spikes/stream-json/logs/p4-skill.jsonl).
+    const text = 'Base directory for this skill: D:\\sandbox\\.claude\\skills\\probe-skill\n\n# Probe skill\n\nReply MANGO.\n'
+    const out = translateFrame({ type: 'user', parent_tool_use_id: null, isSynthetic: true, message: { role: 'user', content: [{ type: 'text', text }] } })
+    expect(out).toEqual([{ type: 'skill.loaded', text: text.trim() }])
+  })
   it('our own echoed user message -> nothing', () => {
     expect(translateFrame({ type: 'user', message: { content: 'hi' } })).toEqual([])
   })

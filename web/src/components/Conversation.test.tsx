@@ -256,6 +256,30 @@ describe('Conversation', () => {
     expect(screen.getByText('Stopped')).toBeTruthy()
   })
 
+  it("keeps a loaded skill's text inside its Skill row until opened", async () => {
+    show([
+      { type: 'tool.call', id: 'k1', name: 'Skill', input: { skill: 'probe-skill' } },
+      { type: 'tool.result', id: 'k1', ok: true, content: 'Launching skill: probe-skill' },
+      { type: 'skill.loaded', text: 'Base directory for this skill: /x\n\n# Probe skill body' },
+    ])
+    expect(screen.queryByText(/Probe skill body/)).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /Skill/ }))
+    expect(screen.getByText(/Probe skill body/)).toBeTruthy()
+  })
+
+  it('shows a skill text with no Skill call as a closed Skill text section', () => {
+    show([{ type: 'skill.loaded', text: 'Base directory for this skill: /x\n\n# Lone body' }])
+    expect(screen.getByText('Skill text')).toBeTruthy()
+  })
+
+  it('draws info notices neutral and warnings in warning colours', () => {
+    show([{ type: 'notice', level: 'info', text: 'fyi' }, { type: 'notice', level: 'warning', text: 'careful' }])
+    const [info, warning] = screen.getAllByRole('status')
+    expect(info.getAttribute('data-level')).toBe('info')
+    expect(warning.getAttribute('data-level')).toBe('warning')
+  })
+
   it('labels a notice in sentence case', () => {
     show([{ type: 'notice', level: 'warning', text: 'Rate limited' }])
     expect(screen.getByText('Warning')).toBeTruthy()
