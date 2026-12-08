@@ -231,6 +231,64 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(elsewhere).toMatchObject({ status: 400, body: { error: 'Pick the project folder or one of its worktrees.' } })
   })
 
+  const feature = (id: string, projectId: string) => ({ id, projectId, title: 'F', tasks: [] }) as never
+
+  it('routes feature calls and 404s unknown features', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    s.workflow.features.push(feature('f1', project.id))
+    const missing = 'nope'
+    for (const [method, route, body] of [
+      ['POST', `/api/features/${missing}/act`, { type: 'plan_it' }],
+      ['GET', `/api/features/${missing}/spec`, undefined],
+      ['GET', `/api/features/${missing}/start`, undefined],
+      ['GET', `/api/features/${missing}/tasks/t1/diff`, undefined],
+      ['GET', `/api/features/${missing}/tasks/t1/reviews`, undefined],
+      ['POST', `/api/features/${missing}/delete`, { removeWorktree: false }],
+      ['POST', `/api/projects/${missing}/features`, { title: 'x' }],
+    ] as const) {
+      const res = await s.api(method, route, body)
+      expect(res.status, `${method} ${route}`).toBe(404)
+    }
+    expect((await s.api('POST', '/api/features/nope/act', { type: 'plan_it' })).body).toEqual({ error: 'Unknown feature: nope' })
+
+    expect(await s.api('POST', '/api/features/f1/act', { type: 'request_changes', taskId: 't1', note: 'redo' })).toMatchObject({ status: 200, body: { id: 'f1' } })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'act', args: ['f1', { type: 'request_changes', taskId: 't1', note: 'redo' }] })
+    expect(await s.api('POST', '/api/features/f1/act', { type: 'merge' })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^type must be one of: / ) } })
+
+    expect(await s.api('POST', `/api/projects/${project.id}/features`, { title: 'Add it', start: 'go' })).toMatchObject({ status: 200, body: { id: 'f1' } })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'create', args: [project.id, 'Add it', 'go'] })
+    expect(await s.api('POST', `/api/projects/${project.id}/features`, {})).toMatchObject({ status: 400, body: { error: 'title must be text.' } })
+
+    expect(await s.api('GET', '/api/features/f1/spec')).toMatchObject({ status: 404, body: { error: 'No spec yet.' } })
+    await s.api('GET', '/api/features/f1/spec?version=2')
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'spec', args: ['f1', 2] })
+    for (const v of ['0', 'x', '1.5', '-1', '']) {
+      expect(await s.api('GET', `/api/features/f1/spec?version=${v}`), v).toMatchObject({ status: 400, body: { error: 'version must be a positive whole number.' } })
+    }
+    expect(await s.api('GET', '/api/features/f1/start')).toMatchObject({ status: 200, body: { text: 'start text' } })
+    expect(await s.api('GET', '/api/features/f1/tasks/t1/diff')).toMatchObject({ status: 200, body: [] })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'diff', args: ['f1', 't1'] })
+    expect(await s.api('GET', '/api/features/f1/tasks/t1/reviews')).toMatchObject({ status: 200, body: [] })
+
+    expect(await s.api('POST', '/api/features/f1/delete', {})).toMatchObject({ status: 400, body: { error: 'removeWorktree must be true or false.' } })
+    expect(await s.api('POST', '/api/features/f1/delete', { removeWorktree: true })).toMatchObject({ status: 200, body: {} })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'remove', args: ['f1', { removeWorktree: true }] })
+  })
+
+  it('will not delete a project that has features', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const settings = s.getSettings()
+    await s.app.setSettings({ ...settings, workflow: { ...settings.workflow, projects: { [project.id]: { setupCommand: 'npm ci' } } } })
+    s.workflow.features.push(feature('f1', project.id))
+    expect(await s.api('POST', `/api/projects/${project.id}/delete`)).toMatchObject({ status: 400, body: { error: "Delete this project's features first." } })
+    expect(s.projects.get(project.id)).toBeDefined()
+    s.workflow.features.length = 0
+    expect(await s.api('POST', `/api/projects/${project.id}/delete`)).toMatchObject({ status: 200, body: {} })
+    expect(s.getSettings().workflow.projects[project.id]).toBeUndefined()
+  })
+
   it('unknown ids are 404; bad shapes and failed handlers are 400 without a stack', async () => {
     const s = await start()
     const project = await addProject(s)

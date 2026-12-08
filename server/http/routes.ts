@@ -10,6 +10,8 @@ import { InboxGone } from '../sessions/inbox.ts'
 import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
 import type { ProjectStore } from '../store/projects.ts'
+import { parseFeatureAction } from '../workflow/actions.ts'
+import type { WorkflowRunner } from '../workflow/runner.ts'
 import { validateSettings } from '../store/settings.ts'
 import type { SseHub } from './sse.ts'
 
@@ -18,6 +20,7 @@ export type App = {
   projects: ProjectStore
   inbox: Inbox
   hub: SseHub
+  workflow: WorkflowRunner
   getSettings(): Settings
   setSettings(s: Settings): Promise<void>
   refreshHealth(): Promise<Health>
@@ -273,6 +276,10 @@ function apiRoutes(app: App): Route[] {
     if (!p) throw new HttpError(404, `Unknown project: ${id}`)
     return p
   }
+  const feature = (id: string): string => {
+    if (!app.workflow.get(id)) throw new HttpError(404, `Unknown feature: ${id}`)
+    return id
+  }
   const broadcastProjects = () => app.hub.broadcast({ type: 'projects', projects: app.projects.list() })
   const route = (spec: string, run: Route['run']): Route => {
     const [method, p] = spec.split(' ') as [Route['method'], string]
@@ -304,17 +311,50 @@ function apiRoutes(app: App): Route[] {
     // it, then the project. Files in the folder and Claude's own history are untouched.
     route('POST /api/projects/:id/delete', async ({ params: [id] }) => {
       const p = project(id)
+      if (app.workflow.list().some((f) => f.projectId === p.id)) throw bad("Delete this project's features first.")
       for (const s of app.manager.list()) if (s.projectId === p.id) await app.manager.remove(s.id)
       const current = app.getSettings()
-      if (p.id in current.gates.projects || p.id in current.defaults) {
+      if (p.id in current.gates.projects || p.id in current.defaults || p.id in current.workflow.projects) {
         const { [p.id]: _rules, ...projects } = current.gates.projects
         const { [p.id]: _defaults, ...defaults } = current.defaults
-        const settings = { ...current, gates: { ...current.gates, projects }, defaults }
+        const { [p.id]: _workflow, ...workflowProjects } = current.workflow.projects
+        const settings = { ...current, gates: { ...current.gates, projects }, defaults, workflow: { ...current.workflow, projects: workflowProjects } }
         await app.setSettings(settings)
         app.hub.broadcast({ type: 'settings', settings: app.getSettings() })
       }
       await app.projects.remove(p.id)
       broadcastProjects()
+      return {}
+    }),
+
+    route('POST /api/projects/:id/features', ({ params: [id], body }) => {
+      const o = object(body)
+      const title = text(o, 'title')
+      const start = optionalText(o, 'start')
+      return app.workflow.create(project(id).id, title, start)
+    }),
+
+    route('POST /api/features/:id/act', ({ params: [id], body }) => app.workflow.act(feature(id), parseFeatureAction(body))),
+
+    route('GET /api/features/:id/spec', async ({ params: [id], query }) => {
+      feature(id)
+      const raw = query.get('version')
+      if (raw !== null && !/^[1-9]d*$/.test(raw)) throw bad('version must be a positive whole number.')
+      const spec = await app.workflow.spec(id, raw === null ? undefined : Number(raw))
+      if (!spec) throw new HttpError(404, 'No spec yet.')
+      return spec
+    }),
+
+    route('GET /api/features/:id/start', async ({ params: [id] }) => ({ text: await app.workflow.startText(feature(id)) })),
+
+    route('GET /api/features/:id/tasks/:taskId/diff', ({ params: [id, taskId] }) => app.workflow.diff(feature(id), taskId)),
+
+    route('GET /api/features/:id/tasks/:taskId/reviews', ({ params: [id, taskId] }) => app.workflow.reviews(feature(id), taskId)),
+
+    route('POST /api/features/:id/delete', async ({ params: [id], body }) => {
+      const removeWorktree = optionalBoolean(object(body), 'removeWorktree')
+      if (removeWorktree === undefined) throw bad('removeWorktree must be true or false.')
+      await app.workflow.remove(feature(id), { removeWorktree })
       return {}
     }),
 

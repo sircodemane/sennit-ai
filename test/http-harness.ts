@@ -3,6 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { Health, ServerEvent, Settings } from '../shared/types.ts'
 import type { App } from '../server/http/routes.ts'
+import type { WorkflowRunner } from '../server/workflow/runner.ts'
+import type { FeatureView } from '../shared/workflow.ts'
 import { startHttpServer } from '../server/http/server.ts'
 import { SseHub } from '../server/http/sse.ts'
 import { Inbox } from '../server/sessions/inbox.ts'
@@ -92,7 +94,21 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
   const transcripts: string[] = []
   const queue = [...(opts.scenarios ?? ['turn.json'])]
   let manager: SessionManager
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: [] }))
+  // A stand-in for the runner: routes tests set `features` and read `calls`.
+  const workflowStub = {
+    features: [] as FeatureView[],
+    calls: [] as Array<{ method: string; args: unknown[] }>,
+    list() { return this.features },
+    get(id: string) { return this.features.find((f) => f.id === id) },
+    async create(...args: unknown[]) { this.calls.push({ method: 'create', args }); return this.features[0] },
+    async act(...args: unknown[]) { this.calls.push({ method: 'act', args }); return this.features[0] },
+    async spec(...args: unknown[]) { this.calls.push({ method: 'spec', args }); return undefined as { version: number; markdown: string } | undefined },
+    async startText(...args: unknown[]) { this.calls.push({ method: 'startText', args }); return 'start text' },
+    async diff(...args: unknown[]) { this.calls.push({ method: 'diff', args }); return [] },
+    async reviews(...args: unknown[]) { this.calls.push({ method: 'reviews', args }); return [] },
+    async remove(...args: unknown[]) { this.calls.push({ method: 'remove', args }) },
+  }
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features }))
   manager = new SessionManager({
     home,
     projects,
@@ -113,6 +129,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     projects,
     inbox,
     hub,
+    workflow: workflowStub as unknown as WorkflowRunner,
     getSettings: () => settings,
     setSettings: async (s) => {
       await saveSettings(home, s)
@@ -159,7 +176,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     await tmp.cleanup()
   }
 
-  return { home, projectDir, projects, inbox, hub, manager, app, calls, server, base, api, events, close, getSettings: () => settings }
+  return { home, projectDir, projects, inbox, hub, manager, app, workflow: workflowStub, calls, server, base, api, events, close, getSettings: () => settings }
 }
 
 export type TestServer = Awaited<ReturnType<typeof startTestServer>>

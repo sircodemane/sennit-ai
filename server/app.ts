@@ -10,6 +10,7 @@ import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
 import type { SessionManagerDeps } from './sessions/manager.ts'
 import { ProjectStore } from './store/projects.ts'
+import { WorkflowRunner } from './workflow/runner.ts'
 import { loadSettings, settingsWriter, validateSettings } from './store/settings.ts'
 
 const TICK_MS = 60_000
@@ -54,7 +55,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   // Replaced before the link is printed: nobody can connect before then without the token.
   let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
 
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir(), features: [] }))
+  let runner: WorkflowRunner | undefined
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir(), features: runner?.list() ?? [] }))
   // Every write of settings.json goes through this one queue and saves the settings as they are then.
   const writeSettings = settingsWriter(home, () => settings)
   const manager: SessionManager = new SessionManager({
@@ -73,7 +75,11 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
     }),
     inbox,
-    broadcast: (e) => hub.broadcast(e),
+    broadcast: (e) => {
+      hub.broadcast(e)
+      runner?.observe(e)
+    },
+    workflowLaunch: (meta) => runner?.launchFor(meta),
   })
 
   let tick: NodeJS.Timeout | undefined
@@ -82,9 +88,13 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     stopping ??= (async () => {
       clearInterval(tick)
       try {
-        await manager.shutdown()
+        await runner?.shutdown()
       } finally {
-        await server.close() // also closes the event streams and every open connection
+        try {
+          await manager.shutdown()
+        } finally {
+          await server.close() // also closes the event streams and every open connection
+        }
       }
     })()
     return stopping
@@ -95,6 +105,9 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     projects,
     inbox,
     hub,
+    get workflow() {
+      return runner! // routes only run after the load below
+    },
     getSettings: () => settings,
     // The route has validated the body already and broadcasts `settings` after this resolves.
     setSettings: async (s) => {
@@ -123,6 +136,13 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   try {
     await opts.beforeLoad?.(server.port)
     await manager.load()
+    runner = await WorkflowRunner.load({
+      home,
+      projects,
+      settings: () => settings,
+      sessions: manager,
+      broadcast: (e) => hub.broadcast(e),
+    })
     health = await computeHealth({ home, settings, resolve })
     tick = setInterval(() => {
       manager.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))

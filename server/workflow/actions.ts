@@ -1,0 +1,40 @@
+import type { FeatureAction } from '../../shared/workflow.ts'
+
+const TYPES = [
+  'plan_it', 'replan', 'back_to_requirements', 'start', 'pause', 'resume', 'retry', 'continue_anyway', 'nudge',
+  'approve', 'request_changes', 'skip', 'set_tasks',
+] as const
+
+const text = (o: Record<string, unknown>, key: string): string => {
+  const v = o[key]
+  if (typeof v !== 'string') throw new Error(`${key} must be text.`)
+  return v
+}
+
+/** Checks the shape of a feature action's body. The runner validates what the tasks in `set_tasks` contain. Throws a 400-ready message. */
+export function parseFeatureAction(body: unknown): FeatureAction {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('The request body must be a JSON object.')
+  const o = body as Record<string, unknown>
+  const type = o.type
+  if (typeof type !== 'string' || !(TYPES as readonly string[]).includes(type)) throw new Error(`type must be one of: ${TYPES.join(', ')}.`)
+  switch (type as (typeof TYPES)[number]) {
+    case 'replan': {
+      const c = o.confirmReplace
+      if (c !== undefined && typeof c !== 'boolean') throw new Error('confirmReplace must be true or false.')
+      return c === undefined ? { type: 'replan' } : { type: 'replan', confirmReplace: c }
+    }
+    case 'retry':
+      return o.taskId === undefined ? { type: 'retry' } : { type: 'retry', taskId: text(o, 'taskId') }
+    case 'approve':
+      return { type: 'approve', taskId: text(o, 'taskId') }
+    case 'skip':
+      return { type: 'skip', taskId: text(o, 'taskId') }
+    case 'request_changes':
+      return { type: 'request_changes', taskId: text(o, 'taskId'), note: text(o, 'note') }
+    case 'set_tasks':
+      if (!Array.isArray(o.tasks)) throw new Error('tasks must be a list.')
+      return { type: 'set_tasks', tasks: o.tasks as never }
+    default:
+      return { type } as FeatureAction
+  }
+}

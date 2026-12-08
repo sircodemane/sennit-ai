@@ -84,6 +84,7 @@ describe('createSennit', () => {
     expect(snap.health.store).toEqual({ path: home, writable: true })
     expect(snap.settings.sleepAfterMinutes).toBe(30)
     expect(snap.sessions).toEqual([])
+    expect(snap.features).toEqual([])
     expect(snap.homeDir).toBe(os.homedir())
   })
 
