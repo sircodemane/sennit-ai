@@ -48,8 +48,10 @@
   gap: var(--space-1);
   color: var(--text-2);
 }
+/* A checkbox and its label on one line. Overrides .field's column, which this label also has. */
 .check {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: var(--space-2);
 }

@@ -1,8 +1,9 @@
 ---
 title: The Desktop notifications checkbox sits above its label, centred
 type: bug
-status: open
+status: done
 found: 2026-12-07, screenshot of Settings (headless Edge, light and dark)
+closed: 2026-12-07, branch fix/notifications-checkbox
 ---
 
 ## What happens
@@ -16,3 +17,7 @@ Not confirmed. The label has both `styles.field` and `styles.check` (`web/src/co
 ## Want
 
 The checkbox at the left, with its label beside it on the same line, like any other checkbox.
+
+## Fix
+
+`.field` sets `flex-direction: column`, and `.check` never set it back, so its `align-items: center` centred both pieces in a column. `.check` now sets `flex-direction: row`. Checked by screenshot. It is the only label using `.check`.
