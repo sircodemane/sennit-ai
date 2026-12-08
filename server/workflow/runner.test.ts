@@ -166,6 +166,8 @@ const exists = (p: string) => fs.access(p).then(() => true, () => false)
 const planned = (key: string) => ({ key, title: `Task ${key}`, now: 'nothing', want: `${key} exists`, doneWhen: `${key}.txt is committed` })
 const turnDone = (sessionId: string): ServerEvent =>
   ({ type: 'session.event', sessionId, envelope: { seq: 1, at: '2026-12-08T00:00:00Z', event: { type: 'turn.done', ok: true } } })
+const stoppedTurnDone = (sessionId: string): ServerEvent =>
+  ({ type: 'session.event', sessionId, envelope: { seq: 1, at: '2026-12-08T00:00:00Z', event: { type: 'turn.done', ok: false, stopped: true } } })
 
 /** Creates a feature and runs it to plan review with tasks a and b (sessions s1, s2). */
 async function toPlanReview(title = 'CSV export') {
@@ -312,6 +314,22 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing', retry: 'implementer' })
     await runner.act(f.id, { type: 'nudge' })
     await waitFor(() => fake.sent.some(([id, t]) => id === 's3' && t.includes('finish_task')), 'nudge sent')
+  })
+
+  it('a quick pause and resume does not read the interrupted turn as a stop', async () => {
+    const { f } = await toImplementer()
+    await runner.act(f.id, { type: 'pause' })
+    await waitFor(() => fake.interrupted.includes('s3'), 's3 interrupted')
+    await runner.act(f.id, { type: 'resume' })
+    await waitFor(() => fake.sent.some(([id, t]) => id === 's3' && t === RESUME_TEXT), 'resume sent')
+    // The interrupted turn ends only now, after the resume.
+    runner.observe(stoppedTurnDone('s3'))
+    await expect(runner.act(f.id, { type: 'nudge' })).rejects.toThrow('Nothing to nudge.')
+    expect(view(f.id).tasks[0]).toMatchObject({ status: 'implementing' })
+    // A later stop the person makes in the chat still counts.
+    runner.observe(stoppedTurnDone('s3'))
+    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing' })
   })
 
   it('rejects bad tasks back to the planner with every error', async () => {

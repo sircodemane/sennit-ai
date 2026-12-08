@@ -78,6 +78,11 @@ export class WorkflowRunner {
   private readonly git: GitOps
   private readonly store: FeatureStore
   private readonly features = new Map<string, Entry>()
+  /**
+   * Sessions the runner interrupted whose turn has not ended since. The turn an interrupt ends is marked stopped, and
+   * that end is not a stop without finishing: a Resume may have landed before it. Cleared at the session's next turn end.
+   */
+  private readonly interrupted = new Set<string>()
   private closing = false
 
   private constructor(deps: RunnerDeps) {
@@ -253,6 +258,8 @@ export class WorkflowRunner {
   observe(ev: ServerEvent): void {
     if (this.closing) return
     if (ev.type === 'session.event' && ev.envelope.event.type === 'turn.done') {
+      const ownStop = this.interrupted.delete(ev.sessionId)
+      if (ownStop && ev.envelope.event.stopped) return
       const e = this.entryOfSession(ev.sessionId)
       if (e) this.post(e, { type: 'turn_ended', sessionId: ev.sessionId })
     } else if (ev.type === 'session.updated' && ev.session.state === 'error') {
@@ -482,6 +489,7 @@ export class WorkflowRunner {
 
   /** A session a pause already stopped may be interrupted again; any error is ignored. */
   private interruptQuietly(sessionId: string): void {
+    this.interrupted.add(sessionId)
     try {
       this.deps.sessions.interrupt(sessionId).catch(() => {})
     } catch {
