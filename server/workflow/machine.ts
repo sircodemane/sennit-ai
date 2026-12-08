@@ -150,6 +150,7 @@ function next(st: Step): void {
   if (!t) {
     st.s.feature.phase = 'done'
     endLive(st)
+    st.s.feature.paused = undefined // nothing left to resume
     return
   }
   t.status = 'implementing'
@@ -520,8 +521,9 @@ function nudge(st: Step): string | undefined {
 
 // ---- task actions ----
 
-/** The task `taskId` when its status is one of `statuses`; otherwise the refusal text. */
-function taskIn(st: Step, taskId: string, statuses: Task['status'][]): Task | string {
+/** The task `taskId` when the feature is running and the task's status is one of `statuses`; otherwise the refusal text. */
+function taskIn(st: Step, action: MachineAction['type'], taskId: string, statuses: Task['status'][]): Task | string {
+  if (st.s.feature.phase !== 'running') return wrongPhase(st, action)
   const t = st.s.tasks.find((x) => x.id === taskId)
   if (!t) return `Unknown task ${taskId}.`
   if (!statuses.includes(t.status)) return `Task ${taskId} is ${t.status}; that isn't possible now.`
@@ -529,13 +531,14 @@ function taskIn(st: Step, taskId: string, statuses: Task['status'][]): Task | st
 }
 
 function approveAction(st: Step, taskId: string): string | undefined {
-  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  const t = taskIn(st, 'approve', taskId, ['your_review', 'needs_you'])
   if (typeof t === 'string') return t
+  interruptTask(st, t.id) // never leave it working while the next task starts in the same worktree
   approveTask(st, t)
 }
 
 function requestChanges(st: Step, taskId: string, note: string): string | undefined {
-  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  const t = taskIn(st, 'request_changes', taskId, ['your_review', 'needs_you'])
   if (typeof t === 'string') return t
   const text = note.trim()
   if (!text) return 'Say what should change.'
@@ -549,7 +552,7 @@ function requestChanges(st: Step, taskId: string, note: string): string | undefi
 }
 
 function skip(st: Step, taskId: string): string | undefined {
-  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  const t = taskIn(st, 'skip', taskId, ['your_review', 'needs_you'])
   if (typeof t === 'string') return t
   interruptTask(st, t.id)
   t.status = 'skipped'
@@ -560,7 +563,7 @@ function skip(st: Step, taskId: string): string | undefined {
 }
 
 function retryTask(st: Step, taskId: string): string | undefined {
-  const t = taskIn(st, taskId, ['needs_you'])
+  const t = taskIn(st, 'retry', taskId, ['needs_you'])
   if (typeof t === 'string') return t
   const kind = t.needsYou?.retry
   if (kind !== 'implementer' && kind !== 'fixer' && kind !== 'reviewer') return `Task ${taskId} is ${t.status}; that isn't possible now.`

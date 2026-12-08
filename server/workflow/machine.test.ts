@@ -934,3 +934,29 @@ describe('task 6 review rulings', () => {
     for (const r of results) expect(r.state.tasks[0].needsYou).toBeUndefined()
   })
 })
+
+describe('task 7 review rulings', () => {
+  it('ruling 3: approve interrupts the task\'s live session that has not called its tool', () => {
+    const s = runningAfterStart('s1', { head: 'c0' },
+      [task({ status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'implementer' } }), t2()])
+    const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c1' }))
+    expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
+  })
+  it('ruling 4: finishing the feature clears paused', () => {
+    const s = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, [task({ status: 'your_review' })])
+    const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c1' }))
+    expect(r.state.feature.phase).toBe('done')
+    expect(r.state.feature.paused).toBeUndefined()
+  })
+  it('ruling 5: task actions need a running feature', () => {
+    const actions = [
+      { type: 'approve', taskId: 't1' }, { type: 'request_changes', taskId: 't1', note: 'x' }, { type: 'skip', taskId: 't1' }, { type: 'retry', taskId: 't1' },
+    ] as const
+    for (const phase of ['requirements', 'planning', 'plan_review', 'preparing', 'done'] as const) {
+      const s = state({ phase }, [task({ status: 'needs_you', needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } })])
+      for (const a of actions) {
+        expect(step(s, act(a), ctx())).toMatchObject({ state: s, effects: [], error: `${a.type} isn't possible while the feature is ${phase}.` })
+      }
+    }
+  })
+})
