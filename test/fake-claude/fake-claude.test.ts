@@ -5,9 +5,16 @@ import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { fakeLaunch, readTranscript, tmpHome } from '../helpers.ts';
 
+/** The environment without Claude's own variables, which are set when the suite runs from a Claude session (in Sennit or not). */
+function outerEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k];
+  return env;
+}
+
 function run(launch: ReturnType<typeof fakeLaunch>, args: string[] = [], env: Record<string, string> = {}) {
   const child = spawn(launch.command, [...launch.prefixArgs, ...args], {
-    env: { ...process.env, ...launch.env, ...env },
+    env: { ...outerEnv(), ...launch.env, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const frames: any[] = [];
