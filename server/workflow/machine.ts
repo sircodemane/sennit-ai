@@ -1,7 +1,7 @@
 import type { ToolResult } from '../claude/connection.ts'
 import {
   ROLE_OF, type Feature, type FeatureAction, type NeedsYou, type NeedsYouReason, type ReviewIssue, type ReviewRecord,
-  type SessionKind, type Task, type WorkflowGates, type WorkflowRole, type WorktreeInfo,
+  type ReviewSummary, type SessionKind, type Task, type WorkflowGates, type WorkflowRole, type WorktreeInfo,
 } from '../../shared/workflow.ts'
 
 export type MachineState = { feature: Feature; tasks: Task[] }
@@ -34,7 +34,12 @@ export type StepResult = { state: MachineState; effects: Effect[]; reply?: ToolR
 export const RESUME_TEXT = 'Sennit paused you; carry on with the task.'
 export const NOT_LIVE = 'This session is no longer the active one for this step in Sennit. Stop here.'
 export const STOPPED_DETAIL = 'Claude stopped without finishing'
-const NOT_IMPLEMENTED = 'Not implemented yet'
+export const REVIEW_ROUND_LIMIT = 3
+export const NO_COMMITS = 'Sennit found no new commits since you started. Commit your work on the current branch, then call mcp__sennit__finish_task again.'
+export const DIRTY = 'Sennit found uncommitted changes in the working tree. Commit them (or remove what should not be kept), then call mcp__sennit__finish_task again.'
+export const HANDED_TO_PERSON = 'Sennit has asked the person to look at this. Stop here.'
+export const FINISHED_REPLY = 'Thanks. Sennit has your summary and takes it from here. Stop here.'
+export const REVIEW_REPLY = 'Review recorded. Stop here.'
 const SETUP_TAIL_LINES = 20
 
 const TOOL_OF: Record<WorkflowRole, string> = {
@@ -56,7 +61,7 @@ export function step(state: MachineState, event: MachineEvent, ctx: Ctx): StepRe
   const st: Step = { s: structuredClone(state), ctx, effects: [] }
   const refusal = handle(st, event)
   if (refusal !== undefined) return { state: structuredClone(state), effects: [], error: refusal }
-  if (st.reply && !st.reply.ok) return { state: structuredClone(state), effects: [], reply: st.reply }
+  // An error reply keeps what the handler changed: task_finished's follow-up records followUpSent.
   if (JSON.stringify(st.s) !== JSON.stringify(state)) st.s.feature.updatedAt = ctx.now
   return { state: st.s, effects: st.effects, ...(st.reply ? { reply: st.reply } : {}) }
 }
@@ -70,8 +75,8 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'turn_ended': return onTurnEnded(st, e.sessionId)
     case 'spec_saved': return onSpecSaved(st, e.sessionId, e.version)
     case 'tasks_saved': return onTasksSaved(st, e.sessionId, e.tasks)
-    case 'task_finished': return onTaskFinished(st, e.sessionId)
-    case 'review_reported': return onReviewReported(st, e.sessionId)
+    case 'task_finished': return onTaskFinished(st, e.sessionId, e.summary)
+    case 'review_reported': return onReviewReported(st, e.sessionId, e.result, e.issues)
     case 'worktree_ready': return onWorktreeReady(st, e.worktree, e.setupCommand)
     case 'setup_finished': return onSetupFinished(st, e.ok, e.output)
     case 'prepare_failed': return onPrepareFailed(st, e.error)
@@ -90,7 +95,9 @@ function onAction(st: Step, a: MachineAction): string | undefined {
     case 'retry': return retry(st, a.taskId)
     case 'continue_anyway': return continueAnyway(st)
     case 'nudge': return nudge(st)
-    case 'approve': case 'request_changes': case 'skip': return NOT_IMPLEMENTED
+    case 'approve': return approveAction(st, a.taskId)
+    case 'request_changes': return requestChanges(st, a.taskId, a.note)
+    case 'skip': return skip(st, a.taskId)
   }
 }
 
@@ -137,16 +144,45 @@ function liveTask(st: Step): Task | undefined {
   return id === undefined ? undefined : st.s.tasks.find((t) => t.id === id)
 }
 
-/** Stub that Task 7 replaces: starts the first waiting task's implementer, or finishes the feature. */
+/** Starts the first waiting task's implementer, or finishes the feature. */
 function next(st: Step): void {
   const t = [...st.s.tasks].sort((a, b) => a.order - b.order).find((x) => x.status === 'waiting')
   if (!t) {
     st.s.feature.phase = 'done'
+    endLive(st)
     return
   }
   t.status = 'implementing'
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head
   begin(st, 'implementer', t.id)
+}
+
+/** What follows a task's committed work, by the task review gate. */
+function afterWork(st: Step, t: Task): void {
+  switch (st.ctx.gates.taskReview) {
+    case 'agent': case 'agent_then_human': return startReview(st, t)
+    case 'human': return toYourReview(st, t)
+    case 'off': return approveTask(st, t)
+  }
+}
+
+function startReview(st: Step, t: Task): void {
+  t.round += 1
+  t.status = 'agent_review'
+  begin(st, 'reviewer', t.id)
+}
+
+function toYourReview(st: Step, t: Task): void {
+  t.status = 'your_review'
+  endLive(st)
+}
+
+function approveTask(st: Step, t: Task): void {
+  t.status = 'approved'
+  if (st.ctx.head !== undefined) t.endCommit = st.ctx.head
+  t.needsYou = undefined
+  endLive(st)
+  next(st)
 }
 
 /**
@@ -159,6 +195,12 @@ function endLive(st: Step): void {
   f.live = undefined
   const r = f.paused?.resume
   if (r?.kind === 'message' && r.sessionId === old) f.paused!.resume = { kind: 'none' }
+}
+
+/** Interrupts the live session of task `taskId` if it has one and has not called its tool. */
+function interruptTask(st: Step, taskId: string): void {
+  const live = st.s.feature.live
+  if (live?.sessionId && !live.toolCalled && live.taskId === taskId) st.effects.push({ kind: 'interrupt', sessionId: live.sessionId })
 }
 
 /** Interrupts the live planner if it has a session and has not saved its tasks. */
@@ -208,10 +250,13 @@ function onTasksSaved(st: Step, sessionId: string, tasks: Task[]): undefined {
     return
   }
   accept(st)
-  st.s.tasks = tasks
+  st.s.tasks = structuredClone(tasks)
   f.tasksEdited = false
   endLive(st)
-  if (st.ctx.gates.planReview === 'auto') {
+  if (f.paused) {
+    f.paused = undefined // the person presses Start
+    f.phase = 'plan_review'
+  } else if (st.ctx.gates.planReview === 'auto') {
     f.phase = 'preparing'
     st.effects.push({ kind: 'prepare' })
   } else {
@@ -220,14 +265,65 @@ function onTasksSaved(st: Step, sessionId: string, tasks: Task[]): undefined {
   st.reply = { ok: true, text: `Saved ${tasks.length} tasks. Stop here.` }
 }
 
-function onTaskFinished(st: Step, sessionId: string): string | undefined {
+/** The task status while a session of each task kind works on it. */
+const WORKING: Record<'implementer' | 'fixer' | 'reviewer', Task['status']> = { implementer: 'implementing', fixer: 'fixing', reviewer: 'agent_review' }
+type TaskKind = keyof typeof WORKING
+
+/** The live task when the live session is one of `kinds` and its task is still with it; otherwise replies NOT_LIVE. */
+function liveTaskFor(st: Step, sessionId: string, kinds: TaskKind[]): Task | undefined {
   if (notLive(st, sessionId)) return
-  return NOT_IMPLEMENTED
+  const kind = st.s.feature.live!.kind
+  const t = liveTask(st)
+  if (st.s.feature.phase === 'running' && t && (kinds as SessionKind[]).includes(kind)
+    && (t.status === WORKING[kind as TaskKind] || t.status === 'needs_you')) return t
+  st.reply = { ok: false, error: NOT_LIVE }
 }
 
-function onReviewReported(st: Step, sessionId: string): string | undefined {
-  if (notLive(st, sessionId)) return
-  return NOT_IMPLEMENTED
+function onTaskFinished(st: Step, sessionId: string, summary: string): undefined {
+  const t = liveTaskFor(st, sessionId, ['implementer', 'fixer'])
+  if (!t) return
+  const live = st.s.feature.live!
+  accept(st)
+  t.summary = summary
+  const committed = st.ctx.head !== live.startHead
+  if (committed && st.ctx.clean) {
+    st.reply = { ok: true, text: FINISHED_REPLY }
+    afterWork(st, t)
+  } else if (!live.followUpSent) {
+    live.followUpSent = true
+    live.toolCalled = false // the session carries on
+    t.status = WORKING[live.kind as TaskKind]
+    st.reply = { ok: false, error: committed ? DIRTY : NO_COMMITS }
+  } else {
+    needYou(st, 'nothing_committed', committed ? 'Uncommitted changes were left' : 'Nothing was committed', live.kind)
+    st.reply = { ok: true, text: HANDED_TO_PERSON }
+  }
+}
+
+function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues', issues: ReviewIssue[]): undefined {
+  const t = liveTaskFor(st, sessionId, ['reviewer'])
+  if (!t) return
+  accept(st)
+  const review: ReviewRecord = { pass: t.pass, round: t.round, sessionId, result, issues: structuredClone(issues), at: st.ctx.now }
+  st.effects.push({ kind: 'write_review', taskId: t.id, review })
+  const important = issues.filter((i) => i.severity === 'important').length
+  const summary: ReviewSummary = {
+    pass: t.pass, round: t.round, result, important, minor: issues.length - important, file: `${t.id}-${t.pass}-${t.round}.json`,
+  }
+  t.reviews.push(summary)
+  st.reply = { ok: true, text: REVIEW_REPLY }
+  if (important > 0) {
+    if (t.round >= REVIEW_ROUND_LIMIT) {
+      needYou(st, 'review_limit', 'Three agent reviews in a row found important issues', 'reviewer')
+    } else {
+      t.status = 'fixing'
+      begin(st, 'fixer', t.id)
+    }
+    return
+  }
+  const gate = st.ctx.gates.taskReview
+  if (gate === 'agent_then_human' || gate === 'human') toYourReview(st, t)
+  else approveTask(st, t)
 }
 
 // ---- session events ----
@@ -252,9 +348,10 @@ function onSessionFailed(st: Step, sessionId: string | undefined, error: string)
   const live = f.live
   if (!live) return
   const isLive = sessionId === undefined ? !live.sessionId : sessionId === live.sessionId
-  if (!isLive || live.kind === 'requirements' || liveNeed(st)) return
+  if (!isLive || live.kind === 'requirements') return
+  if (f.paused) f.paused.resume = { kind: 'none' } // nothing left to message
+  if (liveNeed(st)) return
   needYou(st, 'session_failed', error, live.kind)
-  if (f.paused) f.paused.resume = { kind: 'none' }
 }
 
 function onTurnEnded(st: Step, sessionId: string): undefined {
@@ -269,7 +366,7 @@ function onTurnEnded(st: Step, sessionId: string): undefined {
 function onWorktreeReady(st: Step, worktree: WorktreeInfo, setupCommand: string | undefined): undefined {
   const f = st.s.feature
   if (f.phase !== 'preparing') return
-  f.worktree = worktree
+  f.worktree = structuredClone(worktree)
   if (setupCommand) {
     f.setup = { status: 'running', command: setupCommand, output: '' }
     st.effects.push({ kind: 'run_setup' })
@@ -281,7 +378,7 @@ function onWorktreeReady(st: Step, worktree: WorktreeInfo, setupCommand: string 
 
 function onSetupFinished(st: Step, ok: boolean, output: string): undefined {
   const f = st.s.feature
-  if (f.phase !== 'preparing' || !f.setup) return
+  if (f.phase !== 'preparing' || f.setup?.status !== 'running') return
   f.setup.output = output
   if (ok) {
     f.setup.status = 'ok'
@@ -387,7 +484,7 @@ function resume(st: Step): string | undefined {
 
 function retry(st: Step, taskId: string | undefined): string | undefined {
   const f = st.s.feature
-  if (taskId !== undefined) return NOT_IMPLEMENTED
+  if (taskId !== undefined) return retryTask(st, taskId)
   const blocked = f.blocked
   if (f.phase === 'preparing' && blocked) {
     f.blocked = undefined
@@ -419,4 +516,61 @@ function nudge(st: Step): string | undefined {
   const live = st.s.feature.live
   if (!live?.sessionId || liveNeed(st)?.reason !== 'stopped_without_finishing') return 'Nothing to nudge.'
   st.effects.push({ kind: 'send', sessionId: live.sessionId, text: nudgeText(live.kind) })
+}
+
+// ---- task actions ----
+
+/** The task `taskId` when its status is one of `statuses`; otherwise the refusal text. */
+function taskIn(st: Step, taskId: string, statuses: Task['status'][]): Task | string {
+  const t = st.s.tasks.find((x) => x.id === taskId)
+  if (!t) return `Unknown task ${taskId}.`
+  if (!statuses.includes(t.status)) return `Task ${taskId} is ${t.status}; that isn't possible now.`
+  return t
+}
+
+function approveAction(st: Step, taskId: string): string | undefined {
+  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  if (typeof t === 'string') return t
+  approveTask(st, t)
+}
+
+function requestChanges(st: Step, taskId: string, note: string): string | undefined {
+  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  if (typeof t === 'string') return t
+  const text = note.trim()
+  if (!text) return 'Say what should change.'
+  interruptTask(st, t.id)
+  t.pass += 1
+  t.round = 0
+  t.note = text
+  t.needsYou = undefined
+  t.status = 'implementing'
+  begin(st, 'implementer', t.id)
+}
+
+function skip(st: Step, taskId: string): string | undefined {
+  const t = taskIn(st, taskId, ['your_review', 'needs_you'])
+  if (typeof t === 'string') return t
+  interruptTask(st, t.id)
+  t.status = 'skipped'
+  if (st.ctx.head !== undefined) t.endCommit = st.ctx.head
+  t.needsYou = undefined
+  endLive(st)
+  next(st)
+}
+
+function retryTask(st: Step, taskId: string): string | undefined {
+  const t = taskIn(st, taskId, ['needs_you'])
+  if (typeof t === 'string') return t
+  const kind = t.needsYou?.retry
+  if (kind !== 'implementer' && kind !== 'fixer' && kind !== 'reviewer') return `Task ${taskId} is ${t.status}; that isn't possible now.`
+  interruptTask(st, t.id)
+  t.needsYou = undefined
+  if (kind === 'reviewer') {
+    t.round = 0
+    startReview(st, t)
+  } else {
+    t.status = WORKING[kind]
+    begin(st, kind, t.id)
+  }
 }

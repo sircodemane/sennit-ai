@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Feature, LiveSession, Task } from '../../shared/workflow.ts'
-import { NOT_LIVE, RESUME_TEXT, STOPPED_DETAIL, nudgeText, step, type Ctx, type MachineState } from './machine.ts'
+import {
+  DIRTY, FINISHED_REPLY, HANDED_TO_PERSON, NOT_LIVE, NO_COMMITS, RESUME_TEXT, REVIEW_REPLY, REVIEW_ROUND_LIMIT, STOPPED_DETAIL,
+  nudgeText, step, type Ctx, type MachineState,
+} from './machine.ts'
 
 const T0 = '2026-12-08T00:00:00.000Z'
 const NOW = '2026-12-08T12:00:00.000Z'
@@ -128,11 +131,11 @@ describe('coordinator rulings', () => {
     expect(r.state.feature.phase).toBe('requirements')
     expect(r.state.feature.paused).toBeUndefined()
   })
-  it('tasks_saved while paused drops the stale resume message for the old planner', () => {
+  it('tasks_saved while paused drops the stale resume message for the old planner (now: unpauses, Task 7 fix 2)', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
     const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx())
     expect(r.state.feature.live).toBeUndefined()
-    expect(r.state.feature.paused).toEqual({ resume: { kind: 'none' } })
+    expect(r.state.feature.paused).toBeUndefined()
   })
   it('retrying setup resets the setup record and runs it again', () => {
     const s = state({ phase: 'preparing', setup: { status: 'failed', command: 'npm i', output: 'boom' }, blocked: { reason: 'setup_failed', detail: 'boom', retry: 'setup' } })
@@ -543,5 +546,391 @@ describe('table rows', () => {
       expect(r.state).toEqual(s)
       expect(r.effects).toEqual([])
     }
+  })
+})
+
+// ---- Task 7: the task runner ----
+
+type TaskReview = Ctx['gates']['taskReview']
+const gates = (taskReview: TaskReview): Ctx['gates'] => ({ planReview: 'ask', taskReview })
+/** Task t1 implementing (or the given tasks), its implementer (or fixer) live as `sessionId` since `head`. */
+const runningAfterStart = (sessionId: string, o: { head: string; kind?: 'implementer' | 'fixer' }, tasks?: Task[]): MachineState =>
+  state(
+    { phase: 'running', live: live({ kind: o.kind ?? 'implementer', taskId: 't1', sessionId, startHead: o.head }) },
+    tasks ?? [task({ status: o.kind === 'fixer' ? 'fixing' : 'implementing', startCommit: o.head })],
+  )
+const started = (s: MachineState, sessionId: string): MachineState => step(s, { type: 'session_started', sessionId }, ctx()).state
+/** Task t1 in agent review, round `round`, its reviewer live as `sessionId`. */
+const reviewing = (sessionId: string, round = 1, tasks: Task[] = []): MachineState =>
+  state(
+    { phase: 'running', live: live({ kind: 'reviewer', taskId: 't1', sessionId, startHead: 'c1' }) },
+    [task({ status: 'agent_review', round, startCommit: 'c0' }), ...tasks],
+  )
+const important = { file: 'a', problem: 'bug', severity: 'important' as const }
+const minor = { file: 'a', problem: 'nit', severity: 'minor' as const }
+const finish = (sessionId: string, summary = 'did it') => ({ type: 'task_finished' as const, sessionId, summary })
+const report = (sessionId: string, issues: { file: string; problem: string; severity: 'important' | 'minor' }[] = []) =>
+  ({ type: 'review_reported' as const, sessionId, result: issues.length ? 'issues' as const : 'clean' as const, issues })
+const t2 = () => task({ id: 't2', order: 2 })
+
+describe('task runner: brief cases', () => {
+  it('a clean implementer hands over to the agent reviewer, then to you', () => {
+    const s = runningAfterStart('s1', { head: 'c0' })
+    let r = step(s, { type: 'task_finished', sessionId: 's1', summary: 'did it' }, ctx({ head: 'c1', clean: true }))
+    expect(r.reply).toEqual({ ok: true, text: FINISHED_REPLY })
+    expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1, summary: 'did it' })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'reviewer', taskId: 't1' }])
+    r = step(started(r.state, 'rv1'), { type: 'review_reported', sessionId: 'rv1', result: 'clean', issues: [{ file: 'a', problem: 'nit', severity: 'minor' }] }, ctx({ head: 'c1' }))
+    expect(r.state.tasks[0].status).toBe('your_review')
+    expect(r.state.tasks[0].reviews[0]).toMatchObject({ result: 'clean', important: 0, minor: 1 })
+  })
+  it('nothing committed: one error reply, then needs you', () => {
+    const s = runningAfterStart('s1', { head: 'c0' })
+    const a = step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'c0', clean: true }))
+    expect(a.reply).toEqual({ ok: false, error: NO_COMMITS })
+    const b = step(a.state, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'c0', clean: true }))
+    expect(b.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'nothing_committed', retry: 'implementer' } })
+  })
+  it('three reviews with important issues stop and ask', () => {
+    let r = step(runningAfterStart('i1', { head: 'c0' }), finish('i1'), ctx({ head: 'c1', clean: true }))
+    for (let round = 1; round <= 3; round++) {
+      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round })
+      r = step(started(r.state, `rv${round}`), report(`rv${round}`, [important]), ctx({ head: `c${round}` }))
+      if (round < 3) {
+        expect(r.state.tasks[0].status).toBe('fixing')
+        expect(r.effects).toEqual([{ kind: 'write_review', taskId: 't1', review: expect.anything() }, { kind: 'start_session', session: 'fixer', taskId: 't1' }])
+        r = step(started(r.state, `fx${round}`), finish(`fx${round}`), ctx({ head: `c${round + 1}`, clean: true }))
+      }
+    }
+    expect(r.state.tasks[0]).toMatchObject({
+      status: 'needs_you', round: 3,
+      needsYou: { reason: 'review_limit', detail: 'Three agent reviews in a row found important issues', retry: 'reviewer' },
+    })
+    expect(r.state.tasks[0].reviews).toHaveLength(3)
+    const again = step(r.state, act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c3' }))
+    expect(again.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1 })
+    expect(again.state.tasks[0].needsYou).toBeUndefined()
+    expect(again.effects).toEqual([{ kind: 'start_session', session: 'reviewer', taskId: 't1' }])
+  })
+  it('request changes starts a fresh implementer with the note and resets rounds', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'your_review', round: 2 })])
+    const r = step(s, act({ type: 'request_changes', taskId: 't1', note: '  rename it  ' }), ctx({ head: 'c4' }))
+    expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', pass: 2, round: 0, note: 'rename it' })
+    expect(r.state.feature.live).toEqual({ kind: 'implementer', taskId: 't1', startHead: 'c4', toolCalled: false, followUpSent: false })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+  })
+  it('approve records the end commit and starts the next task from it', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'your_review', startCommit: 'c0' }), t2()])
+    const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c5' }))
+    expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c5' })
+    expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c5' })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+  })
+  it('the last approval finishes the feature', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'approved' }), task({ id: 't2', order: 2, status: 'your_review' })])
+    const r = step(s, act({ type: 'approve', taskId: 't2' }), ctx({ head: 'c9' }))
+    expect(r.state.feature.phase).toBe('done')
+    expect(r.state.feature.live).toBeUndefined()
+    expect(r.effects).toEqual([])
+  })
+  it('follows a gate change made mid-run (Review Focus 5)', () => {
+    const r = step(reviewing('rv1', 1, [t2()]), report('rv1'), ctx({ head: 'c1', gates: gates('off') }))
+    expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c1' })
+    expect(r.state.tasks[1].status).toBe('implementing')
+    expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'implementer', taskId: 't2' })
+  })
+  it('task review off approves straight after the commit check', () => {
+    const s = runningAfterStart('s1', { head: 'c0' }, [task({ status: 'implementing', startCommit: 'c0' }), t2()])
+    const r = step(s, finish('s1'), ctx({ head: 'c1', clean: true, gates: gates('off') }))
+    expect(r.reply).toEqual({ ok: true, text: FINISHED_REPLY })
+    expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c1', round: 0 })
+    expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c1' })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+  })
+  it('skip moves on and keeps the commits', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'needs_you', needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } }), t2()])
+    const r = step(s, act({ type: 'skip', taskId: 't1' }), ctx({ head: 'c3' }))
+    expect(r.state.tasks[0]).toMatchObject({ status: 'skipped', endCommit: 'c3' })
+    expect(r.state.tasks[0].needsYou).toBeUndefined()
+    expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c3' })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+  })
+})
+
+describe('task runner: table rows', () => {
+  describe('task_finished', () => {
+    it('row T1: commits and a clean tree store the summary and go to the agent reviewer (agent gate)', () => {
+      const r = step(runningAfterStart('s1', { head: 'c0' }), finish('s1', 'sum'), ctx({ head: 'c1', clean: true, gates: gates('agent') }))
+      expect(r.reply).toEqual({ ok: true, text: FINISHED_REPLY })
+      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1, summary: 'sum' })
+      expect(r.state.feature.live).toEqual({ kind: 'reviewer', taskId: 't1', startHead: 'c1', toolCalled: false, followUpSent: false })
+    })
+    it('row T1: the human gate hands straight to you', () => {
+      const r = step(runningAfterStart('s1', { head: 'c0' }), finish('s1'), ctx({ head: 'c1', clean: true, gates: gates('human') }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'your_review', round: 0 })
+      expect(r.state.feature.live).toBeUndefined()
+      expect(r.effects).toEqual([])
+    })
+    it('row T1: a fixer that finishes starts the next review round', () => {
+      const s = runningAfterStart('f1', { head: 'c1', kind: 'fixer' })
+      s.tasks[0].round = 1
+      const r = step(s, finish('f1'), ctx({ head: 'c2', clean: true }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 2 })
+      expect(r.effects).toEqual([{ kind: 'start_session', session: 'reviewer', taskId: 't1' }])
+    })
+    it('row T1: a task that needed you and then finishes clears needsYou and sets its status', () => {
+      const stuck = step(runningAfterStart('s1', { head: 'c0' }), { type: 'turn_ended', sessionId: 's1' }, ctx()).state
+      const r = step(stuck, finish('s1'), ctx({ head: 'c1', clean: true, gates: gates('human') }))
+      expect(r.state.tasks[0].status).toBe('your_review')
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+    })
+    it('row T1: no new commits replies NO_COMMITS once, keeping the follow-up and the summary', () => {
+      const r = step(runningAfterStart('s1', { head: 'c0' }), finish('s1', 'sum'), ctx({ head: 'c0', clean: true }))
+      expect(r.reply).toEqual({ ok: false, error: NO_COMMITS })
+      expect(r.state.feature.live).toMatchObject({ followUpSent: true, toolCalled: false })
+      expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', summary: 'sum' })
+      expect(r.effects).toEqual([])
+    })
+    it('row T1: commits with a dirty tree replies DIRTY', () => {
+      const r = step(runningAfterStart('s1', { head: 'c0' }), finish('s1'), ctx({ head: 'c1', clean: false }))
+      expect(r.reply).toEqual({ ok: false, error: DIRTY })
+      expect(r.state.feature.live?.followUpSent).toBe(true)
+    })
+    it('row T1: the follow-up reply puts a task that needed you back to work', () => {
+      const s = runningAfterStart('f1', { head: 'c0', kind: 'fixer' },
+        [task({ status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'fixer' } })])
+      const r = step(s, finish('f1'), ctx({ head: 'c0', clean: true }))
+      expect(r.state.tasks[0].status).toBe('fixing')
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+    })
+    it('row T1: after the follow-up, uncommitted changes hand over to the person', () => {
+      const s = runningAfterStart('f1', { head: 'c0', kind: 'fixer' })
+      s.feature.live!.followUpSent = true
+      const r = step(s, finish('f1'), ctx({ head: 'c1', clean: false }))
+      expect(r.reply).toEqual({ ok: true, text: HANDED_TO_PERSON })
+      expect(r.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'nothing_committed', detail: 'Uncommitted changes were left', retry: 'fixer' } })
+      expect(r.state.feature.live).toMatchObject({ sessionId: 'f1', toolCalled: true })
+    })
+    it('row T1: after the follow-up, no commits says nothing was committed', () => {
+      const s = runningAfterStart('s1', { head: 'c0' })
+      s.feature.live!.followUpSent = true
+      const r = step(s, finish('s1'), ctx({ head: 'c0', clean: true }))
+      expect(r.state.tasks[0].needsYou).toEqual({ reason: 'nothing_committed', detail: 'Nothing was committed', retry: 'implementer' })
+    })
+    it('row T1: a reviewer calling finish_task is not live for it', () => {
+      const s = reviewing('rv1')
+      expect(step(s, finish('rv1'), ctx({ head: 'c2', clean: true }))).toMatchObject({ state: s, reply: { ok: false, error: NOT_LIVE } })
+    })
+  })
+
+  describe('review_reported', () => {
+    it('row T2: writes the review, records a summary and replies', () => {
+      const s = reviewing('rv1', 2)
+      s.tasks[0].pass = 3
+      const issues = [important, minor, minor]
+      const r = step(s, report('rv1', issues), ctx({ head: 'c2' }))
+      expect(r.reply).toEqual({ ok: true, text: REVIEW_REPLY })
+      expect(r.effects[0]).toEqual({ kind: 'write_review', taskId: 't1', review: { pass: 3, round: 2, sessionId: 'rv1', result: 'issues', issues, at: NOW } })
+      expect(r.state.tasks[0].reviews).toEqual([{ pass: 3, round: 2, result: 'issues', important: 1, minor: 2, file: 't1-3-2.json' }])
+    })
+    it('row T2: important issues under the limit start a fixer', () => {
+      const r = step(reviewing('rv1', REVIEW_ROUND_LIMIT - 1), report('rv1', [important]), ctx({ head: 'c2' }))
+      expect(r.state.tasks[0].status).toBe('fixing')
+      expect(r.state.feature.live).toEqual({ kind: 'fixer', taskId: 't1', startHead: 'c2', toolCalled: false, followUpSent: false })
+      expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'fixer', taskId: 't1' })
+    })
+    it('row T2: important issues at the limit need you', () => {
+      const r = step(reviewing('rv1', REVIEW_ROUND_LIMIT), report('rv1', [important]), ctx({ head: 'c2' }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'Three agent reviews in a row found important issues', retry: 'reviewer' } })
+      expect(r.effects).toHaveLength(1)
+    })
+    it('row T2: no important issues go to you under agent_then_human and human', () => {
+      for (const g of ['agent_then_human', 'human'] as const) {
+        const r = step(reviewing('rv1', 1, [t2()]), report('rv1', [minor]), ctx({ head: 'c2', gates: gates(g) }))
+        expect(r.state.tasks[0].status).toBe('your_review')
+        expect(r.state.tasks[1].status).toBe('waiting')
+        expect(r.state.feature.live).toBeUndefined()
+      }
+    })
+    it('row T2: no important issues approve under agent and off', () => {
+      for (const g of ['agent', 'off'] as const) {
+        const r = step(reviewing('rv1', 1, [t2()]), report('rv1'), ctx({ head: 'c2', gates: gates(g) }))
+        expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c2' })
+        expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c2' })
+      }
+    })
+    it('row T2: a reviewer that needed you and then reports sets the status again', () => {
+      const s = reviewing('rv1')
+      s.tasks[0].status = 'needs_you'
+      s.tasks[0].needsYou = { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'reviewer' }
+      const r = step(s, report('rv1'), ctx({ head: 'c2', gates: gates('agent_then_human') }))
+      expect(r.state.tasks[0].status).toBe('your_review')
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+    })
+    it('row T2: an implementer calling report_review is not live for it', () => {
+      const s = runningAfterStart('s1', { head: 'c0' })
+      expect(step(s, report('s1'), ctx())).toMatchObject({ state: s, reply: { ok: false, error: NOT_LIVE } })
+    })
+  })
+
+  describe('approve', () => {
+    it('row T3: approve anyway from needs you', () => {
+      const s = state({ phase: 'running', live: live({ kind: 'reviewer', taskId: 't1', sessionId: 'rv3', toolCalled: true }) },
+        [task({ status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'x', retry: 'reviewer' } }), t2()])
+      const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c7' }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c7' })
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+      expect(r.state.feature.live).toMatchObject({ kind: 'implementer', taskId: 't2' })
+      expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+    })
+    it('row T3: while paused, the next task is queued to start on resume', () => {
+      const s = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, [task({ status: 'your_review' }), t2()])
+      const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c1' }))
+      expect(r.effects).toEqual([])
+      expect(r.state.feature.paused).toEqual({ resume: { kind: 'start', session: 'implementer', taskId: 't2' } })
+      expect(r.state.tasks[1].status).toBe('implementing')
+    })
+  })
+
+  describe('request_changes', () => {
+    it('row T4: needs a note', () => {
+      const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
+      for (const note of ['', '   ']) {
+        expect(step(s, act({ type: 'request_changes', taskId: 't1', note }), ctx())).toMatchObject({ state: s, effects: [], error: 'Say what should change.' })
+      }
+    })
+    it("row T4: interrupts the task's live session that has not called its tool", () => {
+      const s = runningAfterStart('s1', { head: 'c0' },
+        [task({ status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'implementer' } })])
+      const r = step(s, act({ type: 'request_changes', taskId: 't1', note: 'x' }), ctx({ head: 'c0' }))
+      expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'start_session', session: 'implementer', taskId: 't1' }])
+      expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', pass: 2, round: 0, note: 'x' })
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+    })
+    it('row T4: does not interrupt a session that already called its tool', () => {
+      const s = runningAfterStart('s1', { head: 'c0', kind: 'fixer' },
+        [task({ status: 'needs_you', needsYou: { reason: 'nothing_committed', detail: 'x', retry: 'fixer' } })])
+      s.feature.live!.toolCalled = true
+      const r = step(s, act({ type: 'request_changes', taskId: 't1', note: 'x' }), ctx({ head: 'c0' }))
+      expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+    })
+  })
+
+  describe('skip', () => {
+    it('row T5: interrupts as above, and the last skip finishes the feature', () => {
+      const s = runningAfterStart('s1', { head: 'c0' }, [task({ status: 'needs_you', needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } })])
+      const r = step(s, act({ type: 'skip', taskId: 't1' }), ctx({ head: 'c0' }))
+      expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }])
+      expect(r.state.tasks[0]).toMatchObject({ status: 'skipped', endCommit: 'c0' })
+      expect(r.state.feature.phase).toBe('done')
+      expect(r.state.feature.live).toBeUndefined()
+    })
+    it('row T5: skip from your review', () => {
+      const r = step(state({ phase: 'running' }, [task({ status: 'your_review' })]), act({ type: 'skip', taskId: 't1' }), ctx({ head: 'c2' }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'skipped', endCommit: 'c2' })
+    })
+  })
+
+  describe('retry with a task', () => {
+    const stuck = (retry: 'implementer' | 'fixer' | 'reviewer'): MachineState => state(
+      { phase: 'running', live: live({ kind: retry, taskId: 't1', sessionId: 's1', startHead: 'c0' }) },
+      [task({ status: 'needs_you', round: 2, needsYou: { reason: 'session_failed', detail: 'x', retry } })],
+    )
+    it('row T6: retry an implementer', () => {
+      const r = step(stuck('implementer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c1' }))
+      expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'start_session', session: 'implementer', taskId: 't1' }])
+      expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', round: 2 })
+      expect(r.state.tasks[0].needsYou).toBeUndefined()
+      expect(r.state.feature.live).toEqual({ kind: 'implementer', taskId: 't1', startHead: 'c1', toolCalled: false, followUpSent: false })
+    })
+    it('row T6: retry a fixer', () => {
+      const r = step(stuck('fixer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c1' }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'fixing', round: 2 })
+      expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'fixer', taskId: 't1' })
+    })
+    it('row T6: retry a reviewer restarts the rounds', () => {
+      const r = step(stuck('reviewer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c1' }))
+      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1 })
+      expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'reviewer', taskId: 't1' })
+    })
+    it('row T6: retry is only for a task that needs you', () => {
+      const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
+      expect(step(s, act({ type: 'retry', taskId: 't1' }), ctx())).toMatchObject({ state: s, effects: [], error: "Task t1 is your_review; that isn't possible now." })
+    })
+  })
+
+  it('row T7: task actions on another status, or an unknown task, are refused', () => {
+    const actions = [
+      { type: 'approve', taskId: 't1' }, { type: 'request_changes', taskId: 't1', note: 'x' }, { type: 'skip', taskId: 't1' }, { type: 'retry', taskId: 't1' },
+    ] as const
+    for (const status of ['waiting', 'implementing', 'agent_review', 'fixing', 'approved', 'skipped'] as const) {
+      const s = state({ phase: 'running' }, [task({ status })])
+      for (const a of actions) {
+        expect(step(s, act(a), ctx())).toMatchObject({ state: s, effects: [], error: `Task t1 is ${status}; that isn't possible now.` })
+      }
+    }
+    const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
+    for (const a of actions) {
+      expect(step(s, act({ ...a, taskId: 'nope' }), ctx())).toMatchObject({ state: s, effects: [], error: 'Unknown task nope.' })
+    }
+  })
+
+  it('next: picks the first waiting task by order and keeps an existing start commit', () => {
+    const s = state({ phase: 'running' }, [
+      task({ id: 'a', order: 3 }), task({ id: 'b', order: 2, startCommit: 'old' }), task({ id: 'c', order: 1, status: 'your_review' }),
+    ])
+    const r = step(s, act({ type: 'approve', taskId: 'c' }), ctx({ head: 'h' }))
+    expect(r.state.tasks.find((t) => t.id === 'b')).toMatchObject({ status: 'implementing', startCommit: 'old' })
+    expect(r.state.tasks.find((t) => t.id === 'a')?.status).toBe('waiting')
+  })
+})
+
+describe('task 6 review rulings', () => {
+  it('fix 1: session_failed while paused clears the resume even when the step already needs you', () => {
+    const s = runningAfterStart('s1', { head: 'c0' },
+      [task({ status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'implementer' } })])
+    s.feature.paused = { resume: { kind: 'message', sessionId: 's1' } }
+    const r = step(s, { type: 'session_failed', sessionId: 's1', error: 'boom' }, ctx())
+    expect(r.state.feature.paused).toEqual({ resume: { kind: 'none' } })
+    expect(r.state.tasks[0].needsYou).toEqual({ reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'implementer' })
+  })
+  it('fix 2: tasks_saved while paused waits at plan review and unpauses, even with auto plan review', () => {
+    const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off' } }))
+    expect(r.state.feature.phase).toBe('plan_review')
+    expect(r.state.feature.paused).toBeUndefined()
+    expect(r.effects).toEqual([])
+  })
+  it('fix 3: setup_finished is ignored unless setup is running', () => {
+    const s = state({ phase: 'preparing', setup: { status: 'failed', command: 'npm i', output: 'boom' }, blocked: { reason: 'setup_failed', detail: 'boom', retry: 'setup' } }, [task()])
+    const r = step(s, { type: 'setup_finished', ok: true, output: 'late' }, ctx())
+    expect(r.state).toEqual(s)
+    expect(r.effects).toEqual([])
+  })
+  it('fix 4: event payloads are not aliased into state', () => {
+    const tasks = [task()]
+    const a = step(state({ phase: 'planning', live: live({ sessionId: 'p1' }) }), { type: 'tasks_saved', sessionId: 'p1', tasks }, ctx())
+    expect(a.state.tasks).not.toBe(tasks)
+    expect(a.state.tasks[0]).not.toBe(tasks[0])
+    const worktree = { branch: 'sennit/f', path: '/w', sessionCwd: '/w', baseCommit: 'b0' }
+    const b = step(state({ phase: 'preparing' }, [task()]), { type: 'worktree_ready', worktree, setupCommand: 'npm i' }, ctx())
+    expect(b.state.feature.worktree).toEqual(worktree)
+    expect(b.state.feature.worktree).not.toBe(worktree)
+  })
+  it('fix 5: an accepted tool call always sets the task status, never leaving needs_you without needsYou', () => {
+    const stuck = (kind: 'implementer' | 'reviewer'): MachineState => {
+      const s = kind === 'reviewer' ? reviewing('x1') : runningAfterStart('x1', { head: 'c0' })
+      s.tasks[0].status = 'needs_you'
+      s.tasks[0].needsYou = { reason: 'session_failed', detail: 'x', retry: kind }
+      return s
+    }
+    const results = [
+      step(stuck('implementer'), finish('x1'), ctx({ head: 'c0', clean: true })),
+      step(stuck('implementer'), finish('x1'), ctx({ head: 'c1', clean: true })),
+      step(stuck('reviewer'), report('x1', [important]), ctx({ head: 'c1' })),
+      step(stuck('reviewer'), report('x1'), ctx({ head: 'c1' })),
+    ]
+    expect(results.map((r) => r.state.tasks[0].status)).toEqual(['implementing', 'agent_review', 'fixing', 'your_review'])
+    for (const r of results) expect(r.state.tasks[0].needsYou).toBeUndefined()
   })
 })
