@@ -30,6 +30,83 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+describe('Composer message history', () => {
+  const sent = (id: string, text: string): NormalizedEvent => ({ type: 'user.message', id, text, mode: 'next' })
+  const twoSent = [sent('a', 'first message'), sent('b', 'second message')]
+
+  it('Up recalls sent messages newest first, and Down returns to the draft', async () => {
+    show({}, twoSent)
+    await userEvent.type(box(), 'my draft')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('second message')
+    expect(box().selectionStart).toBe('second message'.length)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('first message')
+    await userEvent.keyboard('{ArrowUp}') // nothing older: stays
+    expect(box().value).toBe('first message')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('second message')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('my draft')
+  })
+
+  it('Up below the first line of a multi-line draft only moves the cursor', async () => {
+    show({}, twoSent)
+    await userEvent.type(box(), 'line one{Shift>}{Enter}{/Shift}line two')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('line one\nline two')
+  })
+
+  it('Down off the last line of a recalled multi-line message only moves the cursor', async () => {
+    show({}, [sent('a', 'top\nbottom')])
+    await userEvent.click(box())
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('top\nbottom')
+    box().setSelectionRange(0, 0)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('top\nbottom')
+  })
+
+  it('an edit to a recalled message is dropped when moving to another entry', async () => {
+    show({}, twoSent)
+    await userEvent.click(box())
+    await userEvent.keyboard('{ArrowUp}')
+    await userEvent.type(box(), ' edited')
+    expect(box().value).toBe('second message edited')
+    await userEvent.keyboard('{ArrowUp}{ArrowDown}')
+    expect(box().value).toBe('second message')
+  })
+
+  it('sending a recalled message sends it and starts over from the draft', async () => {
+    show({}, twoSent)
+    await userEvent.click(box())
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}{Enter}')
+    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/send', { text: 'first message', mode: 'next' })
+    await waitFor(() => expect(box().value).toBe(''))
+    await userEvent.keyboard('{ArrowDown}')
+    expect(box().value).toBe('') // back at the draft, not partway through the history
+  })
+
+  it('does nothing with no sent messages', async () => {
+    show()
+    await userEvent.type(box(), 'hi')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('hi')
+  })
+
+  it('keeps the place in the history when switching sessions and back', async () => {
+    const { unmount } = show({}, twoSent)
+    await userEvent.type(box(), 'draft')
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    unmount()
+    render(<Composer />)
+    expect(box().value).toBe('first message')
+    await userEvent.click(box())
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+    expect(box().value).toBe('draft')
+  })
+})
+
 describe('Composer', () => {
   it('renders nothing without a session or when stopped', () => {
     const { container } = render(<Composer />)

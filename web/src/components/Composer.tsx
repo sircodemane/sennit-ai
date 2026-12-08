@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
+import { sentMessages } from '../history.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
 import styles from './Composer.module.css'
@@ -10,9 +11,12 @@ type SendMode = 'next' | 'now' | 'later'
 const PLACEHOLDER = 'Message Claude'
 const WAKE_PLACEHOLDER = 'Send a message to wake this session'
 
-/** Per-session composer state. Lives outside the component so a remount (switching streams) keeps it. Lost on reload. */
-type Ui = { text: string; sending: boolean; error: string | null; waking: boolean }
-const EMPTY: Ui = { text: '', sending: false, error: null, waking: false }
+/**
+ * Per-session composer state. Lives outside the component so a remount (switching streams) keeps it. Lost on reload.
+ * `recall` is the history entry shown after Up (null: the draft), and `stash` the draft kept aside meanwhile.
+ */
+type Ui = { text: string; sending: boolean; error: string | null; waking: boolean; recall: number | null; stash: string }
+const EMPTY: Ui = { text: '', sending: false, error: null, waking: false, recall: null, stash: '' }
 
 const ui = new Map<string, Ui>()
 const listeners = new Set<() => void>()
@@ -20,7 +24,7 @@ const listeners = new Set<() => void>()
 const getUi = (id: string): Ui => ui.get(id) ?? EMPTY
 function patchUi(id: string, patch: Partial<Ui>): void {
   const next = { ...getUi(id), ...patch }
-  if (next.text === '' && !next.sending && next.error === null && !next.waking) ui.delete(id)
+  if (next.text === '' && !next.sending && next.error === null && !next.waking && next.recall === null && next.stash === '') ui.delete(id)
   else ui.set(id, next)
   for (const l of [...listeners]) l()
 }
@@ -92,6 +96,9 @@ function SessionComposer({ id }: { id: string }) {
   const { text, sending, error, waking } = useSyncExternalStore(subscribeUi, () => getUi(id))
   const [stopping, setStopping] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
+  const events = useSennit((s) => s.events[id])
+  /** Set when Up or Down fills the box, so the cursor goes to the end of the new text once it is rendered. */
+  const cursorToEnd = useRef(false)
 
   const asleep = state === 'asleep'
 
@@ -100,6 +107,10 @@ function SessionComposer({ id }: { id: string }) {
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`
+    if (cursorToEnd.current) {
+      cursorToEnd.current = false
+      el.setSelectionRange(text.length, text.length)
+    }
   }, [text])
 
   const change = (value: string) => patchUi(id, { text: value })
@@ -115,7 +126,7 @@ function SessionComposer({ id }: { id: string }) {
       // Keep anything typed while the send was in flight.
       const after = getUi(id)
       const stillAsleep = useSennit.getState().sessions[id]?.state === 'asleep'
-      patchUi(id, { sending: false, text: after.text === sent ? '' : after.text, waking: wasAsleep && stillAsleep })
+      patchUi(id, { sending: false, text: after.text === sent ? '' : after.text, waking: wasAsleep && stillAsleep, recall: null, stash: '' })
     } catch (err) {
       patchUi(id, { sending: false, error: errorMessage(err) })
     }
@@ -133,9 +144,38 @@ function SessionComposer({ id }: { id: string }) {
     }
   }
 
+  /**
+   * Up on the first line goes back through the messages sent in this session; Down on the last line goes forward, and
+   * past the newest brings back the draft. Anywhere else they move the cursor. An edit to a recalled message is dropped
+   * on moving to another entry.
+   */
+  const recall = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    const el = e.currentTarget
+    const current = getUi(id)
+    const history = sentMessages(events)
+    const pos = current.recall ?? history.length
+    let next: number
+    if (e.key === 'ArrowUp') {
+      if (el.value.slice(0, el.selectionStart).includes('\n') || pos === 0) return false
+      next = pos - 1
+    } else {
+      if (current.recall === null || el.value.slice(el.selectionEnd).includes('\n')) return false
+      next = pos + 1
+    }
+    cursorToEnd.current = true
+    if (next >= history.length) patchUi(id, { text: current.stash, recall: null, stash: '' })
+    else patchUi(id, { text: history[next]!, recall: next, stash: current.recall === null ? current.text : current.stash })
+    return true
+  }
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // keyCode 229: Safari reports the Enter that confirms an IME composition with isComposing false.
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (recall(e)) e.preventDefault()
+      return
+    }
+    if (e.key !== 'Enter' || e.shiftKey) return
     e.preventDefault()
     void send('next')
   }

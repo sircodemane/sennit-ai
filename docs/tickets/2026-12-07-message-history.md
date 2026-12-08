@@ -1,8 +1,9 @@
 ---
 title: Cycle through the session's sent messages with Up and Down
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, branch feat/message-history
 ---
 
 ## Now
@@ -34,3 +35,7 @@ The history is already there: every sent message is in the session's log as a `u
 
 - A pure helper (for example `sentMessages(events): string[]`, oldest first, consecutive duplicates dropped) with its own tests.
 - In `web/src/components/Composer.test.tsx`: with two sent messages, Up fills the box with the second, Up again with the first, Down twice returns to the stashed draft; Up with the cursor below the first line of a multi-line draft only moves the cursor; editing a recalled message, then pressing Up and Down, shows the original entry again, not the edit.
+
+## Done
+
+Built as proposed above. `sentMessages` (`web/src/history.ts`) lists the session's `user.message` texts, oldest first, with a repeated id counted once and consecutive duplicates dropped. The composer keeps `recall` (the entry shown) and `stash` (the draft) in its per-session state, so switching sessions mid-recall keeps the place. Sending resets both. Checked in headless Edge with real key events. The proposals above that came from Claude, not the user, are worth a look in use.
