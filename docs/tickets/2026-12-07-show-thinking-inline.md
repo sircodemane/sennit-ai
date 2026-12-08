@@ -13,7 +13,7 @@ Every thinking block becomes a collapsed "Thinking" item that has to be clicked 
 
 - The server turns every `thinking` content block into an `assistant.thinking` event, empty or not (`server/claude/translate.ts:58`).
 - The timeline adds an item for each one (`web/src/timeline.ts:73-81`) and nothing filters empty text.
-- Empty blocks are probably signature-only thinking (the API sends the block without visible text), not a Sennit bug. Not confirmed against the protocol.
+- Empty blocks are Claude Code's default: it asks for thinking without visible text unless the `showThinkingSummaries` setting is on. Confirmed in `spikes/stream-json/FINDINGS.md` #22: launched with `--settings '{"showThinkingSummaries":true}'`, the same turn's thinking blocks carry a short summary.
 
 ## Want
 
@@ -51,6 +51,8 @@ Thinking blocks in the five most recent Claude Code transcripts for this project
 - `web/src/components/Conversation.test.tsx`: replace "collapses thinking until opened" (line 185) with "shows thinking text without a click", checking the "Thought" label is shown.
 
 ## Notes
+
+- **Open, for the user:** turn summaries on. Sennit could launch Claude with `--settings '{"showThinkingSummaries":true}'` (`server/claude/connection.ts:128-132`), so most thoughts arrive with text instead of empty. This changes what Sennit asks Claude for, not just how it draws it, so decide it before building: always on, or a setting (fits the per-person gates idea). The empty-thought filter is still needed for old sessions and for blocks that come back empty anyway.
 
 - The `.thinking` and `.thinkingText` classes in `web/src/components/Item.module.css` are also used by the collapsed "Skill text" item (`Item.tsx:39-41`). Give the skill item its own class names, or a shared collapsible one, so restyling thoughts doesn't change it.
 - UI change: check it in a browser (screenshot harness, see project memory), not only jsdom.
