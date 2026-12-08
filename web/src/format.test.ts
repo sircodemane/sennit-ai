@@ -39,9 +39,9 @@ describe('displayPath', () => {
     expect(displayPath('/home/ana', '/home/ana')).toBe('~')
   })
   it('recognises home whatever the slash style', () => {
-    expect(displayPath('C:/Users/Cody/x', 'c:\users\cody')).toBe('~/x')
-    expect(displayPath('C:\Users\Cody\x', 'c:/users/cody')).toBe('~\x')
-    expect(displayPath('C:/Users/Cody2/x', 'C:\Users\Cody')).toBe('C:/Users/Cody2/x')
+    expect(displayPath('C:/Users/Cody/x', 'c:\\users\\cody')).toBe('~/x')
+    expect(displayPath('C:\\Users\\Cody\\x', 'c:/users/cody')).toBe('~\\x')
+    expect(displayPath('C:/Users/Cody2/x', 'C:\\Users\\Cody')).toBe('C:/Users/Cody2/x')
   })
   it('only at a separator boundary', () => {
     expect(displayPath('C:\\Users\\Cody2\\app', 'C:\\Users\\Cody')).toBe('C:\\Users\\Cody2\\app')

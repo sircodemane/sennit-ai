@@ -45,7 +45,7 @@ export function displayPath(path: string, home: string | null, max = 34): string
     const windows = looksWindows(path)
     const h = home.replace(/[\\/]+$/, '')
     // Windows: compare ignoring case and slash style; the path keeps its own separators.
-    const norm = (x: string) => (windows ? x.replace(///g, '\').toLowerCase() : x)
+    const norm = (x: string) => (windows ? x.replace(/\//g, '\\').toLowerCase() : x)
     const same = norm(path.slice(0, h.length)) === norm(h)
     const next = path[h.length]
     if (same && (next === undefined || next === '\\' || next === '/')) out = '~' + path.slice(h.length)
