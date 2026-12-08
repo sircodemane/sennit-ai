@@ -25,7 +25,7 @@ export type TimelineItem =
       input: Record<string, unknown>
       closed?: { how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
     }
-  | { kind: 'turn'; ok: boolean; error?: string; durationMs?: number }
+  | { kind: 'turn'; ok: boolean; error?: string; durationMs?: number; stopped?: true }
 
 export type UserItem = Extract<TimelineItem, { kind: 'user' }>
 export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
@@ -101,7 +101,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         add({ kind: 'notice', level: e.level, text: e.text })
         break
       case 'turn.done':
-        add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}), ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}) })
+        add({ kind: 'turn', ok: e.ok, ...(e.error !== undefined ? { error: e.error } : {}), ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}), ...(e.stopped ? { stopped: true as const } : {}) })
         break
       default:
         break

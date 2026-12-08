@@ -1,0 +1,13 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-interrupt-back-to-back",
+  "steps": [
+    { "expect": "user" },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "running" } },
+    { "expect": "interrupt" },
+    { "emit": { "type": "result", "subtype": "error_during_execution", "is_error": true } },
+    { "expect": "interrupt" },
+    { "emit": { "type": "result", "subtype": "error_during_execution", "is_error": true } },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "idle" } }
+  ]
+}

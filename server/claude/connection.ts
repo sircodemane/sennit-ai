@@ -188,6 +188,10 @@ class Connection implements ClaudeConnection {
   private held: NormalizedEvent[] = [] // events from before session.ready
   private muted = false // start-up failed: this session emits nothing more
   private exitTimer: NodeJS.Timeout | undefined
+  /** Claude's last reported state was not idle: a turn is under way. */
+  private turnRunning = false
+  /** Sennit interrupted the turn under way, so its end is a stop, not a failure (Claude reports both as an error). */
+  private stopRequested = false
 
   constructor(launch: ClaudeLaunch, deps: Deps) {
     this.launch = launch
@@ -297,6 +301,13 @@ class Connection implements ClaudeConnection {
 
   send(id: string, text: string, mode: SendMode): void {
     this.assertRunning()
+    // `now` alone only cancels a pending hook or permission prompt; a tool that is already running carries on until
+    // it finishes. Interrupt first so a running command stops, then send. Stdin keeps the order.
+    if (mode === 'now' && this.turnRunning) {
+      this.stopRequested = true
+      // If Claude never answers, the message still goes as `now`; nothing else is waiting on this reply.
+      this.request({ subtype: 'interrupt' }, 'the interrupt').catch(() => {})
+    }
     this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid: id, priority: mode })
   }
 
@@ -307,6 +318,7 @@ class Connection implements ClaudeConnection {
 
   async interrupt(): Promise<void> {
     this.assertRunning()
+    if (this.turnRunning) this.stopRequested = true
     await this.request({ subtype: 'interrupt' }, 'the interrupt')
   }
 
@@ -416,8 +428,24 @@ class Connection implements ClaudeConnection {
       case 'control_request': return this.onControlRequest(frame)
       case 'control_cancel_request': return this.onCancel(frame)
       default:
-        for (const e of translateFrame(frame)) this.emit(e)
+        for (const e of translateFrame(frame)) this.emit(this.trackTurn(e))
     }
+  }
+
+  /**
+   * Follow whether a turn is under way, and mark the end of a turn Sennit interrupted as stopped. Only state events
+   * say whether Claude is busy: a turn's end is not enough, because a queued message's turn follows it with no idle
+   * in between (2.1.337, spikes/stream-json/logs/p3-interrupt-send.jsonl).
+   */
+  private trackTurn(e: NormalizedEvent): NormalizedEvent {
+    if (e.type === 'state') {
+      this.turnRunning = e.state !== 'idle'
+      return e
+    }
+    if (e.type !== 'turn.done') return e
+    const stopped = this.stopRequested && !e.ok
+    this.stopRequested = false
+    return stopped ? { ...e, stopped: true } : e
   }
 
   private onControlResponse(frame: Obj): void {

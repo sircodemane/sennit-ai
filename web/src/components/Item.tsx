@@ -37,6 +37,9 @@ export function Item({ item }: { item: TimelineItem }) {
     case 'decision':
       return <InlineDecision item={item} />
     case 'turn':
+      if (item.stopped) {
+        return <div className={styles.turnEnd}>{item.durationMs !== undefined ? `Stopped after ${formatDuration(item.durationMs)}` : 'Stopped'}</div>
+      }
       return item.ok ? (
         <div className={styles.turnEnd}>{item.durationMs !== undefined ? `Finished in ${formatDuration(item.durationMs)}` : 'Finished'}</div>
       ) : (

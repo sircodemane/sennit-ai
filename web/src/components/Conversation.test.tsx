@@ -245,6 +245,17 @@ describe('Conversation', () => {
     expect(screen.getByText('Turn failed: boom')).toBeTruthy()
   })
 
+  it('shows a turn you stopped as stopped, not failed', () => {
+    show([{ type: 'turn.done', ok: false, error: 'error_during_execution', stopped: true, durationMs: 12000 }])
+    expect(screen.getByText('Stopped after 12s')).toBeTruthy()
+    expect(screen.queryByText(/Turn failed/)).toBeNull()
+  })
+
+  it('shows a stopped turn without a duration as Stopped', () => {
+    show([{ type: 'turn.done', ok: false, stopped: true }])
+    expect(screen.getByText('Stopped')).toBeTruthy()
+  })
+
   it('labels a notice in sentence case', () => {
     show([{ type: 'notice', level: 'warning', text: 'Rate limited' }])
     expect(screen.getByText('Warning')).toBeTruthy()

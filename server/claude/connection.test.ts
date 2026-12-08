@@ -374,6 +374,68 @@ describe('startClaude', () => {
     expect(t.find((f) => f.request?.subtype === 'cancel_async_message')?.request).toEqual({ subtype: 'cancel_async_message', message_uuid: 'm9' })
   })
 
+  describe('stopping a turn', () => {
+    const turnEnds = (events: NormalizedEvent[]) => events.filter((e) => e.type === 'turn.done')
+    const running = (events: NormalizedEvent[]) => waitFor(() => events.some((e) => e.type === 'state' && e.state === 'running'), 'running')
+
+    it('Interrupt and send during a turn writes the interrupt before the message', async () => {
+      const s = await start('interrupt.json')
+      s.conn.send('m1', 'run it', 'next')
+      await running(s.events)
+      s.conn.send('m2', 'stop, do this instead', 'now')
+      await waitFor(() => turnEnds(s.events).length === 2, 'both turns')
+      const t = await s.transcript()
+      const interrupt = t.findIndex((f) => f.request?.subtype === 'interrupt')
+      const message = t.findIndex((f) => f.type === 'user' && f.uuid === 'm2')
+      expect(interrupt).toBeGreaterThanOrEqual(0)
+      expect(interrupt).toBeLessThan(message)
+    })
+
+    it('a turn ended by an interrupt is stopped, and a later failure is not', async () => {
+      const s = await start('interrupt.json')
+      s.conn.send('m1', 'run it', 'next')
+      await running(s.events)
+      await s.conn.interrupt()
+      await waitFor(() => turnEnds(s.events).length === 1, 'the stopped turn')
+      s.conn.send('m2', 'again', 'next')
+      await waitFor(() => turnEnds(s.events).length === 2, 'the failed turn')
+      const [stopped, failed] = turnEnds(s.events)
+      expect(stopped).toMatchObject({ ok: false, stopped: true })
+      expect(failed).toMatchObject({ ok: false, error: 'error_during_execution' })
+      expect(failed).not.toHaveProperty('stopped')
+    })
+
+    // Claude 2.1.337 goes from the stopped turn straight into the message's turn with no idle in between.
+    it('stopping the turn an Interrupt and send started is a stop too', async () => {
+      const s = await start('interrupt-back-to-back.json')
+      s.conn.send('m1', 'run it', 'next')
+      await running(s.events)
+      s.conn.send('m2', 'do this instead', 'now')
+      await waitFor(() => turnEnds(s.events).length === 1, 'the first stop')
+      await s.conn.interrupt()
+      await waitFor(() => turnEnds(s.events).length === 2, 'the second stop')
+      expect(turnEnds(s.events)).toEqual([
+        expect.objectContaining({ stopped: true }),
+        expect.objectContaining({ stopped: true }),
+      ])
+    })
+
+    it('a "now" message while idle sends no interrupt', async () => {
+      const s = await start('hello.json')
+      s.conn.send('m1', 'yo', 'now')
+      await waitFor(() => s.events.some((e) => e.type === 'turn.done'), 'turn.done')
+      expect((await s.transcript()).some((f) => f.request?.subtype === 'interrupt')).toBe(false)
+    })
+
+    it('an interrupt while idle does not mark the next failed turn as stopped', async () => {
+      const s = await start('interrupt.json')
+      await s.conn.interrupt() // idle: nothing to stop. The fake consumes it at its `expect: interrupt` step.
+      s.conn.send('m1', 'run it', 'next')
+      await waitFor(() => turnEnds(s.events).length === 1, 'turn.done')
+      expect(turnEnds(s.events)[0]).not.toHaveProperty('stopped')
+    })
+  })
+
   /** Start a scenario expected to be refused; returns the error, every onEvent call, and the fake's pid. */
   async function refused(scenario: string, startupTimeoutMs?: number) {
     const { fake, launch } = launchFor(scenario)

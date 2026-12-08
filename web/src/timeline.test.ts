@@ -45,6 +45,11 @@ describe('buildTimeline', () => {
     expect(t[3]).toEqual({ kind: 'turn', ok: false, error: 'boom' })
   })
 
+  it('keeps a stopped turn marked as stopped', () => {
+    const t = buildTimeline(log({ type: 'turn.done', ok: false, error: 'error_during_execution', stopped: true }))
+    expect(t).toEqual([{ kind: 'turn', ok: false, error: 'error_during_execution', stopped: true }])
+  })
+
   it('replaces a repeated id in place and adds decision items', () => {
     const t = buildTimeline(
       log(

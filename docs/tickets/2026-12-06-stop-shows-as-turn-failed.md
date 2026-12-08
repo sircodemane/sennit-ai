@@ -1,8 +1,9 @@
 ---
 title: A stop you asked for shows as "Turn failed"
 type: bug
-status: open
+status: done
 found: 2026-12-06, manual check #6 (Interrupt)
+closed: 2026-12-07, branch fix/stop-and-interrupt
 ---
 
 ## What happens
@@ -20,3 +21,7 @@ A turn ended by Stop (or ⋯ → Interrupt and send) shows as stopped, in neutra
 ## Notes
 
 The server knows it sent the interrupt, so it can mark the turn end as stopped instead of the page guessing from the error text. Test first, on a branch.
+
+## Fix
+
+The connection marks a turn end `stopped` when Sennit interrupted that turn (Stop, or Interrupt and send) and Claude ended it with an error. The conversation shows "Stopped after 12s" in the neutral turn-end style. A real error later still shows "Turn failed". The connection decides whether a turn is running from Claude's state events alone. A turn end isn't enough, because a queued message's turn follows it with no idle in between.

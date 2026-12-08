@@ -23,7 +23,7 @@ export type NormalizedEvent =
   | { type: 'decision.open'; decision: Decision }
   | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }
-  | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number; durationMs?: number }
+  | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number; durationMs?: number; /** Ended by a stop the user asked for. */ stopped?: true }
   | { type: 'session.exited'; code: number | null; reason: string }
 
 /** What was decided, kept in the log so a closed card can say it. A withdrawn decision has none. */
