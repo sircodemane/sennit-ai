@@ -1,4 +1,4 @@
-import type { Task, TaskEdit, TaskStatus } from '../../shared/workflow.js'
+import type { Task, TaskEdit, TaskStatus } from '../../shared/workflow.ts'
 
 export const MAX_TASKS = 50
 export const MAX_FIELD_CHARS = 4000 // now/want/doneWhen/testFirst; title <= MAX_TITLE_CHARS

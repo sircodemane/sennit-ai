@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Task, TaskEdit } from '../../shared/workflow.js'
-import { editTasks, validatePlan, type PlannedTask } from './tasks.js'
+import type { Task, TaskEdit } from '../../shared/workflow.ts'
+import { editTasks, validatePlan, type PlannedTask } from './tasks.ts'
 
 const planned = (over: Partial<PlannedTask> = {}): PlannedTask => ({ key: 'a', title: 'A', now: 'n', want: 'w', doneWhen: 'd', ...over })
 it('builds tasks with Sennit ids and mapped dependencies', () => {
@@ -43,6 +43,15 @@ describe('editTasks', () => {
     const [a, b] = base()
     a.status = 'needs_you'; a.startCommit = 'abc'
     expect(editTasks([a, b], [{ ...asEdit(a), want: 'clearer' }, asEdit(b)])).toMatchObject({ ok: true, tasks: [{ want: 'clearer', status: 'needs_you', startCommit: 'abc' }, {}] })
+  })
+  it('rejects deleting a locked task', () => {
+    const [a, b] = base()
+    a.status = 'approved'
+    expect(editTasks([a, b], [asEdit(b)])).toMatchObject({ ok: false })
+  })
+  it('rejects duplicate ids', () => {
+    const [a, b] = base()
+    expect(editTasks([a, b], [asEdit(a), asEdit(a)])).toMatchObject({ ok: false, errors: [expect.stringMatching(/repeats id/)] })
   })
   it('rejects unknown ids', () => {
     const [a] = base()
