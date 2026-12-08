@@ -141,8 +141,8 @@ function SessionComposer({ id }: { id: string }) {
       }
       return
     }
-    // Tab or Right takes the suggestion shown in the empty box.
-    if ((e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && suggestion !== null) {
+    // Right arrow takes the suggestion shown in the empty box. Not Tab: that moves focus, as anywhere else.
+    if (e.key === 'ArrowRight' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && suggestion !== null) {
       e.preventDefault()
       cursorToEnd.current = true
       patchUi(id, { text: suggestion })

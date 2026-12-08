@@ -35,3 +35,4 @@ Questions for the user:
 - **Decided by the user, 2026-12-07: a per-person setting, off by default.** Each suggestion is an extra small model call on the user's account. A Settings checkbox; new sessions launch with `--prompt-suggestions` only when it is on.
 - Does → conflict with anything in the message box? Up and Down already cycle sent messages (`2026-12-07-message-history.md`).
 - `set_prompt_suggestions_paused` (a control request, untested) could turn them off per session without a restart.
+- **Changed by the user, 2026-12-08, after using it:** only → takes the suggestion. Tab moves focus as it does anywhere else, so tabbing through the page never fills the box.

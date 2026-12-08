@@ -238,7 +238,7 @@ export function SettingsPage() {
         Suggest my next message
       </label>
       <p className={styles.muted}>
-        After a turn, Claude guesses what you'll send next; Tab or → in the empty message box takes it. Each suggestion
+        After a turn, Claude guesses what you'll send next; → in the empty message box takes it. Each suggestion
         is an extra small request on your account. Applies to sessions started or woken after the change.
       </p>
       </section>

@@ -150,12 +150,12 @@ describe('Composer suggestion', () => {
     expect(box().placeholder).toBe('write the ticket')
   })
 
-  it('Tab puts the suggestion in the box', async () => {
+  it('Tab leaves the suggestion and moves focus on as usual', async () => {
     show({ state: 'idle' }, suggested)
     box().focus()
     await userEvent.keyboard('{Tab}')
-    expect(box().value).toBe('write the ticket')
-    expect(document.activeElement).toBe(box())
+    expect(box().value).toBe('')
+    expect(document.activeElement).not.toBe(box())
   })
 
   it('Right arrow puts the suggestion in the box', async () => {
