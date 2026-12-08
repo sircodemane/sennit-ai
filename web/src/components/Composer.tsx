@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { sentMessages } from '../history.ts'
@@ -42,53 +42,6 @@ useSennit.subscribe((s) => {
 export const resetDrafts = (): void => {
   ui.clear()
   for (const l of [...listeners]) l()
-}
-
-function SendMenu({ disabled, onPick }: { disabled: boolean; onPick: (mode: SendMode) => void }) {
-  const [open, setOpen] = useState(false)
-  const root = useRef<HTMLSpanElement>(null)
-  const toggle = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    root.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
-    const outside = (e: MouseEvent) => {
-      if (root.current && !root.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', outside)
-    return () => document.removeEventListener('mousedown', outside)
-  }, [open])
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.stopPropagation()
-      setOpen(false)
-      toggle.current?.focus()
-    }
-  }
-
-  const pick = (mode: SendMode) => {
-    setOpen(false)
-    onPick(mode)
-  }
-
-  return (
-    <span className={styles.menu} ref={root} onKeyDown={onKeyDown}>
-      <Button ref={toggle} variant="plain" aria-label="More send options" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
-        ⋯
-      </Button>
-      {open && (
-        <div role="menu" className={styles.popover}>
-          <button type="button" role="menuitem" onClick={() => pick('now')}>
-            Interrupt and send
-          </button>
-          <button type="button" role="menuitem" onClick={() => pick('later')}>
-            Send after this turn
-          </button>
-        </div>
-      )}
-    </span>
-  )
 }
 
 function SessionComposer({ id }: { id: string }) {
@@ -196,7 +149,6 @@ function SessionComposer({ id }: { id: string }) {
         <Button variant="primary" onClick={() => void send('next')} disabled={empty || sending}>
           Send
         </Button>
-        <SendMenu disabled={empty || sending} onPick={(mode) => void send(mode)} />
         {(state === 'working' || state === 'needs_you') && (
           <Button onClick={() => void stop()} disabled={stopping}>
             Stop

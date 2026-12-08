@@ -229,20 +229,14 @@ describe('Composer', () => {
     await waitFor(() => expect(box().value).toBe('draft one'))
   })
 
-  it('menu: Interrupt and send posts now; Send after this turn posts later; Escape closes', async () => {
+  it('has no send menu, idle or while a turn runs', async () => {
     show()
     await userEvent.type(box(), 'go')
-    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Interrupt and send' }))
-    expect(mockPost).toHaveBeenLastCalledWith('/api/sessions/s1/send', { text: 'go', mode: 'now' })
-    await waitFor(() => expect(box().value).toBe(''))
-    await userEvent.type(box(), 'later')
-    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
-    await userEvent.keyboard('{Escape}')
-    expect(screen.queryByRole('menu')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'More send options' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Send after this turn' }))
-    expect(mockPost).toHaveBeenLastCalledWith('/api/sessions/s1/send', { text: 'later', mode: 'later' })
+    expect(screen.queryByRole('button', { name: 'More send options' })).toBeNull()
+    cleanup()
+    show({ state: 'working' })
+    await userEvent.type(box(), 'go')
+    expect(screen.queryByRole('button', { name: 'More send options' })).toBeNull()
   })
 
   it('shows Stop only while working or needs_you and posts /interrupt', async () => {

@@ -1,8 +1,9 @@
 ---
 title: Remove the ⋯ send menu; Send and Stop cover it
 type: qol
-status: open
+status: done
 found: 2026-12-07, manual run 2026-12-07b (checks #8 to #11), raised by the user
+closed: 2026-12-08, feat: remove the send menu; Send and Stop cover it
 ---
 
 ## Now
