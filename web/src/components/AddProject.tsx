@@ -12,8 +12,8 @@ export function AddProject() {
 
   if (!open) {
     return (
-      <Button variant="plain" onClick={() => setOpen(true)}>
-        Add project
+      <Button variant="outline" onClick={() => setOpen(true)}>
+        <span aria-hidden="true">+ </span>Add project
       </Button>
     )
   }

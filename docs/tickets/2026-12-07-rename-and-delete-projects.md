@@ -1,8 +1,9 @@
 ---
 title: Rename and delete projects from the session list
 type: feature
-status: open
+status: done
 found: 2026-12-07, raised by the user after manual run 2026-12-07b
+closed: 2026-12-08, feat: outlined sidebar buttons; rename and delete projects
 ---
 
 ## Now

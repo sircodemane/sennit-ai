@@ -104,6 +104,66 @@ describe('StreamList', () => {
     for (const name of ['Add project', 'Settings', 'Quit']) expect(screen.getByRole('button', { name })).toBeTruthy()
   })
 
+  it('New session and Add project are outlined buttons that keep their names', () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')] })
+    render(<StreamList />)
+    for (const name of ['New session', 'Add project']) {
+      const button = screen.getByRole('button', { name })
+      expect(button.dataset.variant).toBe('outline')
+      expect(button.textContent).toBe(`+ ${name}`)
+    }
+  })
+
+  it('renames a project from its menu', async () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')] })
+    render(<StreamList />)
+    expect(screen.getByRole('button', { name: 'Menu for alpha' }).getAttribute('aria-expanded')).toBe('false')
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for alpha' }))
+    expect(screen.getByRole('button', { name: 'Menu for alpha' }).getAttribute('aria-expanded')).toBe('true')
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Project name' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'New name{Enter}')
+    expect(mockPost).toHaveBeenCalledWith('/api/projects/p1/rename', { name: 'New name' })
+  })
+
+  it('does not post an empty project name, and Escape cancels the rename', async () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')] })
+    render(<StreamList />)
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for alpha' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    await userEvent.clear(screen.getByRole('textbox', { name: 'Project name' }))
+    await userEvent.keyboard('{Enter}')
+    expect(mockPost).not.toHaveBeenCalled()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('textbox', { name: 'Project name' })).toBeNull()
+  })
+
+  it('deleting a project says how many sessions go with it and posts only after Yes', async () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a'), b: session('b') } })
+    render(<StreamList />)
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for alpha' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.getByText(
+      "Delete project alpha? Its 2 sessions will be deleted too. Files in the folder are not touched, and Claude's own conversation history stays.",
+    )).toBeTruthy()
+    expect(mockPost).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Yes' }))
+    expect(mockPost).toHaveBeenCalledWith('/api/projects/p1/delete', {})
+  })
+
+  it('the delete question leaves out sessions when there are none, and says "1 session" for one', async () => {
+    useSennit.setState({ projects: [project('p1', 'alpha'), project('p2', 'beta')], sessions: { a: session('a', { projectId: 'p2' }) } })
+    render(<StreamList />)
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for alpha' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.getByText('Delete project alpha? Files in the folder are not touched.')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'No' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for beta' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.getByText(/Its 1 session will be deleted too\./)).toBeTruthy()
+  })
+
   it('selecting a session posts /viewed and fetches its events once', async () => {
     useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a') } })
     render(<StreamList />)

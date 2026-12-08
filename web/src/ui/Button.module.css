@@ -22,3 +22,12 @@
   background: none;
   color: var(--muted);
 }
+/* A secondary action that should still read as a button: New session, Add project. */
+.outline {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.outline:hover:not(:disabled) {
+  border-color: var(--text-2);
+}

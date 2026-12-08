@@ -22,4 +22,8 @@ describe('shared UI pieces', () => {
     render(<Button>Go</Button>)
     expect(screen.getByRole('button', { name: 'Go' }).getAttribute('type')).toBe('button')
   })
+  it('Button variant="outline" gets the outline class', () => {
+    render(<Button variant="outline">Go</Button>)
+    expect(screen.getByRole('button', { name: 'Go' }).classList.contains('outline')).toBe(true)
+  })
 })

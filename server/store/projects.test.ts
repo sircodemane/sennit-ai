@@ -88,6 +88,17 @@ describe('ProjectStore', () => {
     expect(await store.worktrees(p.id)).toEqual([{ path: p.path }]);
   });
 
+  it('rename changes only the name, persisted; an empty name is refused', async () => {
+    const home = await tmp();
+    const dir = await mkdir(await tmp(), 'orig');
+    const store = await ProjectStore.load(home);
+    const p = await store.add(dir);
+    expect(await store.rename(p.id, '  Renamed  ')).toMatchObject({ id: p.id, name: 'Renamed', path: p.path });
+    expect((await ProjectStore.load(home)).get(p.id)?.name).toBe('Renamed');
+    await expect(store.rename(p.id, '   ')).rejects.toThrow('A name cannot be empty');
+    await expect(store.rename('nope', 'x')).rejects.toThrow();
+  });
+
   it('remove drops the project but leaves the folder', async () => {
     const home = await tmp();
     const dir = await mkdir(await tmp(), 'keep');

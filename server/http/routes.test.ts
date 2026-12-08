@@ -157,14 +157,45 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     await sse.next(is('health'), 'health event')
   })
 
-  it('removes a project and broadcasts the new list', async () => {
+  it('deletes a project and broadcasts the new list', async () => {
     const s = await start()
     const sse = await s.events()
     const project = await addProject(s)
     await sse.next(is('projects', (e) => e.projects.length === 1), 'project added')
-    expect(await s.api('POST', `/api/projects/${project.id}/remove`)).toMatchObject({ status: 200, body: {} })
+    expect(await s.api('POST', `/api/projects/${project.id}/delete`)).toMatchObject({ status: 200, body: {} })
     await sse.next(is('projects', (e) => e.projects.length === 0), 'project removed')
     expect(s.projects.list()).toEqual([])
+  })
+
+  it('deleting a project stops its sessions, closes their decisions and cleans its settings', async () => {
+    const s = await start({ scenarios: ['decision-idle.json'] })
+    const sse = await s.events()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'go')
+    const opened = await sse.next(is('decision.opened', (e) => e.decision.sessionId === created.id), 'decision.opened')
+    const settings = s.getSettings()
+    await s.app.setSettings({
+      ...settings,
+      gates: { ...settings.gates, projects: { [project.id]: [{ id: 'r1', tool: 'shell', pattern: 'git push', action: 'ask' }] } },
+      defaults: { ...settings.defaults, [project.id]: { model: 'haiku', permissionMode: 'default' } },
+    })
+    expect(await s.api('POST', `/api/projects/${project.id}/delete`)).toMatchObject({ status: 200, body: {} })
+    await sse.next(is('decision.closed', (e) => e.id === opened.decision.id), 'decision closed')
+    await sse.next(is('session.removed', (e) => e.sessionId === created.id), 'session removed')
+    await sse.next(is('settings', (e) => !(project.id in e.settings.gates.projects) && !(project.id in e.settings.defaults)), 'settings cleaned')
+    await sse.next(is('projects', (e) => e.projects.length === 0), 'project removed')
+    expect(s.manager.get(created.id)).toBeUndefined()
+    expect(s.getSettings().gates.projects[project.id]).toBeUndefined()
+    expect(s.getSettings().defaults[project.id]).toBeUndefined()
+  })
+
+  it('renames a project: 200 and a projects broadcast; an empty name is 400', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const project = await addProject(s)
+    expect(await s.api('POST', `/api/projects/${project.id}/rename`, { name: 'Better name' })).toMatchObject({ status: 200, body: { id: project.id, name: 'Better name' } })
+    await sse.next(is('projects', (e) => e.projects[0]?.name === 'Better name'), 'renamed')
+    expect(await s.api('POST', `/api/projects/${project.id}/rename`, { name: '  ' })).toMatchObject({ status: 400 })
   })
 
   it('worktrees: the folder alone outside git; root and worktrees in a repo; sessions may start in either', async () => {
@@ -212,7 +243,8 @@ describe('HTTP API', { timeout: 60_000 }, () => {
       ['POST', `/api/sessions/${missing}/viewed`, undefined],
       ['POST', `/api/sessions/${missing}/rename`, { title: 't' }],
       ['POST', `/api/sessions/${missing}/delete`, undefined],
-      ['POST', `/api/projects/${missing}/remove`, undefined],
+      ['POST', `/api/projects/${missing}/delete`, undefined],
+      ['POST', `/api/projects/${missing}/rename`, { name: 'n' }],
       ['GET', `/api/projects/${missing}/worktrees`, undefined],
       ['POST', '/api/sessions', { projectId: missing, cwd: s.projectDir, model: 'haiku', permissionMode: 'default' }],
     ] as const) {

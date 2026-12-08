@@ -25,6 +25,62 @@
 .project {
   margin-bottom: var(--space-4);
 }
+.projectHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.projectHeader > :not(.projectName, .projectRename, .projectMenuButton) {
+  grid-column: 1 / -1;
+}
+.projectMenuButton {
+  opacity: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: var(--r-btn);
+  cursor: pointer;
+  padding: 0 var(--space-2);
+}
+.projectHeader:hover .projectMenuButton,
+.projectHeader:focus-within .projectMenuButton,
+.projectMenuButton[aria-expanded='true'] {
+  opacity: 1;
+}
+.projectRename {
+  min-width: 0;
+  padding: 0 var(--space-2);
+}
+.projectRename input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  padding: var(--space-1) var(--space-2);
+}
+.projectActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.projectError {
+  justify-self: start;
+  margin: 0 var(--space-2) var(--space-2);
+  padding: 1px var(--space-2);
+  border-radius: var(--r-chip);
+  background: var(--surface);
+  font-size: 12.5px;
+  color: var(--need);
+}
 .projectName {
   margin: 0;
   padding: 0 var(--space-2);

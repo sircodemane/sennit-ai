@@ -294,8 +294,26 @@ function apiRoutes(app: App): Route[] {
       return added
     }),
 
-    route('POST /api/projects/:id/remove', async ({ params: [id] }) => {
-      await app.projects.remove(project(id).id)
+    route('POST /api/projects/:id/rename', async ({ params: [id], body }) => {
+      const renamed = await app.projects.rename(project(id).id, text(object(body), 'name'))
+      broadcastProjects()
+      return renamed
+    }),
+
+    // Deletes the project's sessions (Claude stops, decisions close, Sennit's logs go), then the settings that name
+    // it, then the project. Files in the folder and Claude's own history are untouched.
+    route('POST /api/projects/:id/delete', async ({ params: [id] }) => {
+      const p = project(id)
+      for (const s of app.manager.list()) if (s.projectId === p.id) await app.manager.remove(s.id)
+      const current = app.getSettings()
+      if (p.id in current.gates.projects || p.id in current.defaults) {
+        const { [p.id]: _rules, ...projects } = current.gates.projects
+        const { [p.id]: _defaults, ...defaults } = current.defaults
+        const settings = { ...current, gates: { ...current.gates, projects }, defaults }
+        await app.setSettings(settings)
+        app.hub.broadcast({ type: 'settings', settings: app.getSettings() })
+      }
+      await app.projects.remove(p.id)
       broadcastProjects()
       return {}
     }),

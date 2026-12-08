@@ -71,6 +71,17 @@ export class ProjectStore {
     return project;
   }
 
+  /** Changes only the name Sennit shows; the folder is untouched. */
+  async rename(id: string, name: string): Promise<ProjectInfo> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('A name cannot be empty');
+    const project = this.get(id);
+    if (!project) throw new Error(`Unknown project: ${id}`);
+    project.name = trimmed;
+    await this.save();
+    return { ...project };
+  }
+
   async remove(id: string): Promise<void> {
     this.projects = this.projects.filter((p) => p.id !== id);
     await this.save();

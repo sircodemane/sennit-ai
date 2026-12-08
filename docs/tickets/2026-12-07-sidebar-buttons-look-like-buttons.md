@@ -1,8 +1,9 @@
 ---
 title: New session and Add project should look like buttons, as in the mockup
 type: qol
-status: open
+status: done
 found: 2026-12-07, manual run 2026-12-07b (visual redesign), raised by the user
+closed: 2026-12-08, feat: outlined sidebar buttons; rename and delete projects
 ---
 
 ## Now
