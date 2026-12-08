@@ -56,8 +56,52 @@ describe('StreamList', () => {
     })
     render(<StreamList />)
     for (const [, label] of states) expect(screen.getAllByRole('img', { name: label }).length).toBeGreaterThan(0)
-    expect(screen.getByText('interrupted when Sennit stopped')).toBeTruthy()
+    expect(screen.getByText('Interrupted when Sennit stopped')).toBeTruthy()
     expect(screen.getByText('boom')).toBeTruthy()
+  })
+
+  it('shows the logo and name at the top', () => {
+    const { container } = render(<StreamList />)
+    expect(screen.getByText('Sennit')).toBeTruthy()
+    expect(container.querySelector('svg')).toBeTruthy()
+  })
+
+  it('shows each project path under its name, home as ~, full path on hover', () => {
+    useSennit.setState({ homeDir: '/home/ana', projects: [{ id: 'p1', name: 'app', path: '/home/ana/work/app' }] })
+    render(<StreamList />)
+    expect(screen.getByText('~/work/app').getAttribute('title')).toBe('/home/ana/work/app')
+  })
+
+  it('shows what a session is doing on its second line, from the summary alone', () => {
+    useSennit.setState({
+      projects: [project('p1', 'alpha')],
+      sessions: { a: session('a', { state: 'working', activity: { kind: 'tool', tool: 'Bash', summary: 'npm test' } }) },
+      events: {},
+    })
+    render(<StreamList />)
+    expect(screen.getByText('Running Bash: npm test')).toBeTruthy()
+  })
+
+  it('makes the title bold and shows a count for a session that needs you', () => {
+    useSennit.setState({
+      projects: [project('p1', 'alpha')],
+      sessions: { a: session('a', { state: 'needs_you', openDecisions: 2 }), b: session('b') },
+    })
+    render(<StreamList />)
+    expect(screen.getByRole('button', { name: 'Title a' }).className).toContain('hot')
+    expect(screen.getByRole('button', { name: 'Title b' }).className).not.toContain('hot')
+    expect(screen.getByText('2')).toBeTruthy()
+  })
+
+  it('keeps New session per project', () => {
+    useSennit.setState({ projects: [project('p1', 'alpha'), project('p2', 'beta')] })
+    render(<StreamList />)
+    for (const g of screen.getAllByRole('group')) expect(within(g).getByRole('button', { name: 'New session' })).toBeTruthy()
+  })
+
+  it('puts Add project, Settings and Quit at the bottom', () => {
+    render(<StreamList />)
+    for (const name of ['Add project', 'Settings', 'Quit']) expect(screen.getByRole('button', { name })).toBeTruthy()
   })
 
   it('selecting a session posts /viewed and fetches its events once', async () => {

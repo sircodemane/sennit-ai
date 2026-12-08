@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
+import { Button } from '../ui/Button.tsx'
 
 export function AddProject() {
   const [open, setOpen] = useState(false)
@@ -10,9 +11,9 @@ export function AddProject() {
 
   if (!open) {
     return (
-      <button className="link-button" onClick={() => setOpen(true)}>
+      <Button variant="plain" onClick={() => setOpen(true)}>
         Add project
-      </button>
+      </Button>
     )
   }
 

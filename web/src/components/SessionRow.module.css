@@ -1,0 +1,78 @@
+.row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  column-gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--r-row);
+}
+.row:hover {
+  background: var(--chip);
+}
+.selected,
+.selected:hover {
+  background: var(--sel);
+}
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font: inherit;
+  font-weight: 500;
+  color: var(--text-2);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.hot {
+  font-weight: 700;
+  color: var(--text);
+}
+.rename {
+  min-width: 0;
+}
+.rename input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.menuButton {
+  opacity: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: var(--r-btn);
+  cursor: pointer;
+  padding: 0 var(--space-2);
+}
+.row:hover .menuButton,
+.row:focus-within .menuButton,
+.selected .menuButton {
+  opacity: 1;
+}
+.line {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.actions {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.error {
+  grid-column: 2 / -1;
+  font-size: 12.5px;
+  color: var(--need);
+}

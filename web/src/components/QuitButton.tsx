@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { markStopped, useSennit } from '../store.ts'
+import { Button } from '../ui/Button.tsx'
 
 const BUSY_STATES = ['starting', 'working', 'needs_you']
 
@@ -30,8 +31,8 @@ export function QuitButton() {
       <div className="inline-form" role="alertdialog" aria-label="Quit Sennit">
         <span>{asking.working} sessions are working. Stop them and quit?</span>
         <div className="row">
-          <button onClick={() => void quit(true)}>Stop and quit</button>
-          <button onClick={() => setAsking(null)}>Cancel</button>
+          <Button variant="primary" onClick={() => void quit(true)}>Stop and quit</Button>
+          <Button onClick={() => setAsking(null)}>Cancel</Button>
         </div>
         {error !== null && <div role="alert" className="error-text">{error}</div>}
       </div>
@@ -39,7 +40,7 @@ export function QuitButton() {
   }
   return (
     <>
-      <button onClick={() => void quit(false)}>Quit</button>
+      <Button variant="plain" onClick={() => void quit(false)}>Quit</Button>
       {error !== null && <div role="alert" className="error-text">{error}</div>}
     </>
   )
