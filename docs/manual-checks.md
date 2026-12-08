@@ -19,7 +19,7 @@ Where things are set:
 
 Several checks need Claude to be busy on a long command **in the foreground**. Claude Code moves a plain `sleep` to the background, so ask for `node -e "setTimeout(() => {}, 60000)"` (a 60-second wait; change the number for other lengths) and say "in the foreground, not in the background".
 
-- [ ] Interrupt (#6). Do: ask Claude to run the 60-second wait in the foreground, then press Stop. / See: the turn ends within a few seconds, the session stays alive, and the next message works in the same session.
+- [ ] Interrupt (#6). Do: ask Claude to run the 60-second wait in the foreground, then press Stop (or Esc in the message box). / See: the turn ends within a few seconds, the session stays alive, and the next message works in the same session.
 - [ ] Background task finishing on its own (#7). Do: ask Claude to start `sleep 20; echo done` in the background and then run the 60-second wait in the foreground; press Stop while the wait runs. (Stop only shows while the session is working, so a turn that only starts the background command ends before you can press it.) / See: when the command finishes the session starts a turn by itself and the status dot goes to working without you sending anything.
 - [ ] Send mid-turn (#8). Do: ask Claude to run a 10-second wait in the foreground three times, one at a time, and while the first wait runs, press Send with "also run `echo extra` at the end". / See: no new turn starts; Claude runs the extra command inside the same turn and one result comes back.
 - [ ] Queued chips (#11). Do: send two messages while Claude is busy. / See: each shows a queued chip, then started, then done as its turn runs.

@@ -249,6 +249,35 @@ describe('Composer', () => {
     expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/interrupt')
   })
 
+  it('Esc stops a running turn once', async () => {
+    mockPost.mockReturnValue(new Promise(() => {})) // the interrupt stays in flight
+    show({ state: 'working' })
+    box().focus()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.keyboard('{Escape}')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/interrupt')
+  })
+
+  it('Esc with no turn running does nothing and keeps the text', async () => {
+    show({ state: 'idle' })
+    await userEvent.type(box(), 'hello')
+    await userEvent.keyboard('{Escape}')
+    expect(mockPost).not.toHaveBeenCalled()
+    expect(box().value).toBe('hello')
+  })
+
+  it('Esc during an IME composition does not stop', () => {
+    show({ state: 'working' })
+    fireEvent.keyDown(box(), { key: 'Escape', isComposing: true })
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('Stop says its shortcut', () => {
+    show({ state: 'working' })
+    expect(screen.getByRole('button', { name: 'Stop' }).title).toBe('Stop (Esc)')
+  })
+
   it('has the Message Claude placeholder', () => {
     show()
     expect(box().placeholder).toBe('Message Claude')

@@ -54,6 +54,8 @@ function SessionComposer({ id }: { id: string }) {
   const cursorToEnd = useRef(false)
 
   const asleep = state === 'asleep'
+  /** A turn is running, so Stop shows and Esc stops it. */
+  const running = state === 'working' || state === 'needs_you'
 
   useLayoutEffect(() => {
     const el = area.current
@@ -124,6 +126,13 @@ function SessionComposer({ id }: { id: string }) {
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // keyCode 229: Safari reports the Enter that confirms an IME composition with isComposing false.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      if (running && !stopping) {
+        e.preventDefault()
+        void stop()
+      }
+      return
+    }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       if (recall(e)) e.preventDefault()
       return
@@ -149,8 +158,8 @@ function SessionComposer({ id }: { id: string }) {
         <Button variant="primary" onClick={() => void send('next')} disabled={empty || sending}>
           Send
         </Button>
-        {(state === 'working' || state === 'needs_you') && (
-          <Button onClick={() => void stop()} disabled={stopping}>
+        {running && (
+          <Button onClick={() => void stop()} disabled={stopping} title="Stop (Esc)">
             Stop
           </Button>
         )}

@@ -1,8 +1,9 @@
 ---
 title: Esc in the message box stops the turn, as in Claude Code
 type: qol
-status: open
+status: done
 found: 2026-12-08, raised by the user
+closed: 2026-12-08, feat: Esc in the message box stops the turn
 ---
 
 ## Now
