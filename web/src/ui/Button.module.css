@@ -1,0 +1,24 @@
+.button {
+  font: inherit;
+  font-weight: 600;
+  border: 0;
+  border-radius: var(--r-btn);
+  padding: var(--space-2) var(--space-4);
+  cursor: pointer;
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.quiet {
+  background: var(--chip);
+  color: var(--text);
+}
+.plain {
+  background: none;
+  color: var(--muted);
+}

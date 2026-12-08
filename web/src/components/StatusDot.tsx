@@ -1,4 +1,5 @@
 import type { SessionState } from '../../../shared/types.ts'
+import styles from './StatusDot.module.css'
 
 export const STATE_LABELS: Record<SessionState, string> = {
   working: 'working',
@@ -13,5 +14,5 @@ export const STATE_LABELS: Record<SessionState, string> = {
 /** A coloured dot that also carries its meaning as text (title and accessible name). */
 export function StatusDot({ state }: { state: SessionState }) {
   const label = STATE_LABELS[state]
-  return <span className={`dot dot-${state}`} role="img" aria-label={label} title={label} />
+  return <span className={`${styles.dot} ${styles[state]}`} role="img" aria-label={label} title={label} />
 }

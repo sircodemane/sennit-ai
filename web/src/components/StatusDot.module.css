@@ -1,0 +1,28 @@
+.dot {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.needs_you,
+.error {
+  background: var(--need);
+}
+.working,
+.starting {
+  border: 2px solid var(--text-2);
+}
+.done_unread {
+  width: 6px;
+  height: 6px;
+  margin: 2px;
+  background: var(--text);
+}
+.idle {
+  background: var(--idle);
+}
+.asleep {
+  border: 1.5px dashed var(--idle);
+}
