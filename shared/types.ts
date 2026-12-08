@@ -39,7 +39,7 @@ export type DecisionOutcome =
 export type EventEnvelope = { seq: number; at: string; event: NormalizedEvent }
 
 export type GateAction = 'allow' | 'ask' | 'block'
-export type GateRule = { id: string; tool: string; pattern?: string; action: GateAction }
+export type GateRule = { id: string; tool: string; pattern?: string; action: GateAction; reason?: string }
 export type GateVerdict = { action: GateAction; rule?: GateRule; unclear?: boolean }
 
 export type DecisionKind = 'permission' | 'gate' | 'question' | 'plan' | 'other'

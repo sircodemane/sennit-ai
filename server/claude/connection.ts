@@ -18,6 +18,10 @@ export type ClaudeLaunch = {
   thinkingSummaries?: boolean
   /** Ask for a `prompt_suggestion` frame after a turn (FINDINGS #23). */
   promptSuggestions?: boolean
+  /** A role brief, appended to Claude's system prompt (`--append-system-prompt-file`). */
+  briefFile?: string
+  /** Tools allowed without asking (`--allowedTools`); omitted when empty. */
+  allowedTools?: string[]
 }
 export type GateFn = (call: { toolName: string; toolInput: unknown; toolUseId: string; agentId?: string }) => GateVerdict
 export type ConnectionInfo = { claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
@@ -153,6 +157,8 @@ export function claudeArgs(launch: ClaudeLaunch): string[] {
   if (launch.resumeId) args.push('--resume', launch.resumeId)
   if (launch.thinkingSummaries) args.push('--settings', JSON.stringify({ showThinkingSummaries: true }))
   if (launch.promptSuggestions) args.push('--prompt-suggestions')
+  if (launch.briefFile) args.push('--append-system-prompt-file', launch.briefFile)
+  if (launch.allowedTools?.length) args.push('--allowedTools', launch.allowedTools.join(','))
   return args
 }
 
@@ -596,7 +602,7 @@ class Connection implements ClaudeConnection {
     const unclear = verdict?.unclear === true
     if (failure === undefined && verdict?.action === 'allow') return {}
     if (failure === undefined && verdict?.action === 'block') {
-      return this.gateDeny(eventName, `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`, skill ? input : undefined)
+      return this.gateDeny(eventName, rule?.reason ?? `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`, skill ? input : undefined)
     }
     if (skill) {
       // Only a rule with the same tool and pattern replaces a gate; a narrower allow loses to it (strictest wins).

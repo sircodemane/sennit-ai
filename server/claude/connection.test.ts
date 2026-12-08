@@ -693,6 +693,22 @@ describe('sennit tools', () => {
     transcripts.push(file)
     return file
   }
+  it('passes the brief and allowed tools only when set', () => {
+    const base: ClaudeLaunch = { command: 'claude', cwd: '.', model: 'haiku', permissionMode: 'default' }
+    expect(claudeArgs(base)).not.toContain('--append-system-prompt-file')
+    expect(claudeArgs(base)).not.toContain('--allowedTools')
+    expect(claudeArgs({ ...base, allowedTools: [] })).not.toContain('--allowedTools')
+    const args = claudeArgs({ ...base, briefFile: '/b/planning.md', allowedTools: ['mcp__sennit__save_tasks', 'mcp__sennit__save_spec'] })
+    expect(args).toEqual(expect.arrayContaining(['--append-system-prompt-file', '/b/planning.md', '--allowedTools', 'mcp__sennit__save_tasks,mcp__sennit__save_spec']))
+  })
+
+  it('a block rule with a reason sends that reason', async () => {
+    const rule: GateRule = { id: 'builtin:skill', tool: 'Skill', action: 'block', reason: 'No skills here.' }
+    const s = await start(await scenario([{ hook: { tool_name: 'Skill', tool_input: { skill: 'superpowers:brainstorming' }, tool_use_id: 't1' } }]),
+      { gate: () => ({ action: 'block', rule }) })
+    expect((await s.replyTo(1)).response.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: 'No skills here.' })
+  })
+
   const initFrame = (t: any[]) => t.find((f) => f.type === 'control_request' && f.request?.subtype === 'initialize')
   const host = (call = vi.fn(async () => ({ ok: true, text: 'saved' }) as ToolResult)): ToolHost => ({
     tools: () => [{ name: 'save_note', description: 'Save a note', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }],

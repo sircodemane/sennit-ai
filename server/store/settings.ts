@@ -45,6 +45,8 @@ function validateRules(x: unknown, where: string): GateRule[] {
     if (!ACTIONS.includes(r.action as GateAction)) {
       throw new Error(`${at} has an unknown action: ${String(r.action)}`);
     }
+    if (r.id.startsWith('builtin:')) throw new Error(`${at} has an id starting with builtin:, which is reserved for Sennit's own rules`);
+    if (r.reason !== undefined) throw new Error(`${at} cannot have a reason; only Sennit's own rules carry one`);
     const tool = r.tool.trim();
     if (r.pattern !== undefined) {
       if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);

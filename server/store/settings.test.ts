@@ -170,3 +170,14 @@ describe('appearance', () => {
     expect(validateSettings(rest).appearance).toEqual({ theme: 'system', accent: 'lagoon' });
   });
 });
+
+describe('built-in gate rules are never stored', () => {
+  it('rejects a rule with a reason or a builtin: id', () => {
+    const a = defaultSettings();
+    a.gates.personal.push({ id: 'x', tool: 'Skill', action: 'block', reason: 'nope' });
+    expect(() => validateSettings(a)).toThrow(/reason/);
+    const b = defaultSettings();
+    b.gates.projects.p = [{ id: 'builtin:skill', tool: 'Skill', action: 'block' }];
+    expect(() => validateSettings(b)).toThrow(/builtin/);
+  });
+});
