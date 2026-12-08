@@ -1,4 +1,6 @@
 import { useId, useState } from 'react'
+import { Button } from '../ui/Button.tsx'
+import styles from './QuestionForm.module.css'
 
 export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }
 
@@ -56,7 +58,7 @@ export function QuestionForm({ questions, disabled, onSubmit }: { questions: Que
 
   return (
     <form
-      className="question-form"
+      className={styles.form}
       onSubmit={(e) => {
         e.preventDefault()
         submit()
@@ -70,24 +72,25 @@ export function QuestionForm({ questions, disabled, onSubmit }: { questions: Que
             picked: q.multiSelect ? (cur.picked.includes(i) ? cur.picked.filter((p) => p !== i) : [...cur.picked, i]) : [i],
           }))
         const row = (i: number, label: string, description?: string) => (
-          <label key={i} className="question-option">
+          <label key={i} className={styles.option}>
             <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${base}-${qi}`} checked={c.picked.includes(i)} disabled={disabled} onChange={() => toggle(i)} />
             <span>
               {label}
-              {description && <span className="muted small question-description">{description}</span>}
+              {description && <span className={styles.description}>{description}</span>}
             </span>
           </label>
         )
         return (
-          <fieldset key={qi} className="question" disabled={disabled}>
-            <legend>
-              {q.header && <span className="tag">{q.header}</span>} {q.question}
+          <fieldset key={qi} className={styles.question} disabled={disabled}>
+            <legend className={styles.legend}>
+              {q.header && <span className={styles.tag}>{q.header}</span>} {q.question}
             </legend>
             {q.options.map((o, i) => row(i, o.label, o.description))}
             {row(OTHER, 'Other')}
             {c.picked.includes(OTHER) && (
               <input
                 type="text"
+                className={styles.other}
                 aria-label={`Other answer for ${q.question}`}
                 value={c.other}
                 disabled={disabled}
@@ -97,9 +100,9 @@ export function QuestionForm({ questions, disabled, onSubmit }: { questions: Que
           </fieldset>
         )
       })}
-      <button type="submit" className="go" disabled={disabled || !complete}>
-        Submit answers
-      </button>
+      <Button type="submit" variant="primary" className={styles.submit} disabled={disabled || !complete}>
+        Send answer
+      </Button>
     </form>
   )
 }

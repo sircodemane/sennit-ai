@@ -5,5 +5,5 @@ type ButtonProps = ComponentProps<'button'> & { variant?: 'primary' | 'quiet' | 
 
 export function Button({ variant = 'quiet', type = 'button', className, ...rest }: ButtonProps) {
   const classes = [styles.button, styles[variant], className].filter(Boolean).join(' ')
-  return <button type={type} className={classes} {...rest} />
+  return <button type={type} className={classes} data-variant={variant} {...rest} />
 }

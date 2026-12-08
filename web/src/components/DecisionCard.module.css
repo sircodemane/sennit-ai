@@ -1,0 +1,160 @@
+/* In the inbox: a surface card on the rail, no border. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* Inline in the conversation: a rail panel with the 3px need bar. */
+.inline {
+  padding: 10px 14px;
+  background: var(--rail);
+  box-shadow: inset 3px 0 0 var(--need);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.session {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text-2);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session:hover {
+  text-decoration: underline;
+}
+.age {
+  flex: none;
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.kind {
+  font-weight: 650;
+  font-size: 14.5px;
+  overflow-wrap: anywhere;
+}
+.code,
+.raw {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--code);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.raw {
+  max-height: 320px;
+  overflow: auto;
+}
+.note {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* The one-row layout for permission and gate requests. */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.what {
+  flex: 1 1 200px;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.tool {
+  flex: none;
+  color: var(--text-2);
+}
+.command {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.row .btns {
+  margin-left: auto;
+}
+.deny {
+  display: flex;
+  gap: var(--space-2);
+}
+.deny .field {
+  flex: 1;
+}
+.field {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.inline .field {
+  background: var(--bg);
+}
+
+.fullInput {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.fullInput > :not(button) {
+  align-self: stretch;
+}
+/* A plain Button used as a text link; the compound selector outranks the Button variant. */
+button.link {
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent-text);
+}
+
+.gone {
+  font-size: 13px;
+  color: var(--muted);
+}
+.error {
+  font-size: 12.5px;
+  color: var(--need);
+}

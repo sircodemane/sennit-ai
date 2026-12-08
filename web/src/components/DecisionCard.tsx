@@ -1,16 +1,18 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Decision, DecisionAnswer } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 import { actionSummary, type DecisionItem } from '../timeline.ts'
+import { Button } from '../ui/Button.tsx'
+import { useMinuteClock } from '../useMinuteClock.ts'
 import { ClosedDecision } from './ClosedDecision.tsx'
+import styles from './DecisionCard.module.css'
 import { Markdown } from './Markdown.tsx'
 import { QuestionForm, questionsOf } from './QuestionForm.tsx'
 
 const GONE_REMOVE_MS = 3000
 const RAW_COLLAPSE_LINES = 30
-const AGE_TICK_MS = 30_000
 
 /** Per-decision answer state, shared by every copy of a card (inbox and inline). Lives outside React. */
 type Ui = { busy: boolean; error: string | null; gone: boolean }
@@ -71,25 +73,6 @@ async function answer(id: string, body: DecisionAnswer): Promise<void> {
   }
 }
 
-/** One shared clock for every card's age. */
-let now = Date.now()
-let tick: ReturnType<typeof setInterval> | undefined
-const clockListeners = new Set<() => void>()
-const subscribeClock = (l: () => void): (() => void) => {
-  if (clockListeners.size === 0) {
-    now = Date.now()
-    tick = setInterval(() => {
-      now = Date.now()
-      for (const c of [...clockListeners]) c()
-    }, AGE_TICK_MS)
-  }
-  clockListeners.add(l)
-  return () => {
-    clockListeners.delete(l)
-    if (clockListeners.size === 0) clearInterval(tick)
-  }
-}
-
 export function ageLabel(createdAt: string, at: number): string {
   const minutes = Math.floor((at - Date.parse(createdAt)) / 60_000)
   if (!(minutes >= 1)) return 'just now'
@@ -99,8 +82,8 @@ export function ageLabel(createdAt: string, at: number): string {
 }
 
 function Age({ createdAt }: { createdAt: string }) {
-  const at = useSyncExternalStore(subscribeClock, () => now)
-  return <span className="muted small">{ageLabel(createdAt, at)}</span>
+  const at = useMinuteClock()
+  return <span className={styles.age}>{ageLabel(createdAt, at)}</span>
 }
 
 /** Text in a `<pre>`: pretty JSON of `input`, or `text` as given. Long text collapses to its first lines. */
@@ -110,11 +93,13 @@ function RawInput({ input, text }: { input?: unknown; text?: string }) {
   const long = lines.length > RAW_COLLAPSE_LINES
   return (
     <>
-      <pre className="raw-input">{long && !all ? lines.slice(0, RAW_COLLAPSE_LINES).join('\n') : lines.join('\n')}</pre>
+      <pre className={styles.raw} data-testid="raw-input">
+        {long && !all ? lines.slice(0, RAW_COLLAPSE_LINES).join('\n') : lines.join('\n')}
+      </pre>
       {long && (
-        <button type="button" className="link-button small" onClick={() => setAll(!all)}>
+        <Button variant="plain" className={styles.link} onClick={() => setAll(!all)}>
           {all ? 'Show less' : `Show all ${lines.length} lines`}
-        </button>
+        </Button>
       )}
     </>
   )
@@ -129,10 +114,10 @@ function FullInput({ input }: { input: Record<string, unknown> }) {
   const { command, ...rest } = input
   const verbatim = typeof command === 'string'
   return (
-    <div className="decision-full-input">
-      <button type="button" className="link-button small" aria-expanded={shown} onClick={() => setShown(!shown)}>
+    <div className={styles.fullInput}>
+      <Button variant="plain" className={styles.link} aria-expanded={shown} onClick={() => setShown(!shown)}>
         {shown ? 'Hide full input' : 'Show full input'}
-      </button>
+      </Button>
       {shown && (
         <>
           {verbatim ? <RawInput text={command} /> : <RawInput input={input} />}
@@ -143,86 +128,158 @@ function FullInput({ input }: { input: Record<string, unknown> }) {
   )
 }
 
+/** The session's title (a link to it) and the age. The project's path is the tooltip, since the title alone can be vague. */
 function Header({ decision }: { decision: Decision }) {
   const session = useSennit((s) => s.sessions[decision.sessionId])
   const project = useSennit((s) => s.projects.find((p) => p.id === session?.projectId))
   return (
-    <div className="decision-head">
-      <button type="button" className="link-button decision-link" onClick={() => selectSession(decision.sessionId)}>
-        {project?.name ?? 'Project'} · {session?.title ?? 'Session'}
+    <div className={styles.head} title={project?.path}>
+      <button type="button" className={styles.session} onClick={() => selectSession(decision.sessionId)}>
+        {session?.title ?? 'Session'}
       </button>
       <Age createdAt={decision.createdAt} />
     </div>
   )
 }
 
-function ToolLine({ decision }: { decision: Decision }) {
-  const summary = actionSummary(decision.toolName, decision.input)
+function Reason({ decision }: { decision: Decision }) {
+  return decision.reason ? <div className={styles.note}>{decision.reason}</div> : null
+}
+
+/**
+ * Allow, always allow and deny for a permission or gate request. In the one-row inline layout Deny sits with the
+ * other buttons and "Add a note" opens the note field below; in the stacked layout the note field is always there.
+ */
+function PermissionActions({ decision, busy, row, lead }: { decision: Decision; busy: boolean; row: boolean; lead?: ReactNode }) {
+  const id = decision.id
+  const [note, setNote] = useState('')
+  const [noteOpen, setNoteOpen] = useState(false)
+  const message = note.trim()
+  const placeholder = 'Note for Claude (optional)'
+  const deny = () => void answer(id, message === '' ? { kind: 'deny' } : { kind: 'deny', message })
+  const alwaysAllow = decision.kind === 'permission' && decision.suggestions && decision.suggestions.length > 0 && decision.suggestionLabel
+  const buttons = (
+    <div className={styles.btns}>
+      <Button variant="primary" disabled={busy} onClick={() => void answer(id, { kind: 'allow' })}>
+        Allow once
+      </Button>
+      {alwaysAllow && (
+        <Button disabled={busy} onClick={() => void answer(id, { kind: 'allow', alwaysAllow: true })}>
+          Always allow ({decision.suggestionLabel})
+        </Button>
+      )}
+      {row && (
+        <>
+          <Button disabled={busy} onClick={deny}>
+            Deny
+          </Button>
+          {!noteOpen && (
+            <Button variant="plain" disabled={busy} onClick={() => setNoteOpen(true)}>
+              Add a note
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  )
+  const noteField = (
+    <input type="text" className={styles.field} aria-label={placeholder} placeholder={placeholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+  )
+  if (row) {
+    return (
+      <>
+        <div className={styles.row}>
+          {lead}
+          {buttons}
+        </div>
+        {noteOpen && noteField}
+      </>
+    )
+  }
   return (
     <>
-      <div className="decision-tool">
-        <b>{decision.toolName}</b>
-        {summary !== '' && <code>{summary}</code>}
+      {buttons}
+      <div className={styles.deny}>
+        {noteField}
+        <Button disabled={busy} onClick={deny}>
+          Deny
+        </Button>
       </div>
-      {decision.reason && <div className="muted small">{decision.reason}</div>}
     </>
   )
 }
 
-function DenyBox({ id, busy, label = 'Deny', placeholder = 'Note for Claude (optional)' }: { id: string; busy: boolean; label?: string; placeholder?: string }) {
+function DenyBox({ id, busy, label, placeholder }: { id: string; busy: boolean; label: string; placeholder: string }) {
   const [note, setNote] = useState('')
   const message = note.trim()
   return (
-    <div className="decision-deny">
-      <input type="text" aria-label={placeholder} placeholder={placeholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
-      <button type="button" disabled={busy} onClick={() => void answer(id, message === '' ? { kind: 'deny' } : { kind: 'deny', message })}>
+    <div className={styles.deny}>
+      <input type="text" className={styles.field} aria-label={placeholder} placeholder={placeholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+      <Button disabled={busy} onClick={() => void answer(id, message === '' ? { kind: 'deny' } : { kind: 'deny', message })}>
         {label}
-      </button>
+      </Button>
     </div>
   )
 }
 
-function Body({ decision, busy }: { decision: Decision; busy: boolean }) {
+function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; compact: boolean }) {
   const id = decision.id
-  const allow = (alwaysAllow?: boolean) => void answer(id, alwaysAllow ? { kind: 'allow', alwaysAllow: true } : { kind: 'allow' })
   switch (decision.kind) {
     case 'permission':
-    case 'gate':
+    case 'gate': {
+      const summary = actionSummary(decision.toolName, decision.input)
+      const gateRule = decision.kind === 'gate' ? decision.gateRule : undefined
+      const gateLine = gateRule && (
+        <div className={styles.note}>
+          Your gate: {gateRule.tool}
+          {gateRule.pattern ? ` ${gateRule.pattern}` : ''}
+        </div>
+      )
+      if (compact) {
+        // One row: the command in bold, the buttons on the right.
+        return (
+          <>
+            <PermissionActions
+              decision={decision}
+              busy={busy}
+              row
+              lead={
+                <div className={styles.what}>
+                  <span className={styles.tool}>{decision.toolName}</span>
+                  {summary !== '' && <b className={styles.command}>{summary}</b>}
+                </div>
+              }
+            />
+            <Reason decision={decision} />
+            {gateLine}
+            <FullInput input={decision.input} />
+          </>
+        )
+      }
       return (
         <>
-          <ToolLine decision={decision} />
+          <div className={styles.kind}>{gateRule ? `Ask before ${gateRule.pattern || gateRule.tool}` : `Allow ${decision.toolName}?`}</div>
+          {summary !== '' && <div className={styles.code}>{summary}</div>}
+          <Reason decision={decision} />
+          {gateLine}
           <FullInput input={decision.input} />
-          {decision.kind === 'gate' && decision.gateRule && (
-            <div className="small">
-              Your gate: {decision.gateRule.tool}
-              {decision.gateRule.pattern ? ` ${decision.gateRule.pattern}` : ''}
-            </div>
-          )}
-          <div className="btns">
-            <button type="button" className="go" disabled={busy} onClick={() => allow()}>
-              Allow once
-            </button>
-            {decision.kind === 'permission' && decision.suggestions && decision.suggestions.length > 0 && decision.suggestionLabel && (
-              <button type="button" disabled={busy} onClick={() => allow(true)}>
-                Always allow ({decision.suggestionLabel})
-              </button>
-            )}
-          </div>
-          <DenyBox id={id} busy={busy} />
+          <PermissionActions decision={decision} busy={busy} row={false} />
         </>
       )
+    }
     case 'question': {
       const questions = questionsOf(decision.input)
       if (questions.length === 0) {
         // Nothing Sennit can show as a form: show what Claude sent, and a way out.
         return (
           <>
-            <ToolLine decision={decision} />
+            <div className={styles.kind}>{decision.toolName}</div>
+            <Reason decision={decision} />
             <RawInput input={decision.input} />
-            <div className="btns">
-              <button type="button" disabled={busy} onClick={() => void answer(id, { kind: 'deny' })}>
+            <div className={styles.btns}>
+              <Button disabled={busy} onClick={() => void answer(id, { kind: 'deny' })}>
                 Deny
-              </button>
+              </Button>
             </div>
           </>
         )
@@ -232,12 +289,13 @@ function Body({ decision, busy }: { decision: Decision; busy: boolean }) {
     case 'plan':
       return (
         <>
+          <div className={styles.kind}>Approve this plan?</div>
           <Markdown text={typeof decision.input.plan === 'string' ? decision.input.plan : ''} />
           <FullInput input={decision.input} />
-          <div className="btns">
-            <button type="button" className="go" disabled={busy} onClick={() => allow()}>
+          <div className={styles.btns}>
+            <Button variant="primary" disabled={busy} onClick={() => void answer(id, { kind: 'allow' })}>
               Approve
-            </button>
+            </Button>
           </div>
           <DenyBox id={id} busy={busy} label="Reject" placeholder="Feedback for Claude" />
         </>
@@ -245,35 +303,33 @@ function Body({ decision, busy }: { decision: Decision; busy: boolean }) {
     case 'other':
       return (
         <>
-          <div className="decision-tool">
-            <b>{decision.toolName}</b>
-          </div>
+          <div className={styles.kind}>{decision.toolName}</div>
           <RawInput input={decision.input} />
-          <div className="btns">
-            <button type="button" disabled={busy} onClick={() => void answer(id, { kind: 'deny' })}>
+          <div className={styles.btns}>
+            <Button disabled={busy} onClick={() => void answer(id, { kind: 'deny' })}>
               Decline
-            </button>
+            </Button>
           </div>
         </>
       )
   }
 }
 
-/** One open decision. `compact` is the inline copy in the conversation: no session header. */
-export function DecisionCard({ decision, compact }: { decision: Decision; compact?: boolean }) {
+/** One open decision. `compact` is the inline copy in the conversation: a rail panel with the need bar, no session header. */
+export function DecisionCard({ decision, compact = false }: { decision: Decision; compact?: boolean }) {
   const { busy, error, gone } = useSyncExternalStore(subscribeUi, () => getUi(decision.id))
   return (
-    <div className={`decision-card kind-${decision.kind}${compact ? ' compact' : ''}`} data-decision-id={decision.id}>
-      {compact ? <Age createdAt={decision.createdAt} /> : <Header decision={decision} />}
+    <div className={`${styles.card}${compact ? ` ${styles.inline}` : ''}`} data-decision-id={decision.id} data-kind={decision.kind}>
+      {!compact && <Header decision={decision} />}
       {gone ? (
-        <div className="muted" role="status">
+        <div className={styles.gone} role="status">
           Already answered elsewhere
         </div>
       ) : (
-        <Body decision={decision} busy={busy} />
+        <Body decision={decision} busy={busy} compact={compact} />
       )}
       {error !== null && (
-        <div className="error-text small" role="alert">
+        <div className={styles.error} role="alert">
           {error}
         </div>
       )}

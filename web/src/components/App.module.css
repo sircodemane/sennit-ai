@@ -45,7 +45,7 @@
     grid-template-columns: 180px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
-  .layout > :nth-child(3) {
+  .layout > [data-region='inbox'] {
     grid-column: 1 / -1;
     max-height: 40vh;
   }

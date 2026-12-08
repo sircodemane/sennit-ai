@@ -73,7 +73,7 @@ describe('DecisionCard', () => {
 
   it('question: multi-select joins labels, single choice, and requires every answer', async () => {
     open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }))
-    const submit = screen.getByRole('button', { name: 'Submit answers' }) as HTMLButtonElement
+    const submit = screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     expect(screen.getByText('warm')).toBeTruthy()
     await userEvent.click(screen.getByRole('checkbox', { name: /Red/ }))
@@ -87,7 +87,7 @@ describe('DecisionCard', () => {
 
   it('question: Other needs text and posts it', async () => {
     open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: { questions: [questionInput.questions[1]] } }))
-    const submit = screen.getByRole('button', { name: 'Submit answers' }) as HTMLButtonElement
+    const submit = screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement
     await userEvent.click(screen.getByRole('radio', { name: 'Other' }))
     expect(submit.disabled).toBe(true)
     await userEvent.type(screen.getByLabelText('Other answer for Size?'), 'XL')
@@ -111,18 +111,18 @@ describe('DecisionCard', () => {
   describe('F4: what is being approved', () => {
     const fullInput = async () => {
       await userEvent.click(screen.getByRole('button', { name: 'Show full input' }))
-      return [...document.querySelectorAll('pre.raw-input')].map((p) => p.textContent)
+      return screen.queryAllByTestId('raw-input').map((p) => p.textContent)
     }
     const longCommand = `git push origin ${'x'.repeat(200)} \\\n  && rm -rf /tmp/build\n  && echo done`
 
     it('permission: the full command, verbatim with its line breaks, plus the other fields', async () => {
       open(decision({ input: { command: longCommand, description: 'Push it' } }))
-      expect(document.querySelector('pre.raw-input')).toBeNull()
+      expect(screen.queryByTestId('raw-input')).toBeNull()
       const [command, rest] = await fullInput()
       expect(command).toBe(longCommand)
       expect(JSON.parse(rest!)).toEqual({ description: 'Push it' })
       await userEvent.click(screen.getByRole('button', { name: 'Hide full input' }))
-      expect(document.querySelector('pre.raw-input')).toBeNull()
+      expect(screen.queryByTestId('raw-input')).toBeNull()
     })
 
     it('gate: the full command too', async () => {
@@ -145,8 +145,8 @@ describe('DecisionCard', () => {
     it('a question card with no readable questions shows the raw input and can be denied', async () => {
       const input = { questions: 'not a list', extra: 1 }
       open(decision({ kind: 'question', toolName: 'AskUserQuestion', input }))
-      expect(screen.queryByRole('button', { name: 'Submit answers' })).toBeNull()
-      expect(document.querySelector('pre.raw-input')?.textContent).toBe(JSON.stringify(input, null, 2))
+      expect(screen.queryByRole('button', { name: 'Send answer' })).toBeNull()
+      expect(screen.queryByTestId('raw-input')?.textContent).toBe(JSON.stringify(input, null, 2))
       await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
       expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny' })
     })
@@ -157,7 +157,7 @@ describe('DecisionCard', () => {
       await userEvent.type(screen.getByLabelText('Other answer for Colors?'), 'Green')
       await userEvent.click(screen.getByRole('checkbox', { name: /Blue/ }))
       await userEvent.click(screen.getByRole('checkbox', { name: /Red/ }))
-      await userEvent.click(screen.getByRole('button', { name: 'Submit answers' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Send answer' }))
       expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'answers', answers: { 'Colors?': 'Red, Blue, Green' } })
     })
   })
@@ -217,7 +217,7 @@ describe('DecisionCard', () => {
       decisions: [d],
     })
     render(<DecisionCard decision={d} />)
-    await userEvent.click(screen.getByRole('button', { name: 'proj · My session' }))
+    await userEvent.click(screen.getByRole('button', { name: 'My session' }))
     expect(useSennit.getState().selectedSessionId).toBe('s1')
   })
 })
@@ -225,13 +225,81 @@ describe('DecisionCard', () => {
 describe('Inbox', () => {
   it('shows the empty state', () => {
     render(<Inbox />)
-    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+    expect(screen.getByText('Nothing needs you right now.')).toBeTruthy()
+  })
+
+  it('heads the inbox with a count, and says when nothing needs you', () => {
+    const { unmount } = render(<Inbox />)
+    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeTruthy()
+    expect(screen.queryByText('2')).toBeNull()
+    unmount()
+    useSennit.setState({ decisions: [decision({ id: 'a' }), decision({ id: 'b' })] })
+    render(<Inbox />)
+    expect(screen.getByRole('heading').textContent).toContain('Needs you')
+    expect(screen.getByText('2')).toBeTruthy()
+    expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
+    expect(screen.getByRole('complementary', { name: 'Needs you' }).getAttribute('data-region')).toBe('inbox')
   })
 
   it('lists decisions oldest first', () => {
     useSennit.setState({ decisions: [decision({ id: 'a', input: { command: 'first' } }), decision({ id: 'b', input: { command: 'second' } })] })
     render(<Inbox />)
     expect(screen.getAllByText(/first|second/).map((e) => e.textContent)).toEqual(['first', 'second'])
+  })
+})
+
+describe('card header and inline copy', () => {
+  it('shows the session title and the project path on hover in the card header', () => {
+    const d = decision({})
+    useSennit.setState({
+      projects: [{ id: 'p', name: 'proj', path: '/work/proj' }],
+      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, backgroundTasks: 0 } },
+      decisions: [d],
+    })
+    render(<DecisionCard decision={d} />)
+    const title = screen.getByRole('button', { name: 'My session' })
+    expect(title.textContent).toBe('My session')
+    expect(title.closest('[title]')?.getAttribute('title')).toBe('/work/proj')
+    expect(screen.getByText('just now')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('·')
+  })
+
+  it('keeps every way of answering inline', async () => {
+    open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }), true)
+    expect(screen.getByRole('checkbox', { name: /Red/ })).toBeTruthy()
+    expect(screen.getByRole('radio', { name: 'Other' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeTruthy()
+    cleanup()
+    resetDecisionUi()
+    open(decision({ kind: 'plan', toolName: 'ExitPlanMode', input: { plan: 'x' } }), true)
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+    await userEvent.type(screen.getByLabelText('Feedback for Claude'), 'no')
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'no' })
+  })
+
+  it('inline permission: Deny sits in the button row and the note opens below', async () => {
+    open(decision({}), true)
+    expect(screen.queryByLabelText('Note for Claude (optional)')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Add a note' }))
+    await userEvent.type(screen.getByLabelText('Note for Claude (optional)'), 'later')
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'later' })
+  })
+
+  it('inline permission: Deny without a note posts a plain deny', async () => {
+    open(decision({}), true)
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny' })
+  })
+
+  it('makes Allow and Send answer the main buttons', () => {
+    open(decision({}))
+    expect(screen.getByRole('button', { name: 'Allow once' }).getAttribute('data-variant')).toBe('primary')
+    expect(screen.getByRole('button', { name: 'Deny' }).getAttribute('data-variant')).toBe('quiet')
+    cleanup()
+    open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }))
+    expect(screen.getByRole('button', { name: 'Send answer' }).getAttribute('data-variant')).toBe('primary')
   })
 })
 
