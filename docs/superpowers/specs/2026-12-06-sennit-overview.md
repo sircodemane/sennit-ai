@@ -180,6 +180,14 @@ Each part is usable on its own and gets its own design round.
 
 Later: layouts B and C behind "change layout", tracker integrations, Codex and other harnesses.
 
+### Carried into part 2's design round
+
+Noted 2026-12-07, when the user chose to clear small tickets before starting part 2:
+
+- **Tool group gates** (`docs/tickets/2026-12-07-tool-group-gates.md`). "Ask before file changes" and the like use the same gate machinery as part 2's review gates. Design them together, not as a separate ticket first.
+- **Child processes outliving Sennit on Windows** (`docs/tickets/2026-12-07-child-process-outlives-sennit-windows.md`). Part 2 runs many sessions across worktrees, so orphaned `claude` processes would pile up. Settle the approach (a Job Object needs a native helper or similar) as part of part 2.
+- **Still open, from this overview:** Sennit's own brainstorming and planning prompts with and without superpowers installed; the local ticket format and how the clash check reads it; creating worktrees and branches (part 1 only lists existing ones); how an implementer → reviewer → fix loop looks in the UI (a stream in the sidebar, or a board).
+
 ## Open questions for part 1
 
 To settle in part 1's design:
