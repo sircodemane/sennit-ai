@@ -77,6 +77,19 @@ async function branchExists(gitRoot: string, branch: string): Promise<boolean> {
   }
 }
 
+/**
+ * Where the project folder sits inside its git root ('' at the root). Both are resolved first: git reports its root
+ * through no links, while the person's path may go through one (macOS /var vs /private/var, a Windows junction).
+ */
+async function subfolder(gitRoot: string, projectPath: string): Promise<string> {
+  const [root, project] = await Promise.all([fs.realpath(gitRoot), fs.realpath(projectPath)])
+  const rel = path.relative(root, project)
+  if (path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)) {
+    throw new Error(`The project folder ${projectPath} is not inside its git root ${gitRoot}.`)
+  }
+  return rel
+}
+
 async function readInclude(gitRoot: string): Promise<string | undefined> {
   try {
     return await fs.readFile(path.join(gitRoot, '.worktreeinclude'), 'utf8')
@@ -144,12 +157,13 @@ export const git: GitOps = {
   },
 
   async createWorktree({ projectPath, gitRoot, worktreePath, branch }) {
+    const sub = await subfolder(gitRoot, projectPath)
     if (await branchExists(gitRoot, branch)) throw new WorktreeExists(`branch ${branch} already exists`)
     if (await pathExists(worktreePath)) throw new WorktreeExists(`folder ${worktreePath} already exists`)
     const baseCommit = await git.head(projectPath)
     await fs.mkdir(path.dirname(worktreePath), { recursive: true })
     await runGit(projectPath, ['worktree', 'add', '-b', branch, worktreePath, baseCommit], { timeout: WORKTREE_ADD_TIMEOUT_MS })
-    return { branch, path: worktreePath, sessionCwd: path.join(worktreePath, path.relative(gitRoot, projectPath)), baseCommit }
+    return { branch, path: worktreePath, sessionCwd: path.join(worktreePath, sub), baseCommit }
   },
 
   async copyIncludes(gitRoot, worktreeRoot) {

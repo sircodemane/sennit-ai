@@ -61,6 +61,30 @@ describe('git', () => {
     expect(await git.isClean(repo)).toBe(true)
   })
 
+  it('finds the subfolder when the project is reached through a link', async () => {
+    const link = path.join(outside, 'link')
+    try {
+      await fs.symlink(repo, link, 'junction')
+    } catch (err) {
+      console.warn(`skipped: could not make a link (${(err as Error).message})`)
+      return
+    }
+    try {
+      // The git root is git's real path; the project path the person added goes through the link.
+      const info = await git.createWorktree({ projectPath: path.join(link, 'pkg'), gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' })
+      expect(info.sessionCwd).toBe(path.join(wt, 'pkg'))
+    } finally {
+      await fs.unlink(link)
+    }
+  })
+
+  it('refuses a project folder outside the git root, before making anything', async () => {
+    await expect(git.createWorktree({ projectPath: outside, gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' }))
+      .rejects.toThrow(/is not inside its git root/)
+    expect(await exists(wt)).toBe(false)
+    expect((await run('git', ['branch', '--list', 'sennit/csv'], { cwd: repo })).stdout.trim()).toBe('')
+  })
+
   it('refuses an existing branch or folder', async () => {
     await run('git', ['branch', 'sennit/csv'], { cwd: repo })
     await expect(git.createWorktree({ projectPath: repo, gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' })).rejects.toThrow(WorktreeExists)
