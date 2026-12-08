@@ -15,7 +15,7 @@ const feat = (over: Partial<Feature> = {}): Feature => ({
 const ctx = (over: Partial<Ctx> = {}): Ctx => ({ now: NOW, gates: { planReview: 'ask', taskReview: 'agent_then_human' }, ...over })
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
-  status: 'waiting', pass: 1, round: 0, sessions: [], reviews: [], ...over,
+  status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over,
 })
 const live = (over: Partial<LiveSession> = {}): LiveSession => ({ kind: 'planning', toolCalled: false, followUpSent: false, ...over })
 const state = (over: Partial<Feature> = {}, tasks: Task[] = []): MachineState => ({ feature: feat(over), tasks })
@@ -607,15 +607,30 @@ describe('task runner: brief cases', () => {
       needsYou: { reason: 'review_limit', detail: 'Three agent reviews in a row found important issues', retry: 'reviewer' },
     })
     expect(r.state.tasks[0].reviews).toHaveLength(3)
-    const again = step(r.state, act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c3' }))
-    expect(again.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1 })
+    // Retry carries on counting, so no earlier review is overwritten, and allows three more rounds.
+    let again = step(r.state, act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c3' }))
+    expect(again.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 4, roundBase: 3 })
     expect(again.state.tasks[0].needsYou).toBeUndefined()
     expect(again.effects).toEqual([{ kind: 'start_session', session: 'reviewer', taskId: 't1' }])
+    for (let round = 4; round <= 6; round++) {
+      expect(again.state.tasks[0]).toMatchObject({ status: 'agent_review', round })
+      again = step(started(again.state, `rv${round}`), report(`rv${round}`, [important]), ctx({ head: `c${round}` }))
+      expect(again.effects[0]).toMatchObject({ kind: 'write_review', review: { pass: 1, round } })
+      if (round < 6) again = step(started(again.state, `fx${round}`), finish(`fx${round}`), ctx({ head: `c${round + 1}`, clean: true }))
+    }
+    expect(again.state.tasks[0]).toMatchObject({ status: 'needs_you', round: 6, needsYou: { reason: 'review_limit' } })
+    expect(again.state.tasks[0].reviews.map((x) => x.file)).toEqual([1, 2, 3, 4, 5, 6].map((n) => `t1-1-${n}.json`))
+  })
+  it('a task saved before roundBase existed counts its rounds from 0', () => {
+    const s = reviewing('rv1', REVIEW_ROUND_LIMIT)
+    delete (s.tasks[0] as Partial<Task>).roundBase
+    const r = step(s, report('rv1', [important]), ctx({ head: 'c2' }))
+    expect(r.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'review_limit' } })
   })
   it('request changes starts a fresh implementer with the note and resets rounds', () => {
-    const s = state({ phase: 'running' }, [task({ status: 'your_review', round: 2 })])
+    const s = state({ phase: 'running' }, [task({ status: 'your_review', round: 5, roundBase: 3 })])
     const r = step(s, act({ type: 'request_changes', taskId: 't1', note: '  rename it  ' }), ctx({ head: 'c4' }))
-    expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', pass: 2, round: 0, note: 'rename it' })
+    expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', pass: 2, round: 0, roundBase: 0, note: 'rename it' })
     expect(r.state.feature.live).toEqual({ kind: 'implementer', taskId: 't1', startHead: 'c4', toolCalled: false, followUpSent: false })
     expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
   })
@@ -849,9 +864,9 @@ describe('task runner: table rows', () => {
       expect(r.state.tasks[0]).toMatchObject({ status: 'fixing', round: 2 })
       expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'fixer', taskId: 't1' })
     })
-    it('row T6: retry a reviewer restarts the rounds', () => {
+    it('row T6: retry a reviewer restarts the round limit without reusing a round', () => {
       const r = step(stuck('reviewer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'c1' }))
-      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 1 })
+      expect(r.state.tasks[0]).toMatchObject({ status: 'agent_review', round: 3, roundBase: 2 })
       expect(r.effects.at(-1)).toEqual({ kind: 'start_session', session: 'reviewer', taskId: 't1' })
     })
     it('row T6: retry is only for a task that needs you', () => {

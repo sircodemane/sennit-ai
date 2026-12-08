@@ -15,7 +15,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const label = (i: number, title: string): string => `Task ${i + 1} "${title}"`
 
 function fresh(id: string, order: number, f: { title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas: string[]; dependsOn: string[] }): Task {
-  const t: Task = { id, order, title: f.title, now: f.now, want: f.want, doneWhen: f.doneWhen, areas: f.areas, dependsOn: f.dependsOn, status: 'waiting', pass: 1, round: 0, sessions: [], reviews: [] }
+  const t: Task = { id, order, title: f.title, now: f.now, want: f.want, doneWhen: f.doneWhen, areas: f.areas, dependsOn: f.dependsOn, status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [] }
   if (f.testFirst !== undefined) t.testFirst = f.testFirst
   return t
 }

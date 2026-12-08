@@ -12,7 +12,7 @@ const feature: Feature = {
 }
 const task: Task = {
   id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
-  status: 'waiting', pass: 1, round: 0, sessions: [], reviews: [],
+  status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [],
 }
 const review = (pass: number, round: number): ReviewRecord => ({ pass, round, sessionId: 's', result: 'clean', issues: [], at: '2026-01-01T00:00:00Z' })
 

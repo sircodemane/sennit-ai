@@ -4,7 +4,7 @@ import type { FeatureView, Task, WorkflowSettings } from './workflow.ts'
 
 const task = (o: Partial<Task>): Task => ({
   id: 't', order: 0, title: 'T', now: '', want: '', doneWhen: '', areas: [], dependsOn: [],
-  status: 'waiting', pass: 1, round: 0, sessions: [], reviews: [], ...o,
+  status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...o,
 })
 const view = (o: Partial<FeatureView>, tasks: Task[]): FeatureView => ({
   id: 'f', projectId: 'p', title: 'F', slug: 'f', createdAt: '', updatedAt: '', phase: 'running',

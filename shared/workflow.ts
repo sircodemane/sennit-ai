@@ -42,6 +42,11 @@ export type Task = {
   startCommit?: string; endCommit?: string
   /** Human review passes (1 at the start; +1 per Request changes). Agent review rounds within this pass. */
   pass: number; round: number
+  /**
+   * The round the review limit counts from: Retry after the limit (or a failed reviewer) sets it to `round`, so rounds
+   * keep going up within a pass and no review record is overwritten. Missing in tasks saved before it existed: read as 0.
+   */
+  roundBase: number
   sessions: TaskSession[]; reviews: ReviewSummary[]
   summary?: string; note?: string
 }

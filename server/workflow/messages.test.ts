@@ -13,7 +13,7 @@ const feature: Feature = {
 const task: Task = {
   id: 't2', order: 2, title: 'Theme toggle', now: 'No toggle exists.', want: 'A toggle in the header.', doneWhen: 'Clicking it flips the theme.',
   testFirst: 'toggle.test.ts: clicking flips data-theme', areas: ['web/Header.tsx'], dependsOn: [],
-  status: 'implementing', pass: 1, round: 0, sessions: [], reviews: [],
+  status: 'implementing', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [],
 }
 const earlier: Task = { ...task, id: 't1', order: 1, title: 'Theme tokens', status: 'approved', summary: 'Added CSS variables.' }
 const review: ReviewRecord = {

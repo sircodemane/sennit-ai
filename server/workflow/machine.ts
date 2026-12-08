@@ -317,7 +317,7 @@ function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues
   t.reviews.push(summary)
   st.reply = { ok: true, text: REVIEW_REPLY }
   if (important > 0) {
-    if (t.round >= REVIEW_ROUND_LIMIT) {
+    if (t.round - (t.roundBase ?? 0) >= REVIEW_ROUND_LIMIT) {
       needYou(st, 'review_limit', 'Three agent reviews in a row found important issues', 'reviewer')
     } else {
       t.status = 'fixing'
@@ -548,6 +548,7 @@ function requestChanges(st: Step, taskId: string, note: string): string | undefi
   interruptTask(st, t.id)
   t.pass += 1
   t.round = 0
+  t.roundBase = 0
   t.note = text
   t.needsYou = undefined
   t.status = 'implementing'
@@ -573,7 +574,7 @@ function retryTask(st: Step, taskId: string): string | undefined {
   interruptTask(st, t.id)
   t.needsYou = undefined
   if (kind === 'reviewer') {
-    t.round = 0
+    t.roundBase = t.round // rounds only go up within a pass: earlier reviews keep their files
     startReview(st, t)
   } else {
     t.status = WORKING[kind]
