@@ -83,9 +83,13 @@ export function validateSettings(x: unknown): Settings {
   const appearance = { ...DEFAULT_APPEARANCE, ...(isObject(x.appearance) ? x.appearance : {}) };
   if (!THEMES.includes(appearance.theme)) throw new Error('appearance.theme must be system, light or dark');
   if (!ACCENTS.includes(appearance.accent)) throw new Error('appearance.accent must be lagoon, iris or marigold');
-  const launch = { ...defaultSettings().launch, ...(isObject(x.launch) ? x.launch : {}) };
+  // Only the known options: anything else here would reach how Claude is launched.
+  const given = isObject(x.launch) ? x.launch : {};
+  const launch = { ...defaultSettings().launch };
   for (const key of ['thinkingSummaries', 'promptSuggestions'] as const) {
-    if (typeof launch[key] !== 'boolean') throw new Error(`launch.${key} must be true or false`);
+    if (given[key] === undefined) continue;
+    if (typeof given[key] !== 'boolean') throw new Error(`launch.${key} must be true or false`);
+    launch[key] = given[key];
   }
   return { ...(x as Settings), appearance, launch, gates: { ...(gates as object), personal, projects } as Settings['gates'] };
 }

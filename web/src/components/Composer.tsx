@@ -74,7 +74,9 @@ function SessionComposer({ id }: { id: string }) {
     }
   }, [text])
 
-  const change = (value: string) => patchUi(id, { text: value })
+  // Any edit the user makes ends history browsing (recall sets the text itself), however the text arrived: keys,
+  // an IME, a drop.
+  const change = (value: string) => patchUi(id, { text: value, browsing: false, recall: null })
 
   const send = async (mode: SendMode) => {
     const current = getUi(id)

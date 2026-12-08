@@ -451,7 +451,8 @@ export class SessionManager {
         command: cmd.command, prefixArgs: cmd.prefixArgs, cwd: meta.cwd, model: meta.model, effort: meta.effort,
         permissionMode: meta.permissionMode, resumeId: meta.claudeSessionId || undefined, baseEnv: { ...process.env, ...cmd.env },
         // Read at each launch, so a session started or woken after a change picks it up.
-        ...this.deps.settings().launch,
+        thinkingSummaries: this.deps.settings().launch.thinkingSummaries,
+        promptSuggestions: this.deps.settings().launch.promptSuggestions,
       }, {
         // Read on every callback, so gate changes apply to running sessions.
         gate: (call) => {

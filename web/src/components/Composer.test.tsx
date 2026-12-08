@@ -75,6 +75,15 @@ describe('Composer message history', () => {
     expect(box().value).toBe('second message!')
   })
 
+  it('text that arrives without a normal keydown (IME, drop) ends browsing too', async () => {
+    show({}, twoSent)
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}')
+    fireEvent.change(box(), { target: { value: 'second message 日本' } })
+    await userEvent.keyboard('{ArrowUp}')
+    expect(box().value).toBe('second message 日本')
+  })
+
   it('Shift alone does not end browsing', async () => {
     show({}, twoSent)
     box().focus()

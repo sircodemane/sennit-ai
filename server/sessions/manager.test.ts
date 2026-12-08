@@ -91,6 +91,15 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(head.argv).toContain('--prompt-suggestions')
   })
 
+  it('passes only the known launch options to Claude, whatever else settings hold', async () => {
+    const h = await setup(['turn.json'])
+    h.settings.launch = { thinkingSummaries: false, promptSuggestions: false, permissionMode: 'plan' } as Settings['launch']
+    const created = await h.manager.create(h.request({ prompt: 'hi' }))
+    await h.stateIs(created.id, 'done_unread')
+    const [head] = await h.transcript(0)
+    expect(head.argv[head.argv.indexOf('--permission-mode') + 1]).toBe('default')
+  })
+
   it('creates a session with a prompt: starting, working, done_unread; viewing makes it idle', async () => {
     const h = await setup(['turn.json'])
     const created = await h.manager.create(h.request({ effort: 'low', permissionMode: 'acceptEdits', prompt: 'Say hi\nplease' }))

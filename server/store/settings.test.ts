@@ -157,6 +157,10 @@ describe('appearance', () => {
     const { launch: _l, ...rest } = defaultSettings();
     expect(validateSettings(rest).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
   });
+  it('keeps only the known launch options', () => {
+    const launch = { thinkingSummaries: true, promptSuggestions: false, permissionMode: 'bypassPermissions', command: 'evil' };
+    expect(validateSettings({ ...defaultSettings(), launch }).launch).toEqual({ thinkingSummaries: true, promptSuggestions: false });
+  });
   it('rejects a launch option that is not true or false', () => {
     expect(() => validateSettings({ ...defaultSettings(), launch: { thinkingSummaries: 'yes', promptSuggestions: false } })).toThrow('launch.thinkingSummaries must be true or false');
     expect(() => validateSettings({ ...defaultSettings(), launch: { thinkingSummaries: false, promptSuggestions: 1 } })).toThrow('launch.promptSuggestions must be true or false');
