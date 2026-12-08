@@ -454,7 +454,10 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     await waitFor(() => h.manager.get(created.id)?.openDecisions === 0, 'decision closed')
     expect(h.events).toContainEqual({ type: 'decision.closed', id: decision.id })
     const reply = await waitFor(async () => (await h.transcript(0)).find((f) => f.type === 'control_response' && f.response?.request_id === 'fake-req-2'), 'answer')
-    expect(reply.response.response).toMatchObject({ behavior: 'deny', message: 'not today' })
+    // Claude is told the user denied it, then given the note; the log keeps the note as written.
+    expect(reply.response.response).toMatchObject({ behavior: 'deny', message: 'The user denied this in Sennit, with this note:\n\nnot today' })
+    const closed = (await h.manager.events(created.id)).find((e) => e.event.type === 'decision.closed')
+    expect(closed?.event).toMatchObject({ outcome: { kind: 'deny', message: 'not today' } })
   })
 
   it('removes a session: stops Claude, withdraws its decisions and deletes its folder', async () => {

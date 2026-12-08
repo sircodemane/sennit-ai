@@ -60,6 +60,7 @@ const SKILL_EVENT = 'PreSkillShellCommand'
 const UNCLEAR = 'Sennit could not read this command with confidence.'
 const ACTION_RANK: Record<string, number> = { allow: 0, ask: 1, block: 2 }
 const DEFAULT_DENY = 'The user denied this in Sennit.'
+const DENY_WITH_NOTE = 'The user denied this in Sennit, with this note:'
 const STDERR_TAIL_CHARS = 2048
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
 const DEFAULT_CONTROL_TIMEOUT_MS = 10_000
@@ -335,7 +336,8 @@ class Connection implements ClaudeConnection {
       response = { behavior: 'allow', updatedInput: d.input, updatedPermissions: answer.alwaysAllow ? d.suggestions : undefined }
       outcome = answer.alwaysAllow ? { kind: 'allow', always: true } : { kind: 'allow' }
     } else if (answer.kind === 'deny') {
-      response = { behavior: 'deny', message: answer.message || DEFAULT_DENY }
+      // Claude reads the message as the tool's error output: say who denied it, or a bare note reads like a failure.
+      response = { behavior: 'deny', message: answer.message ? `${DENY_WITH_NOTE}\n\n${answer.message}` : DEFAULT_DENY }
       // The default text goes to Claude; only the user's own note is recorded.
       outcome = answer.message ? { kind: 'deny', message: answer.message } : { kind: 'deny' }
     } else if (answer.kind === 'answers') {

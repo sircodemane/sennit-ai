@@ -1,8 +1,9 @@
 ---
 title: Claude can't tell that a deny note came from the user
 type: bug
-status: open
+status: done
 found: 2026-12-07, manual check #5, again in a Write gate test
+closed: 2026-12-07, branch fix/deny-note-attribution
 ---
 
 ## What happens
@@ -24,3 +25,7 @@ Claude session 38bac6b1, raw.jsonl 20:15:20Z.
 ## Test first
 
 On a branch. `server/sessions/manager.test.ts:397` expects the bare note and will need updating.
+
+## Fix
+
+A deny with a note now sends Claude "The user denied this in Sennit, with this note:", a blank line, then the note. A deny without a note still sends "The user denied this in Sennit." The decision log keeps the note exactly as the user wrote it, so the closed card shows only the note. Not yet checked against the real Claude: deny with a note in a live session and see whether Claude takes it as the user's instruction.
