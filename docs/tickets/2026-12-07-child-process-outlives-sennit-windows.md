@@ -1,8 +1,9 @@
 ---
 title: A child process outlives Sennit on Windows
 type: bug
-status: open
+status: done
 found: 2026-12-07, manual check "Child processes die"
+closed: 2026-12-08, fix: kill a session's whole process tree with a Windows job object
 ---
 
 ## What happens
@@ -19,6 +20,10 @@ Cause not confirmed; both could apply, and the switchboard result (see Evidence)
 Path: the signal arrived, so shutdown reaches `conn.stop()` (`server/sessions/manager.ts:301`). `stop()` closes stdin and calls `killTree` only if Claude is still running after 3 s (`server/claude/connection.ts:339`).
 
 Probably also affected: deleting a session (`manager.ts:243`), and anything else that goes through `stop()`. A force-killed or crashed server never runs `stop()` at all.
+
+## Cause (confirmed 2026-12-08, spikes/job-object/FINDINGS.md)
+
+Both A and B applied. libuv's own job has SILENT_BREAKAWAY_OK, so what a child starts is outside it, and Git Bash breaks the parent chain that `taskkill /T` follows. Fix: each Claude gets its own kill-on-close Job Object (nothing set to break away), closed when Claude exits or on `stop()`; the Sennit server joins one too, so a crash or `taskkill /F` takes sessions' processes along. On macOS and Linux the group is also killed once Claude has gone.
 
 ## Want
 

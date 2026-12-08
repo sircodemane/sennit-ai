@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import type {
   AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode,
 } from '../../shared/types.ts'
+import { createKillOnCloseJob } from './job-object.ts'
+import type { KillOnCloseJob } from './job-object.ts'
 import { killTree } from './kill-tree.ts'
 import { sanitizeText } from './sanitize.ts'
 import { translateFrame } from './translate.ts'
@@ -178,6 +180,8 @@ class Connection implements ClaudeConnection {
   private readonly launch: ClaudeLaunch
   private readonly deps: Deps
   private readonly child: ChildProcessWithoutNullStreams
+  /** Windows only: kills everything Claude started when closed, even after Claude itself has gone. */
+  private readonly job: KillOnCloseJob | null
   private readonly lines = createLineBuffer((line) => this.onLine(line))
   private resolveExited!: (v: { code: number | null; stderrTail: string }) => void
   private closed = false
@@ -213,6 +217,8 @@ class Connection implements ClaudeConnection {
       env: childEnv(launch.baseEnv ?? process.env),
     })
     this.pid = this.child.pid ?? -1
+    this.job = createKillOnCloseJob()
+    if (this.pid > 0) this.job?.assign(this.pid)
     this.child.stdout.setEncoding('utf8')
     this.child.stderr.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.lines.push(chunk))
@@ -368,7 +374,8 @@ class Connection implements ClaudeConnection {
       clearTimeout(timer)
       if (timedOut && !this.closed) {
         try {
-          await killTree(this.pid)
+          if (this.job) this.job.close() // kills the whole tree; finish() reports the exit
+          else await killTree(this.pid)
         } catch {
           // Nothing more to try (e.g. EPERM); still wait for the exit below.
         }
@@ -598,6 +605,9 @@ class Connection implements ClaudeConnection {
     clearTimeout(this.exitTimer)
     this.lines.end()
     this.closed = true
+    // Claude is gone; whatever it left behind goes too. Windows: close the job. Elsewhere the group outlives its leader.
+    if (this.job) this.job.close()
+    else if (process.platform !== 'win32') void killTree(this.pid).catch(() => {})
     this.failStartup('exited', exitedMessage) // no-op once start-up has settled
     const stderrTail = sanitizeText(this.stderr).slice(-STDERR_TAIL_CHARS)
     for (const p of this.pending.values()) p.reject(new Error('session not running'))

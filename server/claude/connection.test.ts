@@ -601,7 +601,8 @@ describe('startClaude', () => {
         expect(exit).not.toBeNull()
         expect(exit!.code).toBe(7)
         expect(Date.now() - t0).toBeLessThan(5000)
-        expect(pidAlive(grandchild)).toBe(true) // the stream holder is still running: 'close' could not have fired
+        expect(Date.now() - t0).toBeGreaterThan(1500) // 'close' could not fire while the grandchild held the streams: this was the 2 s timer
+        await waitFor(() => !pidAlive(grandchild), 'grandchild cleaned up once Claude is gone', 5000) // finish() now kills what Claude left
         expect(events[events.length - 1]).toMatchObject({ type: 'session.exited', code: 7 })
         expect(events.filter((e) => e.type === 'session.exited')).toHaveLength(1)
         expect(() => conn.send('m2', 'x', 'next')).toThrow('session not running')
@@ -641,4 +642,20 @@ describe('startClaude', () => {
     expect(s.events[s.events.length - 1]).toMatchObject({ type: 'session.exited', reason: 'stopped' })
     await s.conn.stop()
   }, 10_000)
+})
+
+describe('process cleanup', () => {
+  const isAlive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+  let leftover: number | undefined
+  afterEach(() => {
+    if (leftover !== undefined) { try { process.kill(leftover) } catch { /* gone */ } }
+    leftover = undefined
+  })
+  it('stop() leaves nothing behind when Claude exits promptly but left a grandchild', async () => {
+    const { conn, transcript } = await start('grandchild.json')
+    const gpid = await waitFor(async () => (await transcript()).find((f) => f.grandchildPid)?.grandchildPid)
+    leftover = gpid
+    await conn.stop(500)
+    await waitFor(() => !isAlive(gpid), 'grandchild gone', 5000)
+  })
 })

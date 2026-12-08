@@ -22,9 +22,12 @@
 //   { await: name }                    wait for the response to a named request
 //   { cancel: name }                   send control_cancel_request for a named request
 //   { sleep: ms } { stderr: text } { exit: code }
+//   { grandchild: { ms } }             spawn a detached, unref'd node process that sleeps `ms` (stdio ignored) and record
+//        { grandchildPid } in the transcript; it outlives the fake, to test that the host cleans up the tree
 // After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
 // stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
 // sleep/stderr/exit steps (a real CLI keeps running after the host closes stdin).
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import readline from 'node:readline'
 import { randomUUID } from 'node:crypto'
@@ -170,7 +173,11 @@ async function runSteps() {
       emit({ type: 'command_lifecycle', command_uuid: lastUserUuid, state: step.lifecycle })
     } else if (step.cancel) write({ type: 'control_cancel_request', request_id: requestId(step.cancel) })
     else if (step.sleep !== undefined) await new Promise((r) => setTimeout(r, step.sleep))
-    else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')
+    else if (step.grandchild) {
+      const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: true, stdio: 'ignore' })
+      g.unref()
+      record({ grandchildPid: g.pid })
+    } else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')
     else if (step.exit !== undefined) {
       // Flush stderr and stdout first: pipes are asynchronous on macOS, and exit() would drop queued text.
       return process.stderr.write('', () => process.stdout.write('', () => process.exit(step.exit)))
