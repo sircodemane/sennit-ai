@@ -339,7 +339,7 @@ function apiRoutes(app: App): Route[] {
     route('GET /api/features/:id/spec', async ({ params: [id], query }) => {
       feature(id)
       const raw = query.get('version')
-      if (raw !== null && !/^[1-9]d*$/.test(raw)) throw bad('version must be a positive whole number.')
+      if (raw !== null && !/^[1-9]\d*$/.test(raw)) throw bad('version must be a positive whole number.')
       const spec = await app.workflow.spec(id, raw === null ? undefined : Number(raw))
       if (!spec) throw new HttpError(404, 'No spec yet.')
       return spec

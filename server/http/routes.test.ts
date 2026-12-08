@@ -263,6 +263,8 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(await s.api('GET', '/api/features/f1/spec')).toMatchObject({ status: 404, body: { error: 'No spec yet.' } })
     await s.api('GET', '/api/features/f1/spec?version=2')
     expect(s.workflow.calls.at(-1)).toEqual({ method: 'spec', args: ['f1', 2] })
+    expect(await s.api('GET', '/api/features/f1/spec?version=10')).toMatchObject({ status: 404 })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'spec', args: ['f1', 10] })
     for (const v of ['0', 'x', '1.5', '-1', '']) {
       expect(await s.api('GET', `/api/features/f1/spec?version=${v}`), v).toMatchObject({ status: 400, body: { error: 'version must be a positive whole number.' } })
     }

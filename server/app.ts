@@ -106,7 +106,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     inbox,
     hub,
     get workflow() {
-      return runner! // routes only run after the load below
+      if (!runner) throw new Error('Workflow runner is not loaded yet.')
+      return runner
     },
     getSettings: () => settings,
     // The route has validated the body already and broadcasts `settings` after this resolves.
