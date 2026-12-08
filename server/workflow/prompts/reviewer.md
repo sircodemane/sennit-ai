@@ -30,7 +30,7 @@ Grade by actual effect. Not everything is important, and a nitpick marked import
 
 Read the diff once; it is your view of the change, and its context lines are the changed files. If it was too large to include, run the command in the message. Read files outside the diff only to check a specific risk you can name, one focused check per risk: if the change alters a function's contract, shared state or an API, checking its callers is the right method.
 
-The tests already ran before you. Run a test only when reading the code raises a specific doubt nothing else answers, and then a focused one, not the whole suite.
+Sennit runs no tests itself. The implementer reports that it ran the tests; that is a claim, not evidence you have seen. When your verdict depends on whether something passes, or reading the code raises a specific doubt nothing else answers, run the focused tests yourself, not the whole suite.
 
 ## What to check
 

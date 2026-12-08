@@ -34,6 +34,18 @@ describe('briefs', () => {
     const body = text.slice(text.indexOf('\n'))
     expect(body).not.toMatch(/human partner|docs\/superpowers|subagent|superpowers:/i)
   })
+  it('the reviewer brief claims no tests ran before it; it runs focused ones itself when they matter', async () => {
+    const text = await fs.readFile(briefPath('reviewer'), 'utf8')
+    expect(text).not.toMatch(/tests already ran/i)
+    expect(text).toMatch(/The implementer reports that it ran the tests/)
+    expect(text).toMatch(/run the focused tests yourself/)
+  })
+  it('the implementer brief says what a fixer message holds, which has no spec or earlier tasks', async () => {
+    const text = await fs.readFile(briefPath('implementer'), 'utf8')
+    expect(text).toMatch(/If you are fixing a review, the first message gives the task and the review's issues instead, with no spec and no earlier tasks/)
+    const fixer = firstMessage('fixer', { feature, task: { ...task, status: 'fixing' }, review, spec: '# Spec', earlier: [earlier] })
+    expect(fixer).not.toMatch(/## Spec|## Earlier tasks/)
+  })
   it('THIRD_PARTY_NOTICES carries the MIT notice', async () => {
     const text = await fs.readFile('THIRD_PARTY_NOTICES.md', 'utf8')
     expect(text).toMatch(/Copyright \(c\) 2025 Jesse Vincent/)
