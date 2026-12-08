@@ -163,6 +163,7 @@ export class WorkflowRunner {
     // In memory first, so the new session's launch finds its feature; the queue holds its tool calls until it is recorded.
     const e = newEntry(feature, [])
     this.features.set(feature.id, e)
+    let sessionId: string | undefined
     try {
       await this.enqueue(e, async () => {
         await this.store.create(feature, startText)
@@ -171,6 +172,7 @@ export class WorkflowRunner {
           workflow: { featureId: feature.id, role: 'requirements', kind: 'requirements' },
           prompt: firstMessage('requirements', { feature, startText }),
         })
+        sessionId = s.id
         const saved: Feature = {
           ...feature, requirementsSessionId: s.id,
           live: { kind: 'requirements', sessionId: s.id, toolCalled: false, followUpSent: false },
@@ -181,6 +183,7 @@ export class WorkflowRunner {
     } catch (err) {
       e.removed = true
       this.features.delete(feature.id)
+      if (sessionId !== undefined) await this.deps.sessions.remove(sessionId).catch(() => {})
       await this.store.remove(feature).catch(() => {})
       throw err
     }

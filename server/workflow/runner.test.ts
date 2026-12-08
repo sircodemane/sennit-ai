@@ -552,6 +552,22 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect((await runner.create(project.id, 'CSV export')).slug).toBe('csv-export-2')
   })
 
+  it('create removes the requirements session when the feature cannot be saved', async () => {
+    const createSession = fake.create.bind(fake)
+    fake.create = async (req) => {
+      const s = await createSession(req)
+      // Make the next save fail: the feature folder becomes a file.
+      const dir = featureDir(home, project.id, req.workflow!.featureId)
+      await fs.rm(dir, { recursive: true, force: true })
+      await fs.writeFile(dir, 'not a folder')
+      return s
+    }
+    await expect(runner.create(project.id, 'CSV export')).rejects.toThrow()
+    expect(fake.removed).toEqual(['s1'])
+    expect(fake.get('s1')).toBeUndefined()
+    expect(runner.list()).toEqual([])
+  })
+
   it('create removes the feature when its session cannot start', async () => {
     fake.failCreates = 1
     await expect(runner.create(project.id, 'CSV export')).rejects.toThrow('Claude could not start')
