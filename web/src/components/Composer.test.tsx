@@ -133,6 +133,50 @@ describe('Composer message history', () => {
   })
 })
 
+describe('Composer suggestion', () => {
+  const suggested: NormalizedEvent[] = [{ type: 'state', state: 'idle' }, { type: 'suggestion', text: 'write the ticket' }]
+
+  it('shows the suggestion as the placeholder of an empty box in an idle session', () => {
+    show({ state: 'idle' }, suggested)
+    expect(box().placeholder).toBe('write the ticket')
+  })
+
+  it('Tab puts the suggestion in the box', async () => {
+    show({ state: 'idle' }, suggested)
+    box().focus()
+    await userEvent.keyboard('{Tab}')
+    expect(box().value).toBe('write the ticket')
+    expect(document.activeElement).toBe(box())
+  })
+
+  it('Right arrow puts the suggestion in the box', async () => {
+    show({ state: 'idle' }, suggested)
+    box().focus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(box().value).toBe('write the ticket')
+  })
+
+  it('is not shown while a turn runs', () => {
+    show({ state: 'working' }, suggested)
+    expect(box().placeholder).toBe('Message Claude')
+  })
+
+  it('does not replace typed text', async () => {
+    show({ state: 'idle' }, suggested)
+    await userEvent.type(box(), 'my own')
+    await userEvent.keyboard('{ArrowRight}')
+    expect(box().value).toBe('my own')
+  })
+
+  it('is not taken while browsing history', async () => {
+    show({ state: 'idle' }, [{ type: 'user.message', id: 'a', text: 'sent before', mode: 'next' }, ...suggested])
+    box().focus()
+    await userEvent.keyboard('{ArrowUp}{ArrowDown}') // browsing, box empty again
+    await userEvent.keyboard('{ArrowRight}')
+    expect(box().value).toBe('')
+  })
+})
+
 describe('Composer', () => {
   it('renders nothing without a session or when stopped', () => {
     const { container } = render(<Composer />)

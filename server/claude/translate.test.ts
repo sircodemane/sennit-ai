@@ -92,6 +92,13 @@ describe('translateFrame', () => {
     expect(translateFrame({ type: 'system', subtype: 'notification', key: 'k', text: 't', priority: 'low' }))
       .toEqual([{ type: 'notice', level: 'notice', text: 't', key: 'k' }])
   })
+  it('prompt_suggestion -> suggestion; an empty or missing one is dropped', () => {
+    // As 2.1.339 sends it after a turn (FINDINGS #23).
+    expect(translateFrame({ type: 'prompt_suggestion', suggestion: 'open the probe-skill SKILL.md', uuid: 'u', session_id: 's' }))
+      .toEqual([{ type: 'suggestion', text: 'open the probe-skill SKILL.md' }])
+    expect(translateFrame({ type: 'prompt_suggestion', suggestion: '' })).toEqual([])
+    expect(translateFrame({ type: 'prompt_suggestion' })).toEqual([])
+  })
   it('informational -> notice with level', () => {
     expect(translateFrame({ type: 'system', subtype: 'informational', content: 'c', level: 'suggestion' }))
       .toEqual([{ type: 'notice', level: 'suggestion', text: 'c' }])

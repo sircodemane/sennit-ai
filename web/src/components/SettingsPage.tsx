@@ -229,6 +229,18 @@ export function SettingsPage() {
         Show Claude's thinking summaries
       </label>
       <p className={styles.muted}>Applies to sessions started or woken after the change.</p>
+      <label className={`${styles.field} ${styles.check}`}>
+        <input
+          type="checkbox"
+          checked={draft.launch.promptSuggestions}
+          onChange={(e) => edit({ ...draft, launch: { ...draft.launch, promptSuggestions: e.target.checked } })}
+        />
+        Suggest my next message
+      </label>
+      <p className={styles.muted}>
+        After a turn, Claude guesses what you'll send next; Tab or → in the empty message box takes it. Each suggestion
+        is an extra small request on your account. Applies to sessions started or woken after the change.
+      </p>
       </section>
 
       <section className={styles.section}>

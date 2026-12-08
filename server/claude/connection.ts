@@ -135,6 +135,7 @@ export function claudeArgs(launch: ClaudeLaunch): string[] {
   if (launch.effort) args.push('--effort', launch.effort)
   if (launch.resumeId) args.push('--resume', launch.resumeId)
   if (launch.thinkingSummaries) args.push('--settings', JSON.stringify({ showThinkingSummaries: true }))
+  if (launch.promptSuggestions) args.push('--prompt-suggestions')
   return args
 }
 

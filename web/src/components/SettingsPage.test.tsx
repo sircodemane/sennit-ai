@@ -228,9 +228,11 @@ describe('SettingsPage', () => {
     render(<SettingsPage />)
     expect(screen.getAllByText('Applies to sessions started or woken after the change.', { exact: false }).length).toBeGreaterThan(0)
     await userEvent.click(screen.getByLabelText("Show Claude's thinking summaries"))
+    await userEvent.click(screen.getByLabelText('Suggest my next message'))
+    expect(screen.getByText(/Each suggestion is an extra small request on your account\./)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     const [, body] = post.mock.calls[0] as unknown as [string, Settings]
-    expect(body.launch).toEqual({ thinkingSummaries: true, promptSuggestions: false })
+    expect(body.launch).toEqual({ thinkingSummaries: true, promptSuggestions: true })
   })
 
   it('disables the toggle when the browser has no Notification', () => {

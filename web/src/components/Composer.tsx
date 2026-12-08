@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { sentMessages } from '../history.ts'
+import { currentSuggestion } from '../suggestion.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
 import styles from './Composer.module.css'
@@ -49,7 +50,7 @@ export const resetDrafts = (): void => {
 
 function SessionComposer({ id }: { id: string }) {
   const state = useSennit((s) => s.sessions[id]?.state)
-  const { text, sending, error, waking } = useSyncExternalStore(subscribeUi, () => getUi(id))
+  const { text, sending, error, waking, browsing } = useSyncExternalStore(subscribeUi, () => getUi(id))
   const [stopping, setStopping] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
   const events = useSennit((s) => s.events[id])
@@ -59,6 +60,8 @@ function SessionComposer({ id }: { id: string }) {
   const asleep = state === 'asleep'
   /** A turn is running, so Stop shows and Esc stops it. */
   const running = state === 'working' || state === 'needs_you'
+  /** Claude's suggested next message, offered as the placeholder of an empty box between turns. */
+  const suggestion = !running && state !== 'starting' && text === '' && !browsing ? currentSuggestion(events) : null
 
   useLayoutEffect(() => {
     const el = area.current
@@ -136,6 +139,13 @@ function SessionComposer({ id }: { id: string }) {
       }
       return
     }
+    // Tab or Right takes the suggestion shown in the empty box.
+    if ((e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && suggestion !== null) {
+      e.preventDefault()
+      cursorToEnd.current = true
+      patchUi(id, { text: suggestion })
+      return
+    }
     if (plainArrow) {
       if (recall(e.key as 'ArrowUp' | 'ArrowDown')) e.preventDefault()
       return
@@ -154,7 +164,7 @@ function SessionComposer({ id }: { id: string }) {
           aria-label="Message"
           rows={1}
           value={text}
-          placeholder={asleep ? WAKE_PLACEHOLDER : PLACEHOLDER}
+          placeholder={suggestion ?? (asleep ? WAKE_PLACEHOLDER : PLACEHOLDER)}
           onChange={(e) => change(e.target.value)}
           onKeyDown={onKeyDown}
           onMouseDown={endBrowsing}

@@ -81,13 +81,14 @@ const pidAlive = (pid: number) => {
 }
 
 describe('SessionManager', { timeout: 60_000 }, () => {
-  it('launches with the thinking summaries setting when it is on', async () => {
+  it('launches with the thinking summaries and suggestions settings when they are on', async () => {
     const h = await setup(['turn.json'])
-    h.settings.launch = { thinkingSummaries: true, promptSuggestions: false }
+    h.settings.launch = { thinkingSummaries: true, promptSuggestions: true }
     const created = await h.manager.create(h.request({ prompt: 'hi' }))
     await h.stateIs(created.id, 'done_unread')
     const [head] = await h.transcript(0)
     expect(head.argv).toContain('{"showThinkingSummaries":true}')
+    expect(head.argv).toContain('--prompt-suggestions')
   })
 
   it('creates a session with a prompt: starting, working, done_unread; viewing makes it idle', async () => {

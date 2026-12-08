@@ -145,6 +145,8 @@ describe('startClaude', () => {
     const base: ClaudeLaunch = { command: 'claude', cwd: '/a', model: 'haiku', permissionMode: 'default' }
     expect(claudeArgs(base)).not.toContain('--settings')
     expect(claudeArgs({ ...base, thinkingSummaries: true }).slice(-2)).toEqual(['--settings', '{"showThinkingSummaries":true}'])
+    expect(claudeArgs(base)).not.toContain('--prompt-suggestions')
+    expect(claudeArgs({ ...base, promptSuggestions: true })).toContain('--prompt-suggestions')
   })
 
   it('passes --resume and --effort and the session environment', async () => {

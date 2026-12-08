@@ -25,6 +25,8 @@ export type NormalizedEvent =
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }
   /** The text of a skill Claude loaded with its Skill tool. It follows that call's result and does not name it. */
   | { type: 'skill.loaded'; text: string }
+  /** Claude's guess at your next message, sent after a turn when prompt suggestions are on. */
+  | { type: 'suggestion'; text: string }
   | { type: 'turn.done'; ok: boolean; error?: string; costUsd?: number; durationMs?: number; /** Ended by a stop the user asked for. */ stopped?: true }
   | { type: 'session.exited'; code: number | null; reason: string }
 

@@ -29,6 +29,7 @@ function translate(f: Frame): Event[] {
     case 'assistant': return translateAssistant(f)
     case 'user': return translateUser(f)
     case 'result': return translateResult(f)
+    case 'prompt_suggestion': return str(f.suggestion) && f.suggestion.trim() ? [{ type: 'suggestion', text: sanitizeText(f.suggestion) }] : []
     default: return []
   }
 }

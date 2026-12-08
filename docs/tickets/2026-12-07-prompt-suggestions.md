@@ -1,8 +1,9 @@
 ---
 title: Offer Claude's suggested next message in the message box
 type: feature
-status: open
+status: done
 found: 2026-12-07, raised by the user (the CLI shows a muted suggested reply after a turn)
+closed: 2026-12-08, feat: offer Claude's suggested next message, behind a setting
 ---
 
 ## Now
