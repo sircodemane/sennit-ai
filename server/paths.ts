@@ -28,3 +28,11 @@ export function samePath(
   };
   return norm(a) === norm(b);
 }
+
+export function featureDir(home: string, projectId: string, featureId: string): string {
+  return path.join(home, 'projects', projectId, 'features', featureId);
+}
+
+export function worktreeDir(home: string, projectId: string, slug: string): string {
+  return path.join(home, 'worktrees', projectId, slug);
+}
