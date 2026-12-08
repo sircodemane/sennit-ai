@@ -12,6 +12,12 @@ describe('built-in workflow gates', () => {
     expect(evaluateGate(call('Edit'), rulesFor([], [], 'implementer')).action).toBe('allow')
     for (const role of ['requirements', 'planning', 'reviewer'] as const) expect(evaluateGate(call('Write'), rulesFor([], [], role)).action).toBe('block')
   })
+  it('a personal Skill block still yields the built-in reason', () => {
+    const personal: GateRule[] = [{ id: 'mine', tool: 'Skill', action: 'block' }]
+    const r = evaluateGate(call('Skill'), rulesFor(personal, [], 'implementer'))
+    expect(r.action).toBe('block')
+    expect(JSON.stringify(r)).toContain('Follow your Sennit brief')
+  })
   it('a project rule cannot replace a built-in rule', () => {
     const project: GateRule[] = [{ id: 'p', tool: 'Skill', action: 'allow' }]
     expect(evaluateGate(call('Skill'), rulesFor([], project, 'planning')).action).toBe('block')

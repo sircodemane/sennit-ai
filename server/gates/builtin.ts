@@ -19,7 +19,7 @@ export function builtinRules(role: WorkflowRole | undefined): GateRule[] {
   return READ_ONLY_ROLES.has(role) ? [{ ...SKILL_RULE }, { ...FILES_RULE }] : [{ ...SKILL_RULE }]
 }
 
-/** The person's rules, then the built-ins; appended after overrides so none can replace them. */
+/** The built-ins first, then the person's rules: on a tie the first match wins, so a built-in's reason is the one Claude sees. */
 export function rulesFor(personal: GateRule[], project: GateRule[], role: WorkflowRole | undefined): GateRule[] {
-  return [...effectiveRules(personal, project), ...builtinRules(role)]
+  return [...builtinRules(role), ...effectiveRules(personal, project)]
 }

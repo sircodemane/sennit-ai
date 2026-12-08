@@ -92,8 +92,8 @@ it('knows the files group', () => {
 - Produces (in `job-object.ts`):
   - `export type KillOnCloseJob = { assign(pid: number): boolean; close(): void }`
   - `export function createKillOnCloseJob(): KillOnCloseJob | null` — `null` on non-Windows or when koffi/kernel32 can't load (logs one `console.warn` the first time, naming the reason).
-  - `export function putSelfInKillOnCloseJob(): boolean` — assigns `process.pid` to a job whose handle is kept for the process's life.
-- Fake Claude step: `{ grandchild: { ms: number } }` spawns `process.execPath -e "setTimeout(()=>{}, ms)"` with `detached: true, stdio: 'ignore'`, `unref()`s it, and records `{ grandchildPid }` in the transcript.
+  - ~~`export function putSelfInKillOnCloseJob(): boolean`~~ (dropped during review: it captured the browser; see spec)
+- Fake Claude step: `{ grandchild: { ms: number } }` spawns `process.execPath -e "setTimeout(()=>{}, ms)"` with `detached: process.platform === 'win32', stdio: 'ignore'`, `unref()`s it, and records `{ grandchildPid }` in the transcript.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -138,7 +138,7 @@ it('stop() leaves nothing behind when Claude exits promptly but left a grandchil
   - `npm install koffi` (commit the lock file).
   - `job-object.ts`: lift the bindings and struct layout from `spikes/job-object/FINDINGS.md` ("kernel32 calls") — `CreateJobObjectW`, `SetInformationJobObject` with `JobObjectExtendedLimitInformation` (9) and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (0x2000) only, `OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE)`, `AssignProcessToJobObject`, `CloseHandle`. Load koffi with a dynamic `import()` inside a try, only when `process.platform === 'win32'`. Check every return value; `close()` is idempotent.
   - `connection.ts`: right after `spawn`, `this.job = createKillOnCloseJob(); this.job?.assign(this.pid)`. In `finish()` (Claude has exited, for any reason) call `this.job?.close()`. In `stop()`, on Windows with a job, skip `killTree` and close the job after the grace period instead; without a job, keep `killTree`. On macOS/Linux, also call `killTree(this.pid)` in `finish()` (the group outlives its leader; `process.kill(-pid)` still reaches it) — this is the ticket's case A.
-  - `cli.ts` `main`: call `putSelfInKillOnCloseJob()` before the server starts any session.
+  - ~~`cli.ts` `main`: call `putSelfInKillOnCloseJob()` before the server starts any session.~~ (dropped during review: it captured the browser; see spec)
 
 - [ ] **Step 4: Run the tests** → PASS on this machine (Windows). Run the full suite `npm test` → all pass.
 

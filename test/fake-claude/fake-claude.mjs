@@ -181,7 +181,7 @@ async function runSteps() {
       const id = sendRequest({ subtype: 'mcp_message', server_name: step.server ?? 'sennit', message }, step.as)
       if (!step.as) await waitResponse(id)
     } else if (step.grandchild) {
-      const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: true, stdio: 'ignore' })
+      const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: process.platform === 'win32', stdio: 'ignore' }) // win32: leave libuv's job; POSIX: stay in Claude's process group so killTree(-pid) reaches it
       g.unref()
       record({ grandchildPid: g.pid })
     } else if (step.stderr !== undefined) process.stderr.write(String(step.stderr) + '\n')

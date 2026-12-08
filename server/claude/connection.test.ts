@@ -615,7 +615,7 @@ describe('startClaude', () => {
       // On 'die' the child starts a grandchild that inherits stdout/stderr (so 'close' never comes), prints its pid, exits 7.
       const script = `${INIT_REPLY}
         function onLine(l) {
-          const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true })
+          const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform === 'win32' /* POSIX: stay in the process group killTree signals */ })
           process.stdout.write(JSON.stringify({ type: 'system', subtype: 'informational', content: 'grandchild ' + g.pid, level: 'info' }) + '\\n', () => process.exit(7))
         }`
       const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }

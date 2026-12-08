@@ -158,6 +158,7 @@ export function claudeArgs(launch: ClaudeLaunch): string[] {
   if (launch.thinkingSummaries) args.push('--settings', JSON.stringify({ showThinkingSummaries: true }))
   if (launch.promptSuggestions) args.push('--prompt-suggestions')
   if (launch.briefFile) args.push('--append-system-prompt-file', launch.briefFile)
+  // Keep last: --allowedTools is variadic in the CLI and would swallow any flag placed after it.
   if (launch.allowedTools?.length) args.push('--allowedTools', launch.allowedTools.join(','))
   return args
 }
@@ -241,7 +242,7 @@ class Connection implements ClaudeConnection {
     this.job = (deps.createJob ?? createKillOnCloseJob)()
     if (this.job && !(this.pid > 0 && this.job.assign(this.pid))) {
       // Not in the job, so closing it would kill nothing: use killTree instead.
-      console.warn(`Sennit: could not put Claude (pid ${this.pid}) in a job object; using taskkill for cleanup.`)
+      if (this.pid > 0) console.warn(`Sennit: could not put Claude (pid ${this.pid}) in a job object; using taskkill for cleanup.`)
       this.job.close()
       this.job = null
     }
@@ -521,6 +522,10 @@ class Connection implements ClaudeConnection {
   private onMcpMessage(requestId: string, req: Obj): void {
     const host = this.deps.tools
     const msg = req.message
+    if (host && req.server_name === SENNIT_SERVER && !isObj(msg)) {
+      this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: 'Malformed MCP message for server sennit' } })
+      return
+    }
     if (!host || req.server_name !== SENNIT_SERVER || !isObj(msg)) {
       this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: `Sennit has no MCP server ${sanitizeText(String(req.server_name))}` } })
       return
