@@ -38,7 +38,7 @@ Proposed by Claude:
 
 Not part of this:
 
-- The server still passes empty thoughts through; its only change is the launch flag for the summaries setting (see Notes). Approach B, also dropping them in `translate.ts`, was considered and rejected: old sessions need the web filter anyway, so it would be two places doing one job).
+- The server still passes empty thoughts through; its only change is the launch flag for the summaries setting (see Notes). Approach B, also dropping them in `translate.ts`, was considered and rejected: old sessions need the web filter anyway, so it would be two places doing one job.
 - The "Thinking…" activity line is unaffected: it is derived from tool calls and state, not thinking events (`web/src/activity.ts:31`, `server/sessions/manager.ts:358`).
 
 ## Evidence
