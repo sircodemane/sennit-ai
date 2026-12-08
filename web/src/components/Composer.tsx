@@ -3,10 +3,14 @@ import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { useSennit } from '../store.ts'
 import { buildTimeline } from '../timeline.ts'
+import { Button } from '../ui/Button.tsx'
+import { Chip } from '../ui/Chip.tsx'
+import styles from './Composer.module.css'
 
 type SendMode = 'next' | 'now' | 'later'
 
 const CHIP_CHARS = 40
+const PLACEHOLDER = 'Message Claude'
 const WAKE_PLACEHOLDER = 'Send a message to wake this session'
 
 /** Per-session composer state. Lives outside the component so a remount (switching streams) keeps it. Lost on reload. */
@@ -72,17 +76,17 @@ function QueuedChips({ sessionId }: { sessionId: string }) {
   }
 
   return (
-    <div className="composer-chips">
+    <div className={styles.chips}>
       {queued.map((q) => (
-        <span key={q.id} className="chip">
+        <Chip key={q.id}>
           <span title={q.text}>{chipLabel(q.text)}</span>
           <button type="button" aria-label={`Cancel queued message: ${chipLabel(q.text)}`} disabled={cancelling.has(q.id)} onClick={() => void cancel(q.id)}>
             ×
           </button>
-        </span>
+        </Chip>
       ))}
       {error !== null && (
-        <span className="error-text small" role="alert">
+        <span className={styles.error} role="alert">
           {error}
         </span>
       )}
@@ -119,12 +123,12 @@ function SendMenu({ disabled, onPick }: { disabled: boolean; onPick: (mode: Send
   }
 
   return (
-    <span className="send-menu" ref={root} onKeyDown={onKeyDown}>
-      <button ref={toggle} type="button" aria-label="More send options" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+    <span className={styles.menu} ref={root} onKeyDown={onKeyDown}>
+      <Button ref={toggle} variant="plain" aria-label="More send options" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         ⋯
-      </button>
+      </Button>
       {open && (
-        <div role="menu" className="send-menu-popover">
+        <div role="menu" className={styles.popover}>
           <button type="button" role="menuitem" onClick={() => pick('now')}>
             Interrupt and send
           </button>
@@ -192,31 +196,31 @@ function SessionComposer({ id }: { id: string }) {
 
   const empty = text.trim() === ''
   return (
-    <div className="composer">
+    <div className={styles.composer}>
       <QueuedChips sessionId={id} />
-      <div className="composer-row">
+      <div className={styles.box}>
         <textarea
           ref={area}
           aria-label="Message"
           rows={1}
           value={text}
-          placeholder={asleep ? WAKE_PLACEHOLDER : 'Message'}
+          placeholder={asleep ? WAKE_PLACEHOLDER : PLACEHOLDER}
           onChange={(e) => change(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <button type="button" onClick={() => void send('next')} disabled={empty || sending}>
+        <Button variant="primary" onClick={() => void send('next')} disabled={empty || sending}>
           Send
-        </button>
+        </Button>
         <SendMenu disabled={empty || sending} onPick={(mode) => void send(mode)} />
         {(state === 'working' || state === 'needs_you') && (
-          <button type="button" onClick={() => void stop()} disabled={stopping}>
+          <Button onClick={() => void stop()} disabled={stopping}>
             Stop
-          </button>
+          </Button>
         )}
       </div>
-      {waking && asleep && <div className="muted small">waking up…</div>}
+      {waking && asleep && <div className={styles.note}>waking up…</div>}
       {error !== null && (
-        <div className="error-text small" role="alert">
+        <div className={styles.error} role="alert">
           {error}
         </div>
       )}

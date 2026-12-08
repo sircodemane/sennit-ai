@@ -190,6 +190,11 @@ describe('Composer', () => {
     expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/cancel-message', { messageId: 'u1' })
   })
 
+  it('has the Message Claude placeholder', () => {
+    show()
+    expect(box().placeholder).toBe('Message Claude')
+  })
+
   it('asleep: placeholder, then "waking up…" until the state changes', async () => {
     show({ state: 'asleep' })
     expect(box().placeholder).toBe('Send a message to wake this session')

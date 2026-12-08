@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
 import { get } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
+import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
@@ -28,9 +29,39 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Conversation', () => {
-  it('asks to pick a stream when none is selected', () => {
+  it('says what to do with no session selected', () => {
     render(<Conversation />)
-    expect(screen.getByText('Pick a stream on the left, or start a new session.')).toBeTruthy()
+    expect(screen.getByText('Pick a session on the left, or start a new one.')).toBeTruthy()
+  })
+
+  it('shows model display name, effort and branch chips', () => {
+    useSennit.setState({
+      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' } },
+    })
+    show([], { model: 'opus', effort: 'high', branch: 'fix/x' })
+    expect(screen.getByText('Opus 5.5')).toBeTruthy()
+    expect(screen.getByText('high effort')).toBeTruthy()
+    expect(screen.getByText('fix/x')).toBeTruthy()
+  })
+
+  it('shows "default effort" and no branch chip when neither is known', () => {
+    show([], { model: 'opus' })
+    expect(screen.getByText('default effort')).toBeTruthy()
+    expect(screen.queryByTitle('Branch')).toBeNull()
+  })
+
+  it('keeps the message box after the status text while loading and when empty', async () => {
+    let resolve!: (v: EventEnvelope[]) => void
+    mockGet.mockReturnValue(new Promise((r) => (resolve = r)))
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1' })
+    render(<Conversation><Composer /></Conversation>)
+    const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const loading = await screen.findByText('Loading…')
+    expect(follows(loading, screen.getByRole('textbox', { name: 'Message' }))).toBe(true)
+    resolve([])
+    const empty = await screen.findByText('Nothing here yet')
+    expect(screen.getByText('Send a message to start this session.')).toBeTruthy()
+    expect(follows(empty, screen.getByRole('textbox', { name: 'Message' }))).toBe(true)
   })
 
   it('renders a Bash row as Bash(command) and expands it on click', async () => {
@@ -108,7 +139,7 @@ describe('Conversation', () => {
   it('shows the header with model and background task count', () => {
     show([{ type: 'background', tasks: [{ id: '1', description: 'a' }, { id: '2', description: 'b' }] }])
     expect(screen.getByText('My session')).toBeTruthy()
-    expect(screen.getByText(/opus/)).toBeTruthy()
+    expect(screen.getByText('opus')).toBeTruthy()
     expect(screen.getByText('2 background tasks')).toBeTruthy()
   })
 
@@ -127,15 +158,15 @@ describe('Conversation', () => {
     expect(screen.getByText('Answered or withdrawn')).toBeTruthy()
   })
 
-  it('shows Loading… while the load is in flight and "No messages yet." once loaded empty', async () => {
+  it('shows Loading… while the load is in flight and "Nothing here yet" once loaded empty', async () => {
     let resolve!: (v: EventEnvelope[]) => void
     mockGet.mockReturnValue(new Promise((r) => (resolve = r)))
     useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1' })
     render(<Conversation />)
     expect(await screen.findByText('Loading…')).toBeTruthy()
-    expect(screen.queryByText('No messages yet.')).toBeNull()
+    expect(screen.queryByText('Nothing here yet')).toBeNull()
     resolve([])
-    expect(await screen.findByText('No messages yet.')).toBeTruthy()
+    expect(await screen.findByText('Nothing here yet')).toBeTruthy()
     expect(screen.queryByText('Loading…')).toBeNull()
   })
 

@@ -6,6 +6,10 @@ import { useSennit } from '../store.ts'
 import { buildTimeline } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
+import { modelLabel, effortLabel } from '../sessionLabels.ts'
+import { Button } from '../ui/Button.tsx'
+import { Chip } from '../ui/Chip.tsx'
+import styles from './Conversation.module.css'
 import { Item } from './Item.tsx'
 
 /** How close to the bottom (px) still counts as "at the bottom" for sticking. */
@@ -66,15 +70,15 @@ function Timeline({ items }: { items: TimelineItem[] }) {
   }
 
   return (
-    <div className="conversation-body">
-      <div className="conversation-scroll" ref={scroller} onScroll={onScroll}>
-        <div style={{ height: total, position: 'relative' }}>
+    <div className={styles.body}>
+      <div className={styles.scroll} ref={scroller} onScroll={onScroll}>
+        <div className={styles.column} style={{ height: total }}>
           {virtualizer.getVirtualItems().map((v) => (
             <div
               key={v.key}
               data-index={v.index}
               ref={virtualizer.measureElement}
-              className="timeline-row"
+              className={styles.row}
               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${v.start}px)` }}
             >
               <Item item={items[v.index]!} />
@@ -83,9 +87,9 @@ function Timeline({ items }: { items: TimelineItem[] }) {
         </div>
       </div>
       {away && (
-        <button type="button" className="jump-latest" onClick={jump}>
+        <Button className={styles.jump} onClick={jump}>
           Jump to latest
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -95,40 +99,54 @@ function Timeline({ items }: { items: TimelineItem[] }) {
 export function Conversation({ children }: { children?: ReactNode }) {
   const id = useSennit((s) => s.selectedSessionId)
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
+  const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
   const background = useMemo(() => (events ? latestBackgroundCount(events) : 0), [events])
   const items = useMemo(() => (events ? buildTimeline(events) : []), [events])
 
   if (id === null || !session) {
     return (
-      <main className="chat conversation" aria-label="Conversation">
-        <p className="muted">Pick a stream on the left, or start a new session.</p>
+      <main className={styles.conversation} aria-label="Conversation">
+        <div className={styles.body}>
+          <div className={styles.status}>Pick a session on the left, or start a new one.</div>
+        </div>
+        {children}
       </main>
     )
   }
 
   return (
-    <main className="chat conversation" aria-label="Conversation">
-      <div className="chat-header">
-        <span>{session.title}</span>
-        <span className="muted small"> {session.model}</span>
-        {background > 0 && <span className="muted small"> {`${background} background ${background === 1 ? 'task' : 'tasks'}`}</span>}
-        {session.error && <div className="error-text small">{session.error}</div>}
+    <main className={styles.conversation} aria-label="Conversation">
+      <div className={styles.header}>
+        <div className={styles.title}>{session.title}</div>
+        <div className={styles.chips}>
+          <Chip>{modelLabel(session.model, models)}</Chip>
+          <Chip>{effortLabel(session.effort)}</Chip>
+          {session.branch && (
+            <Chip mono title="Branch">
+              {session.branch}
+            </Chip>
+          )}
+          {background > 0 && <Chip>{`${background} background ${background === 1 ? 'task' : 'tasks'}`}</Chip>}
+        </div>
+        {session.error && <div className={styles.error}>{session.error}</div>}
       </div>
       {error !== null ? (
-        <div className="conversation-body" role="alert">
-          <p className="error-text">{error}</p>
-          <button type="button" onClick={retry}>
-            Try again
-          </button>
+        <div className={styles.status} role="alert">
+          <p className={styles.errorText}>{error}</p>
+          <Button onClick={retry}>Try again</Button>
         </div>
       ) : events === undefined || loading ? (
-        <p className="muted">Loading…</p>
+        <div className={styles.status}>Loading…</div>
       ) : items.length === 0 ? (
-        <p className="muted">No messages yet.</p>
+        <div className={styles.status}>
+          <div className={styles.statusTitle}>Nothing here yet</div>
+          <div>Send a message to start this session.</div>
+        </div>
       ) : (
         <Timeline key={id} items={items} />
       )}
+      {/* The activity line (Task 11) goes here, between the timeline and the message box. */}
       {children}
     </main>
   )
