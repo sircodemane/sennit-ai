@@ -2,9 +2,10 @@ import { memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
+import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
 
-const remarkPlugins = [remarkGfm]
+const remarkPlugins = [remarkGfm, remarkBreaks]
 const rehypePlugins: [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }][] = [
   [rehypeHighlight, { detect: false, ignoreMissing: true }],
 ]

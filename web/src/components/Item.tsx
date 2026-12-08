@@ -1,21 +1,33 @@
+import { formatDuration } from '../format.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { ActionRow } from './ActionRow.tsx'
 import { InlineDecision } from './DecisionCard.tsx'
+import styles from './Item.module.css'
 import { Markdown } from './Markdown.tsx'
 import { NoticeBanner } from './NoticeBanner.tsx'
 
 /** One timeline entry, whatever its kind. Action rows render their children through this too. */
 export function Item({ item }: { item: TimelineItem }) {
   switch (item.kind) {
-    case 'user':
-      return <div className="user-message">{item.text}</div>
+    case 'user': {
+      // Only a message that never started is "never sent"; one that ran and was interrupted looks sent.
+      const neverSent = item.queue === 'cancelled' && !item.started
+      return (
+        <div className={styles.user}>
+          <div className={styles.bubble} data-cancelled={neverSent ? 'true' : undefined}>
+            {item.text}
+          </div>
+          {neverSent && <div className={styles.cancelledNote}>Cancelled, never sent</div>}
+        </div>
+      )
+    }
     case 'text':
       return <Markdown text={item.text} />
     case 'thinking':
       return (
-        <details className="thinking">
+        <details className={styles.thinking}>
           <summary>Thinking</summary>
-          <div className="thinking-text">{item.text}</div>
+          <div className={styles.thinkingText}>{item.text}</div>
         </details>
       )
     case 'action':
@@ -25,6 +37,10 @@ export function Item({ item }: { item: TimelineItem }) {
     case 'decision':
       return <InlineDecision decisionId={item.decisionId} />
     case 'turn':
-      return item.ok ? <hr className="turn-end" /> : <div className="turn-end turn-failed error-text">Turn failed{item.error ? `: ${item.error}` : ''}</div>
+      return item.ok ? (
+        <div className={styles.turnEnd}>{item.durationMs !== undefined ? `Finished in ${formatDuration(item.durationMs)}` : 'Finished'}</div>
+      ) : (
+        <div className={`${styles.turnEnd} ${styles.turnFailed}`}>{`Turn failed${item.error ? `: ${item.error}` : ''}`}</div>
+      )
   }
 }

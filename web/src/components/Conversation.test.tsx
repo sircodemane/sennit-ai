@@ -64,12 +64,12 @@ describe('Conversation', () => {
     expect(follows(empty, screen.getByRole('textbox', { name: 'Message' }))).toBe(true)
   })
 
-  it('renders a Bash row as Bash(command) and expands it on click', async () => {
+  it('renders a Bash row with its command and expands it on click', async () => {
     show([
       { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'git status' } },
       { type: 'tool.result', id: 't1', ok: true, content: 'On branch main' },
     ])
-    const row = screen.getByRole('button', { name: /Bash\(git status\)/ })
+    const row = screen.getByRole('button', { name: /Bash git status/ })
     expect(screen.queryByText('On branch main')).toBeNull()
     await userEvent.click(row)
     expect(screen.getByText('On branch main')).toBeTruthy()
@@ -80,7 +80,7 @@ describe('Conversation', () => {
       { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'x' } },
       { type: 'tool.result', id: 't1', ok: false, content: 'nope', truncated: true },
     ])
-    await userEvent.click(screen.getByRole('button', { name: /Bash\(x\)/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Bash x/ }))
     expect(screen.getByText('Error')).toBeTruthy()
     expect(screen.getByText(/truncated/)).toBeTruthy()
   })
@@ -91,8 +91,8 @@ describe('Conversation', () => {
       { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'x.ts' }, parentToolUseId: 'a' },
       { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'completed', summary: 'all done' },
     ])
-    expect(screen.getByRole('button', { name: /Agent\(dig\)/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Read\(x\.ts\)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Agent dig/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Read x.ts/ })).toBeTruthy()
     expect(screen.getByText(/completed/)).toBeTruthy()
     expect(screen.getByText(/all done/)).toBeTruthy()
   })
@@ -100,7 +100,7 @@ describe('Conversation', () => {
   it('truncates long summaries and keeps the full text in the title', () => {
     const cmd = 'echo ' + 'a'.repeat(200)
     show([{ type: 'tool.call', id: 't1', name: 'Bash', input: { command: cmd } }])
-    const row = screen.getByRole('button', { name: /Bash\(echo/ })
+    const row = screen.getByRole('button', { name: /Bash echo/ })
     expect(row.textContent).toContain('…')
     expect(row.textContent!.length).toBeLessThan(120)
     expect(row.getAttribute('title')).toBe(cmd)
@@ -108,7 +108,7 @@ describe('Conversation', () => {
 
   it('renders a notice as a banner', () => {
     show([{ type: 'notice', level: 'warning', text: 'Rate limited' }])
-    expect(screen.getByText('Rate limited').closest('.notice')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Rate limited')
   })
 
   it('highlights code blocks and never renders raw HTML', () => {
@@ -172,7 +172,7 @@ describe('Conversation', () => {
 
   it('renders a self-parented action without recursing forever', () => {
     show([{ type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'a' }])
-    expect(screen.getAllByRole('button', { name: /Agent\(/ })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^Agent/ })).toHaveLength(1)
   })
 
   it('shows the load error with a working Try again', async () => {
@@ -183,5 +183,57 @@ describe('Conversation', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.queryByText(/boom/)).toBeNull())
+  })
+
+  it('marks a message cancelled before it started', () => {
+    show([
+      { type: 'user.message', id: 'm1', text: 'never ran', mode: 'later' },
+      { type: 'user.queue', id: 'm1', queue: 'cancelled' },
+    ])
+    expect(screen.getByText('Cancelled, never sent')).toBeTruthy()
+    expect(screen.getByText('never ran').getAttribute('data-cancelled')).toBe('true')
+  })
+
+  it('shows a message cancelled after it ran as sent', () => {
+    show([
+      { type: 'user.message', id: 'm1', text: 'did run', mode: 'later' },
+      { type: 'user.queue', id: 'm1', queue: 'started' },
+      { type: 'user.queue', id: 'm1', queue: 'cancelled' },
+    ])
+    expect(screen.queryByText('Cancelled, never sent')).toBeNull()
+    expect(screen.getByText('did run').getAttribute('data-cancelled')).toBeNull()
+  })
+
+  it('keeps single newlines as line breaks', () => {
+    const { container } = show([{ type: 'assistant.text', id: 'u:0', text: 'Fixed. Changes:\n– one\n– two' }])
+    expect(container.querySelectorAll('p br')).toHaveLength(2)
+  })
+
+  it('ends a turn with its duration', () => {
+    show([{ type: 'turn.done', ok: true, durationMs: 128000 }])
+    expect(screen.getByText('Finished in 2m 08s')).toBeTruthy()
+  })
+
+  it('ends an old turn without a duration as Finished', () => {
+    show([{ type: 'turn.done', ok: true }])
+    expect(screen.getByText('Finished')).toBeTruthy()
+  })
+
+  it('shows a failed turn', () => {
+    show([{ type: 'turn.done', ok: false, error: 'boom' }])
+    expect(screen.getByText('Turn failed: boom')).toBeTruthy()
+  })
+
+  it('labels a notice in sentence case', () => {
+    show([{ type: 'notice', level: 'warning', text: 'Rate limited' }])
+    expect(screen.getByText('Warning')).toBeTruthy()
+  })
+
+  it('shows a failed tool result as a label on the row', () => {
+    show([
+      { type: 'tool.call', id: 't1', name: 'Bash', input: { command: 'x' } },
+      { type: 'tool.result', id: 't1', ok: false, content: 'nope' },
+    ])
+    expect(screen.getByText('failed')).toBeTruthy()
   })
 })

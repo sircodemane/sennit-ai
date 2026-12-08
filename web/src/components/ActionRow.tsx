@@ -1,25 +1,43 @@
 import { useState } from 'react'
 import { actionSummary } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
+import styles from './ActionRow.module.css'
 // ActionRow and Item import each other on purpose: both only reference the other inside render functions, never at
 // module load, and buildTimeline guarantees the children tree is finite.
 import { Item } from './Item.tsx'
 
-type ActionItem = Extract<TimelineItem, { kind: 'action' }>
+export type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 
 const SUMMARY_MAX = 80
 const RESULT_LINES = 200
 
 const clip = (s: string) => (s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX - 1)}…` : s)
 
-/** Plain preformatted text, cut to the first lines until "Show all". */
-function CappedText({ text, className }: { text: string; className?: string }) {
+/** The short result shown at the right of a tool row, when one can be told from the call. */
+export function actionResultLabel(item: ActionItem): string | undefined {
+  if (item.result?.ok === false) return 'failed'
+  if (item.task) return item.task.status
+  const content = item.result?.content
+  if (content === undefined) return undefined
+  if (item.name === 'Bash') {
+    const passed = /(d+) passed/.exec(content)
+    if (passed) return `${passed[1]} passed`
+  }
+  if (item.name === 'Glob') {
+    const n = content.split('\n').filter(Boolean).length
+    return `${n} ${n === 1 ? 'file' : 'files'}`
+  }
+  return undefined
+}
+
+/** Plain preformatted text in a code block, cut to the first lines until "Show all". */
+function CappedText({ text }: { text: string }) {
   const [all, setAll] = useState(false)
   const lines = text.split('\n')
   const cut = !all && lines.length > RESULT_LINES
   return (
     <>
-      <pre className={className}>{cut ? lines.slice(0, RESULT_LINES).join('\n') : text}</pre>
+      <pre className={styles.code}>{cut ? lines.slice(0, RESULT_LINES).join('\n') : text}</pre>
       {cut && (
         <button type="button" onClick={() => setAll(true)}>
           Show all {lines.length} lines
@@ -31,35 +49,40 @@ function CappedText({ text, className }: { text: string; className?: string }) {
 
 function ResultView({ result }: { result: NonNullable<ActionItem['result']> }) {
   return (
-    <div className={result.ok ? 'result' : 'result result-error'}>
-      {!result.ok && <strong className="result-label">Error</strong>}
+    <div>
+      {!result.ok && <strong className={styles.errorLabel}>Error</strong>}
       <CappedText text={result.content} />
-      {result.truncated && <div className="muted small">Output truncated</div>}
+      {result.truncated && <div className={styles.note}>Output truncated</div>}
     </div>
   )
 }
 
-/** One tool call: `Name(summary)`, expandable to its input and result, with any subagent activity nested below. */
+/** One tool call: arrow, name, short argument and a result label; expandable to its input and result, with any subagent activity nested below. */
 export function ActionRow({ item }: { item: ActionItem }) {
   const [open, setOpen] = useState(false)
   const full = actionSummary(item.name, item.input)
   const failed = item.result?.ok === false
+  const label = actionResultLabel(item)
+  const headClass = [styles.head, open && styles.open, failed && styles.failed].filter(Boolean).join(' ')
   return (
-    <div className="action">
-      <button type="button" className={failed ? 'action-head action-failed' : 'action-head'} aria-expanded={open} title={full} onClick={() => setOpen(!open)}>
-        <span className="action-label">{`${item.name}(${clip(full)})`}</span>
-        {failed && <span className="action-flag"> failed</span>}
-        {item.task && <span className="action-task"> {item.task.status}</span>}
+    <div className={styles.action}>
+      <button type="button" className={headClass} aria-expanded={open} title={full} onClick={() => setOpen(!open)}>
+        <span className={styles.arrow} aria-hidden="true">
+          {open ? '▼' : '▶'}
+        </span>
+        <span className={styles.name}>{item.name}</span>
+        <span className={styles.arg}>{clip(full)}</span>
+        {label && <span className={styles.label}>{label}</span>}
       </button>
-      {item.task?.summary && <div className="action-summary muted small">{item.task.summary}</div>}
+      {item.task?.summary && <div className={styles.summary}>{item.task.summary}</div>}
       {open && (
-        <div className="action-detail">
-          <CappedText className="action-input" text={JSON.stringify(item.input, null, 2) ?? ''} />
-          {item.result ? <ResultView result={item.result} /> : <div className="muted small">No result yet</div>}
+        <div className={styles.detail}>
+          <CappedText text={JSON.stringify(item.input, null, 2) ?? ''} />
+          {item.result ? <ResultView result={item.result} /> : <div className={styles.note}>No result yet</div>}
         </div>
       )}
       {item.children.length > 0 && (
-        <div className="action-children">
+        <div className={styles.children}>
           {item.children.map((c, i) => (
             <Item key={'id' in c ? c.id : i} item={c} />
           ))}
