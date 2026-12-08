@@ -7,8 +7,10 @@ import { sessionDir } from '../paths.ts'
 import { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import { loadSettings } from '../store/settings.ts'
+import type { ToolHost } from '../claude/connection.ts'
 import { Inbox } from './inbox.ts'
 import { SessionManager } from './manager.ts'
+import type { SessionManagerDeps } from './manager.ts'
 
 const MINUTE = 60_000
 
@@ -31,7 +33,7 @@ async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefin
 }
 
 /** A manager on a temp home with one project; each Claude start takes the next scenario (the last one repeats). */
-async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir: string) => Promise<string | undefined> } = {}) {
+async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir: string) => Promise<string | undefined>; workflowLaunch?: SessionManagerDeps['workflowLaunch'] } = {}) {
   let home = opts.home
   if (!home) {
     const tmp = await tmpHome()
@@ -61,6 +63,7 @@ async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir
     inbox,
     broadcast: (e) => events.push(e),
     branchOf: opts.branchOf ?? (async () => undefined),
+    ...(opts.workflowLaunch ? { workflowLaunch: opts.workflowLaunch } : {}),
   })
   managers.push(manager)
   const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
@@ -98,6 +101,49 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     await h.stateIs(created.id, 'done_unread')
     const [head] = await h.transcript(0)
     expect(head.argv[head.argv.indexOf('--permission-mode') + 1]).toBe('default')
+  })
+
+  it('launches a workflow session with its brief, allowed tools, tool host and role rules', async () => {
+    const host: ToolHost = { tools: () => [{ name: 'save_tasks', description: 'd', inputSchema: { type: 'object' } }], call: async () => ({ ok: true, text: 'ok' }) }
+    const t = await setup(['gate-skill.json'], { workflowLaunch: () => ({ briefFile: '/b/planning.md', allowedTools: ['mcp__sennit__save_tasks'], tools: host }) })
+    const s = await t.manager.create(t.request({ prompt: 'plan', title: 'CSV · planning', workflow: { featureId: 'f', role: 'planning', kind: 'planning' } }))
+    expect(s.title).toBe('CSV · planning')
+    expect(s.workflow).toEqual({ featureId: 'f', role: 'planning', kind: 'planning' })
+    const head = (await waitFor(async () => (await t.transcript(0).catch(() => [])).length > 0 && (await t.transcript(0)), 'transcript'))[0]
+    expect(head.argv).toEqual(expect.arrayContaining(['--append-system-prompt-file', '/b/planning.md', '--allowedTools', 'mcp__sennit__save_tasks']))
+    const init = await waitFor(async () => (await t.transcript(0)).find((f) => f.type === 'control_request' && f.request?.subtype === 'initialize'), 'initialize')
+    expect(init.request.sdkMcpServers).toEqual(['sennit'])
+    const reply = await waitFor(async () => (await t.transcript(0)).find((f) => f.type === 'control_response' && f.response?.request_id === 'fake-req-1'), 'hook reply')
+    expect(reply.response.response.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny' })
+    expect(t.settings.defaults[t.project.id]).toBeUndefined()
+    expect(JSON.stringify(t.settings.gates)).not.toContain('builtin:')
+  })
+
+  it('ignores a title on a plain session', async () => {
+    const t = await setup(['turn.json'])
+    const s = await t.manager.create(t.request({ prompt: 'hello there', title: 'ignored' }))
+    expect(s.title).toBe('hello there')
+    expect(s.workflow).toBeUndefined()
+    expect(t.settings.defaults[t.project.id]).toBeDefined()
+  })
+
+  it('tags tool gate cards from workflow sessions with their origin', async () => {
+    const tag = { featureId: 'f', role: 'implementer' as const, kind: 'implementer' as const, taskId: 't1' }
+    const host: ToolHost = { tools: () => [], call: async () => ({ ok: true, text: 'ok' }) }
+    const t = await setup(['gate-live.json'], { workflowLaunch: () => ({ briefFile: '/b/x.md', allowedTools: [], tools: host }) })
+    t.settings.gates.personal = [{ id: 'g1', tool: 'shell', pattern: 'git push', action: 'ask' }]
+    await t.manager.create(t.request({ prompt: 'go', workflow: tag }))
+    const d = await waitFor(() => t.inbox.list()[0], 'decision')
+    expect(d.origin).toEqual(tag)
+    expect(t.events).toContainEqual(expect.objectContaining({ type: 'decision.opened', decision: expect.objectContaining({ id: d.id, origin: tag }) }))
+  })
+
+  it('refuses to start a workflow session with no launch for it', async () => {
+    const t = await setup(['turn.json'], { workflowLaunch: () => undefined })
+    const s = await t.manager.create(t.request({ prompt: 'go', workflow: { featureId: 'gone', role: 'planning', kind: 'planning' } }))
+    const failed = await t.stateIs(s.id, 'error')
+    expect(failed.error).toBe("Sennit can't run this workflow session: its feature is gone.")
+    expect(t.launches.length).toBeLessThanOrEqual(1)
   })
 
   it('creates a session with a prompt: starting, working, done_unread; viewing makes it idle', async () => {

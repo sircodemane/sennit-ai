@@ -1,0 +1,9 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [] },
+  "sessionId": "fake-session-gate-skill",
+  "steps": [
+    { "expect": "user" },
+    { "hook": { "tool_name": "Skill", "tool_input": { "skill": "superpowers:brainstorming" }, "tool_use_id": "tu-skill" } },
+    { "emit": { "type": "result", "subtype": "success", "is_error": false, "result": "done" } }
+  ]
+}

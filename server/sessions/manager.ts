@@ -5,8 +5,9 @@ import type {
 import { actionSummary } from '../../shared/tools.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
 import { startClaude, StartupRefused } from '../claude/connection.ts'
-import type { ClaudeConnection } from '../claude/connection.ts'
-import { effectiveRules, evaluateGate } from '../gates/engine.ts'
+import type { ClaudeConnection, ToolHost } from '../claude/connection.ts'
+import { rulesFor } from '../gates/builtin.ts'
+import { evaluateGate } from '../gates/engine.ts'
 import { currentBranch } from '../store/projects.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
@@ -17,6 +18,9 @@ import type { Inbox } from './inbox.ts'
 import { deriveState } from './state.ts'
 
 export type ClaudeCommand = { command: string; prefixArgs?: string[]; env?: Record<string, string> }
+
+/** What a workflow session needs on every launch: its brief, the tools it may use unasked, and the Sennit tools it hosts. */
+export type WorkflowLaunch = { briefFile: string; allowedTools: string[]; tools: ToolHost }
 
 export type SessionManagerDeps = {
   home: string
@@ -32,6 +36,8 @@ export type SessionManagerDeps = {
   start?: typeof startClaude
   /** The git branch of a session folder. Default: `currentBranch`. */
   branchOf?(dir: string): Promise<string | undefined>
+  /** The launch for a workflow session (called on every start and wake); undefined when its feature is gone. */
+  workflowLaunch?(meta: SessionMeta): WorkflowLaunch | undefined
 }
 
 const MINUTE_MS = 60_000
@@ -152,15 +158,18 @@ export class SessionManager {
     if (!PERMISSION_MODES.includes(req.permissionMode)) throw new Error(`Unknown permission mode: ${String(req.permissionMode)}`)
     const effort = req.effort ? { effort: req.effort } : {}
 
-    const settings = this.deps.settings()
-    settings.defaults[req.projectId] = { model: req.model, ...effort, permissionMode: req.permissionMode }
-    await this.saveSettings()
-    this.deps.broadcast({ type: 'settings', settings: this.deps.settings() })
+    // A workflow session is Sennit's own: it must not change the project's defaults for the person's sessions.
+    if (!req.workflow) {
+      const settings = this.deps.settings()
+      settings.defaults[req.projectId] = { model: req.model, ...effort, permissionMode: req.permissionMode }
+      await this.saveSettings()
+      this.deps.broadcast({ type: 'settings', settings: this.deps.settings() })
+    }
 
     const now = new Date().toISOString()
     const meta: SessionMeta = {
-      id: randomUUID(), projectId: req.projectId, title: titleFrom(req.prompt), cwd: req.cwd, model: req.model, ...effort,
-      permissionMode: req.permissionMode, createdAt: now, lastActiveAt: now,
+      id: randomUUID(), projectId: req.projectId, title: (req.workflow && req.title) || titleFrom(req.prompt), cwd: req.cwd, model: req.model, ...effort,
+      permissionMode: req.permissionMode, createdAt: now, lastActiveAt: now, ...(req.workflow ? { workflow: req.workflow } : {}),
     }
     const log = await SessionLog.create(this.deps.home, meta, { onError: (err, source) => this.onLogError(meta.id, err, source) })
     if (this.closing) {
@@ -447,21 +456,26 @@ export class SessionManager {
       const cmd = await this.deps.claudeCommand()
       if (s.removed || this.closing) throw new Error('Sennit is shutting down')
       const meta = s.log.meta
+      const wf = meta.workflow
+      const wfLaunch = wf ? this.deps.workflowLaunch?.(meta) : undefined
+      if (wf && !wfLaunch) throw new Error("Sennit can't run this workflow session: its feature is gone.")
       conn = await this.start({
         command: cmd.command, prefixArgs: cmd.prefixArgs, cwd: meta.cwd, model: meta.model, effort: meta.effort,
         permissionMode: meta.permissionMode, resumeId: meta.claudeSessionId || undefined, baseEnv: { ...process.env, ...cmd.env },
         // Read at each launch, so a session started or woken after a change picks it up.
         thinkingSummaries: this.deps.settings().launch.thinkingSummaries,
         promptSuggestions: this.deps.settings().launch.promptSuggestions,
+        ...(wfLaunch ? { briefFile: wfLaunch.briefFile, allowedTools: wfLaunch.allowedTools } : {}),
       }, {
         // Read on every callback, so gate changes apply to running sessions.
         gate: (call) => {
           const { gates } = this.deps.settings()
-          return evaluateGate(call, effectiveRules(gates.personal, gates.projects[meta.projectId] ?? []))
+          return evaluateGate(call, rulesFor(gates.personal, gates.projects[meta.projectId] ?? [], wf?.role))
         },
         onEvent: (e) => this.onEvent(s, e),
         onRaw: (dir, frame) => s.log.raw(dir, frame),
         sessionId: s.id,
+        ...(wfLaunch ? { tools: wfLaunch.tools } : {}),
       })
     } catch (err) {
       s.starting = undefined
@@ -565,8 +579,9 @@ export class SessionManager {
           break
         case 'decision.open': {
           const id = e.decision.id
-          this.deps.inbox.open(e.decision, (a) => this.answer(s, id, a))
-          this.deps.broadcast({ type: 'decision.opened', decision: e.decision })
+          const decision = s.log.meta.workflow ? { ...e.decision, origin: s.log.meta.workflow } : e.decision
+          this.deps.inbox.open(decision, (a) => this.answer(s, id, a))
+          this.deps.broadcast({ type: 'decision.opened', decision })
           break
         }
         case 'decision.closed':
