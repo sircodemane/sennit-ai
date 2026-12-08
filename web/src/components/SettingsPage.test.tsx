@@ -18,6 +18,7 @@ const makeSettings = (): Settings => ({
   cache: { models: null, account: null, cliVersion: '2.1.337' },
   appearance: { theme: 'system', accent: 'lagoon' },
   launch: { thinkingSummaries: false, promptSuggestions: false },
+  workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human' }, projects: {} },
 })
 const health: Health = { claude: { status: 'ok', message: 'Claude Code 2.1.337 is ready.' }, account: null, store: { path: 'p', writable: true } }
 const SLEEP = 'Sleep idle sessions after N minutes'

@@ -3,11 +3,15 @@ import path from 'node:path';
 import { DEFAULT_APPEARANCE } from '../../shared/types.ts';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
 import { isShellRuleTool, SHELL_TOOLS } from '../../shared/tools.ts';
+import { DEFAULT_WORKFLOW_GATES } from '../../shared/workflow.ts';
+import type { ProjectWorkflowSettings, WorkflowGates, WorkflowSettings } from '../../shared/workflow.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
 const THEMES: string[] = ['system', 'light', 'dark'];
 const ACCENTS: string[] = ['lagoon', 'iris', 'marigold'];
+const PLAN_REVIEW: string[] = ['ask', 'auto'];
+const TASK_REVIEW: string[] = ['off', 'agent', 'human', 'agent_then_human'];
 const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
 
 export function defaultSettings(): Settings {
@@ -28,6 +32,7 @@ export function defaultSettings(): Settings {
     cache: { models: null, account: null, cliVersion: null },
     appearance: { ...DEFAULT_APPEARANCE },
     launch: { thinkingSummaries: false, promptSuggestions: false },
+    workflow: { gates: { ...DEFAULT_WORKFLOW_GATES }, projects: {} },
   };
 }
 
@@ -68,6 +73,42 @@ function validateRules(x: unknown, where: string, lenient: boolean): GateRule[] 
   });
 }
 
+/** Only the known keys survive; a missing part takes the default (or, for a project, stays unset). */
+function validateGates(x: unknown, where: string): Partial<WorkflowGates> {
+  if (x === undefined) return {};
+  if (!isObject(x)) throw new Error(`${where} must be an object`);
+  const out: Partial<WorkflowGates> = {};
+  if (x.planReview !== undefined) {
+    if (!PLAN_REVIEW.includes(x.planReview as string)) throw new Error(`${where}.planReview must be ask or auto`);
+    out.planReview = x.planReview as WorkflowGates['planReview'];
+  }
+  if (x.taskReview !== undefined) {
+    if (!TASK_REVIEW.includes(x.taskReview as string)) throw new Error(`${where}.taskReview must be off, agent, human or agent_then_human`);
+    out.taskReview = x.taskReview as WorkflowGates['taskReview'];
+  }
+  return out;
+}
+
+function validateWorkflow(x: unknown): WorkflowSettings {
+  if (x === undefined) return defaultSettings().workflow;
+  if (!isObject(x)) throw new Error('workflow must be an object');
+  const gates = { ...DEFAULT_WORKFLOW_GATES, ...validateGates(x.gates, 'workflow.gates') };
+  if (x.projects !== undefined && !isObject(x.projects)) throw new Error('workflow.projects must be an object');
+  const projects: Record<string, ProjectWorkflowSettings> = {};
+  for (const [id, given] of Object.entries(x.projects ?? {})) {
+    const at = `workflow.projects.${id}`;
+    if (!isObject(given)) throw new Error(`${at} must be an object`);
+    const p: ProjectWorkflowSettings = {};
+    if (given.gates !== undefined) p.gates = validateGates(given.gates, `${at}.gates`);
+    if (given.setupCommand !== undefined) {
+      if (typeof given.setupCommand !== 'string') throw new Error(`${at}.setupCommand must be text`);
+      p.setupCommand = given.setupCommand;
+    }
+    projects[id] = p;
+  }
+  return { gates, projects };
+}
+
 export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): Settings {
   const lenient = opts.lenient === true;
   if (!isObject(x)) throw new Error('Settings must be an object');
@@ -99,7 +140,7 @@ export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): 
     if (typeof given[key] !== 'boolean') throw new Error(`launch.${key} must be true or false`);
     launch[key] = given[key];
   }
-  return { ...(x as Settings), appearance, launch, gates: { ...(gates as object), personal, projects } as Settings['gates'] };
+  return { ...(x as Settings), appearance, launch, workflow: validateWorkflow(x.workflow), gates: { ...(gates as object), personal, projects } as Settings['gates'] };
 }
 
 const file = (home: string) => path.join(home, 'settings.json');
@@ -115,6 +156,10 @@ export async function loadSettings(home: string): Promise<Settings> {
     cache: { ...d.cache, ...(raw.cache ?? {}) },
     appearance: { ...d.appearance, ...(raw.appearance ?? {}) },
     launch: { ...d.launch, ...(raw.launch ?? {}) },
+    workflow: {
+      gates: { ...d.workflow.gates, ...(raw.workflow?.gates ?? {}) },
+      projects: { ...d.workflow.projects, ...(raw.workflow?.projects ?? {}) },
+    },
   };
 }
 

@@ -92,7 +92,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
   const transcripts: string[] = []
   const queue = [...(opts.scenarios ?? ['turn.json'])]
   let manager: SessionManager
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir() }))
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: [] }))
   manager = new SessionManager({
     home,
     projects,

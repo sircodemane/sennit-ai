@@ -54,7 +54,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   // Replaced before the link is printed: nobody can connect before then without the token.
   let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
 
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir() }))
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir(), features: [] }))
   // Every write of settings.json goes through this one queue and saves the settings as they are then.
   const writeSettings = settingsWriter(home, () => settings)
   const manager: SessionManager = new SessionManager({

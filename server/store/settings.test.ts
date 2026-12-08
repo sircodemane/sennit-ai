@@ -194,3 +194,27 @@ describe('loading a file that holds reserved rules', () => {
     expect(out.gates.projects.p).toEqual([]);
   });
 });
+
+describe('workflow settings', () => {
+  it('default, validate and survive a missing key', async () => {
+    expect(defaultSettings().workflow).toEqual({ gates: { planReview: 'ask', taskReview: 'agent_then_human' }, projects: {} });
+    const s = defaultSettings();
+    expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { planReview: 'maybe', taskReview: 'off' } } })).toThrow(/planReview/);
+    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { taskReview: 'robots' } } } } })).toThrow(/taskReview/);
+    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { setupCommand: 7 } } } })).toThrow(/setupCommand/);
+    const { workflow: _w, ...old } = s;
+    expect(validateSettings(old, { lenient: true }).workflow).toEqual(defaultSettings().workflow);
+  });
+  it('drops unknown keys inside workflow', () => {
+    const s = defaultSettings();
+    const w = { gates: { ...s.workflow.gates, extra: 1 }, extra: 2, projects: { p: { setupCommand: 'npm i', gates: { planReview: 'auto' }, extra: 3 } } };
+    expect(validateSettings({ ...s, workflow: w }).workflow).toEqual({
+      gates: s.workflow.gates, projects: { p: { setupCommand: 'npm i', gates: { planReview: 'auto' } } },
+    });
+  });
+  it('loads a file without workflow', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    expect((await loadSettings(h.dir)).workflow).toEqual(defaultSettings().workflow);
+  });
+});

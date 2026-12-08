@@ -1,3 +1,5 @@
+import type { FeatureView, SessionWorkflowTag, WorkflowSettings } from './workflow.ts'
+
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
 export const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export type SendMode = 'next' | 'now' | 'later'
@@ -47,6 +49,8 @@ export type Decision = {
   id: string; sessionId: string; createdAt: string; kind: DecisionKind
   toolName: string; input: Record<string, unknown>; reason?: string
   gateRule?: GateRule
+  /** Set when a workflow session raised this decision. */
+  origin?: SessionWorkflowTag
   suggestions?: unknown[]          // Claude's permission_suggestions, returned unchanged
   suggestionLabel?: string         // e.g. "saved to .claude/settings.local.json"; absent = no "always allow"
 }
@@ -57,7 +61,7 @@ export type DecisionAnswer =
 
 export type ProjectInfo = { id: string; name: string; path: string; gitRoot?: string; branch?: string }
 export type NewSessionDefaults = { model: string; effort?: string; permissionMode: PermissionMode }
-export type NewSessionRequest = { projectId: string; cwd: string; model: string; effort?: string; permissionMode: PermissionMode; prompt?: string }
+export type NewSessionRequest = { projectId: string; cwd: string; model: string; effort?: string; permissionMode: PermissionMode; prompt?: string; workflow?: SessionWorkflowTag; title?: string }
 /** What a running session is doing right now: the top-level tool in flight, else thinking. */
 export type SessionActivity = { kind: 'tool'; tool: string; summary: string } | { kind: 'thinking' }
 
@@ -67,6 +71,7 @@ export type SessionSummary = {
   state: SessionState; openDecisions: number; backgroundTasks: number
   interruptedByShutdown?: boolean; error?: string
   activity?: SessionActivity; branch?: string
+  workflow?: SessionWorkflowTag
 }
 
 export type ThemeChoice = 'system' | 'light' | 'dark'
@@ -84,6 +89,8 @@ export type Settings = {
   appearance: Appearance
   /** How new and woken sessions launch Claude. Each is off unless the person turns it on. */
   launch: { thinkingSummaries: boolean; promptSuggestions: boolean }
+  /** How features run for this person, with per-project overrides. Never holds Sennit's own built-in rules. */
+  workflow: WorkflowSettings
 }
 
 export type Health = {
@@ -96,7 +103,7 @@ export type Health = {
   store: { path: string; writable: boolean }
 }
 
-export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string }
+export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string; features: FeatureView[] }
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'session.event'; sessionId: string; envelope: EventEnvelope }
@@ -105,5 +112,7 @@ export type ServerEvent =
   | { type: 'projects'; projects: ProjectInfo[] }
   | { type: 'decision.opened'; decision: Decision }
   | { type: 'decision.closed'; id: string }
+  | { type: 'feature.updated'; feature: FeatureView }
+  | { type: 'feature.removed'; featureId: string }
   | { type: 'settings'; settings: Settings }
   | { type: 'health'; health: Health }
