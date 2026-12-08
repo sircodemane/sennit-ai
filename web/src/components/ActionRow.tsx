@@ -20,7 +20,7 @@ export function actionResultLabel(item: ActionItem): string | undefined {
   const content = item.result?.content
   if (content === undefined) return undefined
   if (item.name === 'Bash') {
-    const passed = /(d+) passed/.exec(content)
+    const passed = /(\d+) passed/.exec(content)
     if (passed) return `${passed[1]} passed`
   }
   if (item.name === 'Glob') {
