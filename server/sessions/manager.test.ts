@@ -307,6 +307,19 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
   })
 
+  it('counts no background tasks after a restart, though the log still lists one', async () => {
+    const h = await setup(['background.json'])
+    const created = await h.manager.create(h.request({ prompt: 'start the dev server' }))
+    await waitFor(() => h.manager.get(created.id)?.backgroundTasks === 1, 'background task running')
+    await h.manager.shutdown()
+
+    const h2 = await setup([], { home: h.home })
+    await h2.manager.load()
+    expect(h2.manager.get(created.id)?.backgroundTasks).toBe(0)
+    const lists = (await h2.manager.events(created.id)).filter((e) => e.event.type === 'background')
+    expect(lists.at(-1)?.event).toMatchObject({ tasks: [{ id: 'bg1' }] }) // the stale list the page used to read
+  })
+
   it('keeps a finished turn unread through sleep and restart until viewed', async () => {
     const h = await setup(['turn.json'])
     const created = await h.manager.create(h.request({ prompt: 'a' }))

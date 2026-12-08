@@ -1,7 +1,6 @@
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { EventEnvelope } from '../../../shared/types.ts'
 import { useSennit } from '../store.ts'
 import { buildTimeline, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
@@ -21,14 +20,6 @@ const STICK_PX = 40
  * Any real size is measured and wins.
  */
 const FALLBACK_RECT = { width: 800, height: 600 }
-
-function latestBackgroundCount(events: EventEnvelope[]): number {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]!.event
-    if (e.type === 'background') return e.tasks.length
-  }
-  return 0
-}
 
 const itemKey = (items: TimelineItem[], i: number): string => {
   const it = items[i]!
@@ -102,7 +93,6 @@ export function Conversation({ children }: { children?: ReactNode }) {
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
   const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
-  const background = useMemo(() => (events ? latestBackgroundCount(events) : 0), [events])
   const { timeline: items, upNext } = useMemo(() => (events ? splitUpNext(buildTimeline(events)) : { timeline: [], upNext: [] }), [events])
 
   if (id === null || !session) {
@@ -128,7 +118,8 @@ export function Conversation({ children }: { children?: ReactNode }) {
               {session.branch}
             </Chip>
           )}
-          {background > 0 && <Chip>{`${background} background ${background === 1 ? 'task' : 'tasks'}`}</Chip>}
+          {/* The server's count, not the log's last list: it resets when Claude exits, and a resumed Claude sends no new list. */}
+          {session.backgroundTasks > 0 && <Chip>{`${session.backgroundTasks} background ${session.backgroundTasks === 1 ? 'task' : 'tasks'}`}</Chip>}
         </div>
         {session.error && <div className={styles.error}>{session.error}</div>}
       </div>

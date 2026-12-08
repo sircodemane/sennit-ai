@@ -136,11 +136,20 @@ describe('Conversation', () => {
     expect(details.open).toBe(true)
   })
 
-  it('shows the header with model and background task count', () => {
-    show([{ type: 'background', tasks: [{ id: '1', description: 'a' }, { id: '2', description: 'b' }] }])
+  it('shows the header with model and the server\'s background task count', () => {
+    show([], { backgroundTasks: 2 })
     expect(screen.getByText('My session')).toBeTruthy()
     expect(screen.getByText('opus')).toBeTruthy()
     expect(screen.getByText('2 background tasks')).toBeTruthy()
+  })
+
+  it('shows no background badge for a task list left in the log by a Claude that has exited', () => {
+    // The server resets its count when Claude exits; on resume Claude sends no new, empty list.
+    show([
+      { type: 'background', tasks: [{ id: 'bl2', description: 'Start-Sleep 300' }] },
+      { type: 'session.exited', code: 0, reason: 'stopped' },
+    ], { backgroundTasks: 0 })
+    expect(screen.queryByText(/background task/)).toBeNull()
   })
 
   it('shows the session error in the header', () => {

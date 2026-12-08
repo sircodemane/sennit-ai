@@ -1,8 +1,9 @@
 ---
 title: The background task badge stays after the task has died
 type: bug
-status: open
+status: done
 found: 2026-12-07, noticed by the user in a resumed session
+closed: 2026-12-07, branch fix/background-badge
 ---
 
 ## What happens
@@ -30,3 +31,7 @@ A session that exits with a background task running, then resumes, shows no badg
 ## Notes
 
 Likely fix: the header uses the server's `backgroundTasks` count, which is already reset on exit, instead of working it out from the log. That also covers old logs. The existing test "shows the header with model and background task count" (`web/src/components/Conversation.test.tsx:139`) feeds the count through events and would need updating.
+
+## Fix
+
+The header shows the server's `backgroundTasks` count from the session summary, which resets when Claude exits and starts at 0 when a session is loaded. It no longer reads the log's last task list, so sessions already logged with a stale list show no badge either. A manager test covers the restart case.
