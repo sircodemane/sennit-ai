@@ -32,6 +32,7 @@ describe('sessionLine', () => {
   })
   it('working', () => {
     expect(line({ state: 'working', activity: { kind: 'tool', tool: 'Bash', summary: 'npm test' } })).toBe('Running Bash: npm test')
+    expect(line({ state: 'working', activity: { kind: 'tool', tool: 'Bash', summary: '' } })).toBe('Running Bash')
     expect(line({ state: 'working', activity: { kind: 'thinking' } })).toBe('Thinking…')
     expect(line({ state: 'working' })).toBe('Thinking…')
   })

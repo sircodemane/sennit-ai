@@ -22,7 +22,8 @@ export function sessionLine(s: SessionSummary, decisions: Decision[], now: numbe
       return first ? `Waiting for you: ${decisionShortForm(first)}` : 'Waiting for you'
     }
     case 'working':
-      return s.activity?.kind === 'tool' ? `Running ${s.activity.tool}: ${s.activity.summary}` : 'Thinking…'
+      if (s.activity?.kind !== 'tool') return 'Thinking…'
+      return s.activity.summary ? `Running ${s.activity.tool}: ${s.activity.summary}` : `Running ${s.activity.tool}`
     case 'starting':
       return 'Starting…'
     case 'done_unread':

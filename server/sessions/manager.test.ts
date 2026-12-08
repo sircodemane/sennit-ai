@@ -124,6 +124,25 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(h.manager.get(created.id)).not.toHaveProperty('activity')
   })
 
+  it('keeps reporting a parallel call still running when the later one finishes first', async () => {
+    const h = await setup(['parallel-activity.json'])
+    const created = await h.manager.create(h.request({ prompt: 'go' }))
+    const activity = () => h.manager.get(created.id)?.activity
+    const resultSeen = (id: string) => async () => (await h.manager.events(created.id)).some((e) => e.event.type === 'tool.result' && e.event.id === id)
+    await waitFor(() => activity()?.kind === 'tool' && activity(), 'tool activity')
+    await waitFor(async () => (await h.manager.events(created.id)).some((e) => e.event.type === 'tool.call' && e.event.id === 'tu2'), 'second call')
+    expect(activity()).toEqual({ kind: 'tool', tool: 'Read', summary: 'a.ts' })
+    h.manager.send(created.id, 'next', 'next')
+    await waitFor(resultSeen('tu2'), 'later result')
+    expect(activity()).toEqual({ kind: 'tool', tool: 'Bash', summary: 'npm test' })
+    h.manager.send(created.id, 'next', 'next')
+    await waitFor(resultSeen('tu1'), 'earlier result')
+    expect(activity()).toEqual({ kind: 'thinking' })
+    h.manager.send(created.id, 'next', 'next')
+    await waitFor(() => h.manager.get(created.id)?.state === 'done_unread', 'turn done')
+    expect(activity()).toBeUndefined()
+  })
+
   it('ignores a subagent tool call for activity', async () => {
     const h = await setup(['activity.json'])
     const created = await h.manager.create(h.request({ prompt: 'go' }))

@@ -33,6 +33,14 @@ describe('turnActivity', () => {
     expect(r?.startedAt).toBe('t3')
   })
 
+  it('a turn cut short by Claude exiting does not bleed into the next turn', () => {
+    const r = turnActivity(
+      log(['t1', running], ['t2', call('c1', 'npm test')], ['t3', { type: 'session.exited', code: 1, reason: 'crashed' }], ['t4', running]),
+      0,
+    )
+    expect(r).toEqual({ activity: { kind: 'thinking' }, startedAt: 't4' })
+  })
+
   it('keeps the latest of several parallel calls until each has its result', () => {
     const events = [['t1', running], ['t2', call('c1', 'a')], ['t3', call('c2', 'b')]] as [string, NormalizedEvent][]
     expect(turnActivity(log(...events), 0)?.activity).toMatchObject({ summary: 'b' })

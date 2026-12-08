@@ -5,13 +5,15 @@ export type TurnActivity = { kind: 'thinking' } | { kind: 'tool'; tool: string; 
 
 /**
  * What the current turn is doing, for the activity line; null when no turn is running. The turn began at the first
- * `state: running` after the last `turn.done`. Claude may run several top-level tools at once, so every call without a
- * result counts as open and the most recent open one is shown.
+ * `state: running` after the last `turn.done` or `session.exited` (Claude exiting mid-turn ends the turn without a
+ * `turn.done`). Claude may run several top-level tools at once, so every call without a result counts as open and the
+ * most recent open one is shown.
  */
 export function turnActivity(events: EventEnvelope[], openDecisions: number): { activity: TurnActivity; startedAt: string } | null {
   let lastDone = -1
   for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i]?.event.type === 'turn.done') {
+    const type = events[i]?.event.type
+    if (type === 'turn.done' || type === 'session.exited') {
       lastDone = i
       break
     }

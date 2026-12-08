@@ -54,8 +54,8 @@ type Session = {
   /** Ids of messages written to the current Claude that it has not reported started (or finished) yet. */
   unstarted: Set<string>
   claudeState?: ClaudeState
-  /** The top-level tool call awaiting its result. */
-  toolInFlight?: { id: string; tool: string; summary: string }
+  /** Top-level tool calls awaiting their result, by id, in call order (Claude may run several at once). */
+  toolsInFlight: Map<string, { tool: string; summary: string }>
   /** The git branch of the session folder, as last read. */
   branch?: string
   backgroundTasks: number
@@ -332,7 +332,7 @@ export class SessionManager {
 
   private track(log: SessionLog): Session {
     const s: Session = {
-      id: log.meta.id, log, queue: [], unstarted: new Set(), backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
+      id: log.meta.id, log, queue: [], unstarted: new Set(), toolsInFlight: new Map(), backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
     }
     this.sessions.set(s.id, s)
@@ -353,7 +353,10 @@ export class SessionManager {
     }
     if (s.interrupted) summary.interruptedByShutdown = true
     if (s.branch) summary.branch = s.branch
-    if (s.claudeState === 'running') summary.activity = s.toolInFlight ? { kind: 'tool', tool: s.toolInFlight.tool, summary: s.toolInFlight.summary } : { kind: 'thinking' }
+    if (s.claudeState === 'running') {
+      const latest = [...s.toolsInFlight.values()].pop()
+      summary.activity = latest ? { kind: 'tool', tool: latest.tool, summary: latest.summary } : { kind: 'thinking' }
+    }
     if (error) summary.error = error
     return summary
   }
@@ -507,7 +510,7 @@ export class SessionManager {
     const expected = s.stopping === conn
     if (expected) s.stopping = undefined
     s.claudeState = undefined
-    s.toolInFlight = undefined
+    s.toolsInFlight.clear()
     s.backgroundTasks = 0
     if (!expected && !s.removed) {
       const why = exit.stderrTail.trim() || (exit.code === null ? 'no exit code' : `exit code ${exit.code}`)
@@ -540,10 +543,10 @@ export class SessionManager {
           s.claudeState = e.state
           break
         case 'tool.call':
-          if (!e.parentToolUseId) s.toolInFlight = { id: e.id, tool: e.name, summary: actionSummary(e.name, e.input) }
+          if (!e.parentToolUseId) s.toolsInFlight.set(e.id, { tool: e.name, summary: actionSummary(e.name, e.input) })
           break
         case 'tool.result':
-          if (s.toolInFlight?.id === e.id) s.toolInFlight = undefined
+          s.toolsInFlight.delete(e.id)
           break
         case 'user.queue':
           if (e.queue !== 'queued') s.unstarted.delete(e.id)
@@ -552,7 +555,7 @@ export class SessionManager {
           s.backgroundTasks = e.tasks.length
           break
         case 'turn.done':
-          s.toolInFlight = undefined
+          s.toolsInFlight.clear()
           s.unread = true
           this.save(s, { lastActiveAt: new Date(s.lastActive).toISOString(), unread: true })
           void this.refreshBranch(s)
