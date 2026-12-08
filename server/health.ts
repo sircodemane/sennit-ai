@@ -13,7 +13,8 @@ async function claudeHealth(settings: Settings, resolve: typeof resolveClaude): 
     if ('error' in r) {
       return { status: 'missing', message: r.error.startsWith('Claude Code was not found') ? NOT_FOUND : r.error }
     }
-    const base = { path: r.command, version: r.version }
+    const script = r.prefixArgs?.[0]
+    const base = { path: r.command, ...(script ? { script } : {}), version: r.version }
     if (compareVersions(r.version, MIN_CLI_VERSION) < 0) {
       return { status: 'too_old', ...base, message: `Claude Code ${r.version} is too old. Sennit needs ${MIN_CLI_VERSION} or newer.` }
     }

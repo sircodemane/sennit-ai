@@ -51,6 +51,17 @@ describe('computeHealth', () => {
     expect(h.claude.version).toBe('2.1.337')
   }))
 
+  it('names the script too when an npm wrapper runs it with node', () => withHome(async (home) => {
+    const resolve = async () => ({ command: 'C:/node/node.exe', prefixArgs: ['C:/npm/claude-code/cli.js'], version: '2.1.337' })
+    const h = await computeHealth({ home, settings: defaultSettings(), resolve })
+    expect(h.claude).toMatchObject({ path: 'C:/node/node.exe', script: 'C:/npm/claude-code/cli.js' })
+  }))
+
+  it('names no script for a native binary', () => withHome(async (home) => {
+    const h = await computeHealth({ home, settings: defaultSettings(), resolve: ver('2.1.337') })
+    expect(h.claude).not.toHaveProperty('script')
+  }))
+
   it('newer than tested', () => withHome(async (home) => {
     const h = await computeHealth({ home, settings: defaultSettings(), resolve: ver('2.2.0') })
     expect(h.claude.status).toBe('newer')

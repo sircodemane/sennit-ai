@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { GateRule, Settings } from '../../../shared/types.ts'
+import type { AccountInfo, GateRule, Settings } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { requestDesktopPermission } from '../attention.ts'
 import { displayPath } from '../format.ts'
@@ -13,6 +13,12 @@ import { useHealthCheck } from './HealthStrip.tsx'
 const TOOL_SUGGESTIONS = ['shell', 'Bash', 'PowerShell', 'WebFetch', 'Edit', 'Write']
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+/** The signed-in account as one line: email, organization, plan. Claude sends it only once a session has started. */
+function accountLine(account: AccountInfo | null): string {
+  const parts = [account?.email, account?.organization, account?.subscriptionType && `${account.subscriptionType} plan`].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : 'Not known yet. It shows once a session has started.'
+}
 
 /** The draft as posted: parked patterns on non-shell tools and empty patterns are dropped. */
 function toPayload(s: Settings): Settings {
@@ -233,6 +239,24 @@ export function SettingsPage() {
           Check again
         </Button>
       </div>
+      {health && (
+        <dl className={styles.facts}>
+          {health.claude.path && (
+            <>
+              <dt>Runs</dt>
+              <dd className={styles.mono}>{health.claude.path}</dd>
+            </>
+          )}
+          {health.claude.script && (
+            <>
+              <dt>Script</dt>
+              <dd className={styles.mono}>{health.claude.script}</dd>
+            </>
+          )}
+          <dt>Account</dt>
+          <dd>{accountLine(health.account)}</dd>
+        </dl>
+      )}
       </section>
 
       <div className={styles.actions}>

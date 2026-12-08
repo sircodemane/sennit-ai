@@ -1,8 +1,9 @@
 ---
 title: Settings does not show the signed-in account
 type: qol
-status: open
+status: done
 found: 2026-12-07, manual check #16
+closed: 2026-12-07, branch feat/settings-claude-details
 ---
 
 ## Now
@@ -16,3 +17,7 @@ Settings shows the account next to the Claude Code version (email; organization 
 ## Notes
 
 The account is the one Claude Code is logged in to. With a provider set (Bedrock, Vertex) there may be none; check what the CLI sends then.
+
+## Done
+
+Settings → Claude Code lists Account: email · organization · plan, from `health.account`. Before any session has started it says "Not known yet. It shows once a session has started." Manual check #16 now says to start a session first. Still unchecked: what the CLI sends with Bedrock or Vertex.

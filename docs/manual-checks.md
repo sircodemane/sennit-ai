@@ -31,7 +31,7 @@ Several checks need Claude to be busy on a long command **in the foreground**. C
 - [ ] Model list with no session running. Do: after a first session has started, quit every session (or restart Sennit) and open the new-session dialog. / See: the models are still listed, from Sennit's cache.
 - [ ] Status dot (#14). Do: watch one session through a turn that asks for approval. / See: working, then needs you while a card is open, then done (unread) at the end, then idle after you view it.
 - [ ] Notices (#15). Do: leave a session idle for a minute and watch for any notice (for example an auto-update message). / See: any notice shows as one plain line without escape characters. If none appears, write that down; the trigger has never been reproduced.
-- [ ] Version and account (#16). Do: open Settings. / See: the Claude Code version, the account email, and no warning at the supported version. With `claudePath` pointed at an older Claude, a "too old" message and no new sessions.
+- [ ] Version and account (#16). Do: start a session, then open Settings. / See: the Claude Code version, the account email (with organization and plan, if any) under Account, and no warning at the supported version. Before any session has started, Account says it is not known yet. With `claudePath` pointed at an older Claude, a "too old" message and no new sessions.
 - [ ] Gate fails closed when the hook times out (#19). Do: with a `git push` gate set, ask Claude to run `git push`, and stop Sennit's process right after sending, **before** the gate hook is answered: on macOS or Linux `kill -STOP <sennit pid>`; on Windows start Sennit with `npm run sennit:debug` (it runs under `node --inspect`) and pause it in the debugger (or suspend it in Process Explorer). Keep it stopped for a minute, then resume it (`kill -CONT <pid>`, or resume the debugger). / See: about 30 seconds after Claude asked, the call is blocked (Claude reports the hook failed) and the push did not run. Check `git log origin` or the remote: nothing was pushed.
 - [ ] stdin EOF while a card is open. Do: start a gate (for example `git push`) and, while the card is open, end the Sennit process (or press Ctrl+C: with a card open the first press only warns that sessions are working, so press it again within 10 seconds). Make sure it has stopped: it prints "Sennit is stopping." and the node process is gone. Starting `sennit` while the old one runs prints "Sennit is already running" and opens the old one, where the card is still live. / See: the push does not run, and after starting Sennit again the card's place reads "Answered or withdrawn". Check `git log origin` or the remote: nothing was pushed.
 - [ ] Card left open 10 minutes (#20). Do: leave a permission or gate card unanswered for 10 minutes, then Allow it. / See: the card stays, no error or retry happens, and after Allow the tool runs and the turn finishes.
@@ -60,14 +60,14 @@ These need eyes on a real browser; the automated tests can't judge them. Do each
 
 - [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit`. / See: Sennit prints a link with a token and the browser opens it.
 - [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each (the second is found inside the `&&` chain).
-- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code` and clear `claudePath`. / See: Health shows the version and path; the shebang script starts (this has only been run on Windows so far).
+- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code`, and leave Settings → Path to claude empty. / See: Settings shows the version, the `claude` it runs under Runs (and the script under Script, if `which claude` finds a wrapper), and a session starts (the shebang script runs).
 - [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
 
 ## Linux
 
 - [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit --no-open`. / See: a link with a token; opening it shows the page.
 - [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each.
-- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code` and clear `claudePath`. / See: Health shows the version and path; the shebang script starts (this has only been run on Windows so far).
+- [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code`, and leave Settings → Path to claude empty. / See: Settings shows the version, the `claude` it runs under Runs (and the script under Script, if `which claude` finds a wrapper), and a session starts (the shebang script runs).
 - [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
 
 ## Windows
@@ -75,5 +75,5 @@ These need eyes on a real browser; the automated tests can't judge them. Do each
 - [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit`. / See: a link with a token; the browser opens it.
 - [ ] Bash gate. Do: with Git Bash available, ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each.
 - [ ] PowerShell gate. Do: ask Claude to run `git push` through its PowerShell tool, then `Write-Output ok; git reset --hard`. / See: a gate card for each (the second is found after the `;`).
-- [ ] Claude binary. Do: with the npm-installed Claude, clear `claudePath`. / See: Health shows the version and path.
+- [ ] Claude binary. Do: with the npm-installed Claude, leave Settings → Path to claude empty, and make sure no native `claude.exe` is on Sennit's PATH (it wins over npm's `claude.cmd`). / See: Settings shows the version, node's path under Runs and the npm `cli.js` under Script.
 - [ ] Child processes die. Do: ask Claude to run `Start-Sleep 300` (or `sleep 300` in Bash), then Quit Sennit with confirm. / See: in Task Manager or `Get-Process`, no leftover `sleep`, `powershell` or `claude` process from that session.

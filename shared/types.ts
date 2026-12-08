@@ -83,7 +83,11 @@ export type Settings = {
 }
 
 export type Health = {
-  claude: { status: 'ok' | 'newer' | 'too_old' | 'missing'; path?: string; version?: string; message: string }
+  claude: {
+    status: 'ok' | 'newer' | 'too_old' | 'missing'; path?: string; version?: string; message: string
+    /** The script node runs, when `path` is node because an npm wrapper was found. */
+    script?: string
+  }
   account: AccountInfo | null
   store: { path: string; writable: boolean }
 }

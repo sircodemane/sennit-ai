@@ -1,8 +1,9 @@
 ---
 title: Settings does not show which Claude Sennit found
 type: qol
-status: open
+status: done
 found: 2026-12-07, preparing the "Claude binary" manual check
+closed: 2026-12-07, branch feat/settings-claude-details
 ---
 
 ## Now
@@ -16,3 +17,7 @@ Either show the path in Settings, or reword the check on all three OSes. Showing
 ## Notes
 
 Also reword the check to say how to run it: "clear `claudePath`" means leave the Claude path box empty, and a native `claude.exe` anywhere on PATH wins over npm's `claude.cmd` (`server/claude/binary.ts:43`), so it must be taken off Sennit's PATH.
+
+## Done
+
+Settings → Claude Code lists Runs (the path Sennit runs) and, for an npm wrapper, Script (the `cli.js` node runs). The server adds `script` to `health.claude`. The three "Claude binary" checks now say to leave the path box empty, and the Windows one says a native `claude.exe` on PATH wins.

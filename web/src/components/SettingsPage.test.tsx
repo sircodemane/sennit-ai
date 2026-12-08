@@ -237,6 +237,24 @@ describe('SettingsPage', () => {
     expect(post).toHaveBeenCalledWith('/api/health/refresh')
   })
 
+  it('shows which claude runs, and the script for an npm install', () => {
+    useSennit.setState({ health: { ...health, claude: { ...health.claude, path: 'C:/node/node.exe', script: 'C:/npm/cli.js' } } })
+    render(<SettingsPage />)
+    expect(screen.getByText('C:/node/node.exe')).toBeTruthy()
+    expect(screen.getByText('C:/npm/cli.js')).toBeTruthy()
+  })
+
+  it('shows the signed-in account with organization and plan', () => {
+    useSennit.setState({ health: { ...health, account: { email: 'me@example.invalid', organization: 'Acme', subscriptionType: 'max' } } })
+    render(<SettingsPage />)
+    expect(screen.getByText('me@example.invalid · Acme · max plan')).toBeTruthy()
+  })
+
+  it('says no account is known before a session has started', () => {
+    render(<SettingsPage />)
+    expect(screen.getByText('Not known yet. It shows once a session has started.')).toBeTruthy()
+  })
+
   it('saves an empty path as null', async () => {
     const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
     render(<SettingsPage />)
