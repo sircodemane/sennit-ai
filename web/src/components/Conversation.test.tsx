@@ -155,7 +155,8 @@ describe('Conversation', () => {
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
     unmount()
     show(ev)
-    expect(screen.getByText('Answered or withdrawn')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.getByText('Closed')).toBeTruthy()
   })
 
   it('shows Loading… while the load is in flight and "Nothing here yet" once loaded empty', async () => {

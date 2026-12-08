@@ -35,7 +35,7 @@ export function Item({ item }: { item: TimelineItem }) {
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
     case 'decision':
-      return <InlineDecision decisionId={item.decisionId} />
+      return <InlineDecision item={item} />
     case 'turn':
       return item.ok ? (
         <div className={styles.turnEnd}>{item.durationMs !== undefined ? `Finished in ${formatDuration(item.durationMs)}` : 'Finished'}</div>

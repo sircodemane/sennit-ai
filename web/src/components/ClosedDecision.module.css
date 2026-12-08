@@ -1,0 +1,91 @@
+.closed {
+  font-size: 13px;
+}
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+.arrow {
+  flex: none;
+  width: 10px;
+  font-size: 9px;
+  color: var(--muted);
+}
+.verdict {
+  flex: none;
+  font-weight: 600;
+}
+.ok {
+  color: var(--ok);
+}
+.need {
+  color: var(--need);
+}
+.accent {
+  color: var(--accent-text);
+}
+.muted {
+  color: var(--muted);
+}
+.arg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.answer {
+  color: var(--text);
+}
+.more,
+.note {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.panel {
+  margin: var(--space-1) 0 var(--space-2) var(--space-4);
+  padding: var(--space-3);
+  background: var(--rail);
+  border-radius: var(--r-card);
+}
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: var(--space-1);
+}
+.code {
+  margin: 0 0 var(--space-3);
+  font: 12.5px/1.5 var(--mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.quote {
+  margin: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--line);
+  color: var(--text-2);
+}
+.qa + .qa {
+  margin-top: var(--space-3);
+}
+.q {
+  color: var(--muted);
+}
+.a {
+  color: var(--text);
+  font-weight: 600;
+}

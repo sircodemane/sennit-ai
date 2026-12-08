@@ -3,7 +3,8 @@ import type { Decision, DecisionAnswer } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
-import { actionSummary } from '../timeline.ts'
+import { actionSummary, type DecisionItem } from '../timeline.ts'
+import { ClosedDecision } from './ClosedDecision.tsx'
 import { Markdown } from './Markdown.tsx'
 import { QuestionForm, questionsOf } from './QuestionForm.tsx'
 
@@ -281,8 +282,8 @@ export function DecisionCard({ decision, compact }: { decision: Decision; compac
 }
 
 /** A `decision` timeline item: the live card while the store still lists it, else a quiet closed line. */
-export function InlineDecision({ decisionId }: { decisionId: string }) {
-  const decision = useSennit((s) => s.decisions.find((d) => d.id === decisionId))
-  if (!decision) return <div className="decision-slot closed">Answered or withdrawn</div>
+export function InlineDecision({ item }: { item: DecisionItem }) {
+  const decision = useSennit((s) => s.decisions.find((d) => d.id === item.decisionId))
+  if (!decision) return <ClosedDecision item={item} />
   return <DecisionCard decision={decision} compact />
 }
