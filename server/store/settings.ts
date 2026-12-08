@@ -35,9 +35,14 @@ function isObject(x: unknown): x is Record<string, unknown> {
   return typeof x === 'object' && x !== null && !Array.isArray(x);
 }
 
-function validateRules(x: unknown, where: string): GateRule[] {
+/** On load (`lenient`) Sennit's reserved rules are dropped and `reason` stripped, so a person's file never blocks start-up; on save they are rejected. */
+function validateRules(x: unknown, where: string, lenient: boolean): GateRule[] {
   if (!Array.isArray(x)) throw new Error(`${where} must be a list of gate rules`);
-  return x.map((r, i) => {
+  const kept = lenient
+    ? x.filter((r) => !(isObject(r) && typeof r.id === 'string' && r.id.startsWith('builtin:')))
+        .map((r) => { if (!isObject(r) || r.reason === undefined) return r; const { reason: _reason, ...rest } = r; return rest; })
+    : x;
+  return kept.map((r, i) => {
     const at = `${where}[${i}]`;
     if (!isObject(r)) throw new Error(`${at} must be an object`);
     if (typeof r.id !== 'string' || !r.id) throw new Error(`${at} needs an id`);
@@ -46,7 +51,7 @@ function validateRules(x: unknown, where: string): GateRule[] {
       throw new Error(`${at} has an unknown action: ${String(r.action)}`);
     }
     if (r.id.startsWith('builtin:')) throw new Error(`${at} has an id starting with builtin:, which is reserved for Sennit's own rules`);
-    if (r.reason !== undefined) throw new Error(`${at} cannot have a reason; only Sennit's own rules carry one`);
+    if (r.reason !== undefined && !lenient) throw new Error(`${at} cannot have a reason; only Sennit's own rules carry one`);
     const tool = r.tool.trim();
     if (r.pattern !== undefined) {
       if (typeof r.pattern !== 'string') throw new Error(`${at} pattern must be text`);
@@ -63,14 +68,15 @@ function validateRules(x: unknown, where: string): GateRule[] {
   });
 }
 
-export function validateSettings(x: unknown): Settings {
+export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): Settings {
+  const lenient = opts.lenient === true;
   if (!isObject(x)) throw new Error('Settings must be an object');
   const gates = x.gates;
   if (!isObject(gates)) throw new Error('gates must be an object');
-  const personal = validateRules(gates.personal, 'gates.personal');
+  const personal = validateRules(gates.personal, 'gates.personal', lenient);
   if (!isObject(gates.projects)) throw new Error('gates.projects must be an object');
   const projects: Record<string, GateRule[]> = {};
-  for (const [id, rules] of Object.entries(gates.projects)) projects[id] = validateRules(rules, `gates.projects.${id}`);
+  for (const [id, rules] of Object.entries(gates.projects)) projects[id] = validateRules(rules, `gates.projects.${id}`, lenient);
   if (!isObject(x.defaults)) throw new Error('defaults must be an object');
   if (!isObject(x.notifications) || typeof x.notifications.desktop !== 'boolean') {
     throw new Error('notifications.desktop must be true or false');

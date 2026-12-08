@@ -181,3 +181,16 @@ describe('built-in gate rules are never stored', () => {
     expect(() => validateSettings(b)).toThrow(/builtin/);
   });
 });
+
+describe('loading a file that holds reserved rules', () => {
+  it('drops builtin: rules and strips reason instead of refusing', () => {
+    const s = defaultSettings();
+    const before = s.gates.personal.length;
+    s.gates.personal.push({ id: 'builtin:skill', tool: 'Skill', action: 'block' }, { id: 'y', tool: 'Skill', action: 'ask', reason: 'x' });
+    s.gates.projects.p = [{ id: 'builtin:files', tool: 'files', action: 'block' }];
+    const out = validateSettings(s, { lenient: true });
+    expect(out.gates.personal).toHaveLength(before + 1);
+    expect(out.gates.personal[before]).toEqual({ id: 'y', tool: 'Skill', action: 'ask' });
+    expect(out.gates.projects.p).toEqual([]);
+  });
+});

@@ -38,7 +38,7 @@ export type Sennit = { url: string; port: number; manager: SessionManager; shutd
 async function loadValidSettings(home: string): Promise<Settings> {
   const settings = await loadSettings(home)
   try {
-    return validateSettings(settings)
+    return validateSettings(settings, { lenient: true })
   } catch (err) {
     throw new Error(`The settings in ${path.join(home, 'settings.json')} are not valid: ${(err as Error).message}`)
   }
