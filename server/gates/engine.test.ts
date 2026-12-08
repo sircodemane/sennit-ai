@@ -293,3 +293,21 @@ describe('F3 splitter gaps never allow under a git push: ask rule', () => {
     expect(run('PowerShell', 'Start-Process -FilePath "notepad" -Wait').action).toBe('allow');
   });
 });
+
+describe('files group', () => {
+  const ask: GateRule = { id: 'f', tool: 'files', action: 'ask' };
+  const call = (toolName: string, rules: GateRule[], toolInput: unknown = {}) =>
+    evaluateGate({ toolName, toolInput, toolUseId: 't' } as never, rules).action;
+  it.each(['Write', 'Edit', 'NotebookEdit', 'MultiEdit', 'edit'])('matches %s', (tool) => {
+    expect(call(tool, [ask])).toBe('ask');
+  });
+  it('does not match Read or Bash', () => {
+    expect(call('Read', [ask])).toBe('allow');
+    expect(call('Bash', [ask], { command: 'echo > x' })).toBe('allow');
+  });
+  it('strictest wins against a single-tool rule', () => {
+    const rules: GateRule[] = [ask, { id: 'w', tool: 'Write', action: 'block' }];
+    expect(call('Write', rules)).toBe('block');
+    expect(call('Edit', rules)).toBe('ask');
+  });
+});

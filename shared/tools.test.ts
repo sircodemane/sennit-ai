@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionSummary, isKnownRuleTool, isShellRuleTool, ruleKey, shellToolKind, toolKey } from './tools.ts';
+import { actionSummary, isFileTool, isKnownRuleTool, isShellRuleTool, ruleKey, shellToolKind, toolKey } from './tools.ts';
 
 describe('shared tool names', () => {
   it('toolKey trims, lower-cases built-ins and keeps mcp__ names exact', () => {
@@ -32,5 +32,17 @@ describe('actionSummary', () => {
     expect(actionSummary('Agent', { prompt: 'p', description: 'd' })).toBe('d');
     expect(actionSummary('Grep', { n: 1, pattern: 'foo' })).toBe('foo');
     expect(actionSummary('Foo', null)).toBe('');
+  });
+});
+
+describe('files group', () => {
+  it('knows the files group', () => {
+    expect(isKnownRuleTool('files')).toBe(true);
+    expect(isShellRuleTool('files')).toBe(false);
+    expect(ruleKey({ tool: 'Files', pattern: 'x' })).toBe(ruleKey({ tool: 'files' }));
+  });
+  it('isFileTool covers the file-editing tools, ignoring case', () => {
+    for (const n of ['Write', 'Edit', 'NotebookEdit', 'MultiEdit', 'write']) expect(isFileTool(n)).toBe(true);
+    for (const n of ['Read', 'Bash', 'files']) expect(isFileTool(n)).toBe(false);
   });
 });

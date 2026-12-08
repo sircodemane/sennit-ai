@@ -10,7 +10,7 @@ import styles from './SettingsPage.module.css'
 import { cleanRules, GateRulesEditor } from './GateRulesEditor.tsx'
 import { useHealthCheck } from './HealthStrip.tsx'
 
-const TOOL_SUGGESTIONS = ['shell', 'Bash', 'PowerShell', 'WebFetch', 'Edit', 'Write']
+const TOOL_SUGGESTIONS = ['files', 'shell', 'Bash', 'PowerShell', 'WebFetch', 'Edit', 'Write']
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 

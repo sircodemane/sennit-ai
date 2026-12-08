@@ -8,6 +8,9 @@ export const SHELL_TOOLS: Readonly<Record<string, 'bash' | 'powershell' | 'both'
   Monitor: 'both',
 };
 
+/** The file-editing tools the `files` rule group covers. Shell commands that write files are not in it. */
+export const FILE_TOOLS: readonly string[] = ['Write', 'Edit', 'NotebookEdit', 'MultiEdit'];
+
 /** Claude Code's built-in tool names, for the rule editor's "unknown tool" warning. */
 export const BUILTIN_TOOLS: readonly string[] = [
   'Agent', 'AskUserQuestion', 'Bash', 'BashOutput', 'CronCreate', 'CronDelete', 'CronList', 'Edit', 'EnterPlanMode',
@@ -26,6 +29,13 @@ const isMcp = (name: string): boolean => name.toLowerCase().startsWith('mcp__');
 export function toolKey(name: string): string {
   const t = name.trim();
   return isMcp(t) ? t : t.toLowerCase();
+}
+
+const FILE_KEYS = new Set(FILE_TOOLS.map(toolKey));
+
+/** Is this one of the file-editing tools the `files` group covers. */
+export function isFileTool(toolName: string): boolean {
+  return FILE_KEYS.has(toolKey(toolName));
 }
 
 const SHELL_KIND = new Map(Object.entries(SHELL_TOOLS).map(([name, kind]) => [toolKey(name), kind]));
@@ -49,7 +59,7 @@ export function ruleKey(r: { tool: string; pattern?: string }): string {
   return `${toolKey(r.tool)}\u0000${pattern}`;
 }
 
-const KNOWN = new Set(['shell', ...BUILTIN_TOOLS.map(toolKey)]);
+const KNOWN = new Set(['shell', 'files', ...BUILTIN_TOOLS.map(toolKey)]);
 
 /** Is this a rule tool name that can match something: a built-in, `shell`, an MCP name, or a prefix of a built-in. */
 export function isKnownRuleTool(tool: string): boolean {

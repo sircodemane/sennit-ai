@@ -1,8 +1,9 @@
 ---
 title: Tool group gates, starting with file changes
 type: feature
-status: open
+status: done
 found: 2026-12-07, agreed with the user after a Write = ask rule let an Edit through with no card
+closed: 2026-12-08, feat: files tool group for gate rules
 ---
 
 ## Now
@@ -17,3 +18,4 @@ One rule covers every file-editing tool, for example a `files` group, offered wi
 
 - Limit to state in the page: shell commands can still write files, and a file group does not catch that.
 - To decide: the group's name, whether other groups are wanted, and how a single-tool rule and a group rule combine when both match.
+- Decided: the group is `files` (Write, Edit, NotebookEdit, MultiEdit), case-insensitive. A group rule and a single-tool rule combine like any two matching rules: the strictest action wins. Other groups are not wanted for now.

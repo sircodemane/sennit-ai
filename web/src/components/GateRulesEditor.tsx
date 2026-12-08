@@ -56,6 +56,9 @@ export function GateRulesEditor({
           {isShellRuleTool(rule.tool) && !(rule.pattern ?? '').trim() && (
             <span className={styles.note}>No pattern: applies to every {toolKey(rule.tool) === 'shell' ? 'shell' : rule.tool.trim()} command.</span>
           )}
+          {toolKey(rule.tool) === 'files' && (
+            <span className={styles.note}>Covers Write, Edit, NotebookEdit and MultiEdit. Shell commands can still write files; add shell rules for those.</span>
+          )}
           {rule.tool.trim() !== '' && !isKnownRuleTool(rule.tool) && (
             <span className={styles.warning}>Unknown tool: this rule may never match</span>
           )}

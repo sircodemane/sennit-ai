@@ -100,6 +100,20 @@ describe('SettingsPage', () => {
     }
   })
 
+  it('shows what a files rule covers, and offers it as a suggestion', async () => {
+    render(<SettingsPage />)
+    const personal = screen.getByRole('region', { name: 'Your tool gates' })
+    const hint = 'Covers Write, Edit, NotebookEdit and MultiEdit. Shell commands can still write files; add shell rules for those.'
+    expect(within(personal).queryByText(hint)).toBeNull()
+    const tool = within(personal).getAllByLabelText('Tool')[0] as HTMLInputElement
+    await userEvent.clear(tool)
+    await userEvent.type(tool, 'Files')
+    expect(within(personal).getByText(hint)).toBeTruthy()
+    expect(within(personal).queryByText('Unknown tool: this rule may never match')).toBeNull()
+    const options = [...document.querySelectorAll('#gate-tool-suggestions option')].map((o) => o.getAttribute('value'))
+    expect(options[0]).toBe('files')
+  })
+
   it('warns about an unknown tool name without blocking Save', async () => {
     const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
     render(<SettingsPage />)

@@ -3,7 +3,7 @@
 import type { GateAction, GateRule, GateVerdict } from '../../shared/types.ts';
 import { splitBash } from './split-bash.ts';
 import { splitPowerShell } from './split-powershell.ts';
-import { ruleKey, shellToolKind, toolKey } from '../../shared/tools.ts';
+import { isFileTool, ruleKey, shellToolKind, toolKey } from '../../shared/tools.ts';
 import { PROGRAM_SUFFIXES, programName as program } from './tokenize.ts';
 import type { SimpleCommand, SplitResult, Unclear } from './tokenize.ts';
 
@@ -55,6 +55,7 @@ function toolMatches(ruleTool: string, toolName: string): boolean {
   const tool = toolKey(toolName);
   if (rule === tool) return true;
   if (rule === 'shell') return isShellTool(toolName);
+  if (rule === 'files') return isFileTool(toolName);
   return rule.endsWith('*') && tool.startsWith(rule.slice(0, -1));
 }
 
