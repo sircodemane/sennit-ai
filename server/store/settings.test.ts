@@ -136,3 +136,20 @@ describe('load/saveSettings', () => {
     expect(await loadSettings(h.dir)).toEqual(s);
   });
 });
+
+describe('appearance', () => {
+  it('loads settings without appearance as System and Lagoon', async () => {
+    const h = await tmpHome();
+    homes.push(h);
+    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
+    expect((await loadSettings(h.dir)).appearance).toEqual({ theme: 'system', accent: 'lagoon' });
+  });
+  it('rejects an unknown theme or accent', () => {
+    expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'sepia', accent: 'lagoon' } })).toThrow(/appearance/);
+    expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'dark', accent: 'teal' } })).toThrow(/appearance/);
+  });
+  it('fills a missing appearance when validating', () => {
+    const { appearance: _a, ...rest } = defaultSettings();
+    expect(validateSettings(rest).appearance).toEqual({ theme: 'system', accent: 'lagoon' });
+  });
+});

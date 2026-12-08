@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { DEFAULT_APPEARANCE } from '../../shared/types.ts';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
 import { isShellRuleTool, SHELL_TOOLS } from '../../shared/tools.ts';
 import { readJson, writeJsonAtomic } from './json-file.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
+const THEMES: string[] = ['system', 'light', 'dark'];
+const ACCENTS: string[] = ['lagoon', 'iris', 'marigold'];
 const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
 
 export function defaultSettings(): Settings {
@@ -23,6 +26,7 @@ export function defaultSettings(): Settings {
     sleepAfterMinutes: 30,
     claudePath: null,
     cache: { models: null, account: null, cliVersion: null },
+    appearance: { ...DEFAULT_APPEARANCE },
   };
 }
 
@@ -75,7 +79,10 @@ export function validateSettings(x: unknown): Settings {
     throw new Error('claudePath must be text or null');
   }
   if (!isObject(x.cache)) throw new Error('cache must be an object');
-  return { ...(x as Settings), gates: { ...(gates as object), personal, projects } as Settings['gates'] };
+  const appearance = { ...DEFAULT_APPEARANCE, ...(isObject(x.appearance) ? x.appearance : {}) };
+  if (!THEMES.includes(appearance.theme)) throw new Error('appearance.theme must be system, light or dark');
+  if (!ACCENTS.includes(appearance.accent)) throw new Error('appearance.accent must be lagoon, iris or marigold');
+  return { ...(x as Settings), appearance, gates: { ...(gates as object), personal, projects } as Settings['gates'] };
 }
 
 const file = (home: string) => path.join(home, 'settings.json');
@@ -89,6 +96,7 @@ export async function loadSettings(home: string): Promise<Settings> {
     gates: { ...d.gates, ...(raw.gates ?? {}) },
     notifications: { ...d.notifications, ...(raw.notifications ?? {}) },
     cache: { ...d.cache, ...(raw.cache ?? {}) },
+    appearance: { ...d.appearance, ...(raw.appearance ?? {}) },
   };
 }
 

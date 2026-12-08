@@ -55,6 +55,11 @@ export type SessionSummary = {
   interruptedByShutdown?: boolean; error?: string
 }
 
+export type ThemeChoice = 'system' | 'light' | 'dark'
+export type AccentChoice = 'lagoon' | 'iris' | 'marigold'
+export type Appearance = { theme: ThemeChoice; accent: AccentChoice }
+export const DEFAULT_APPEARANCE: Appearance = { theme: 'system', accent: 'lagoon' }
+
 export type Settings = {
   gates: { personal: GateRule[]; projects: Record<string, GateRule[]> }
   defaults: Record<string, NewSessionDefaults>      // by project id
@@ -62,6 +67,7 @@ export type Settings = {
   sleepAfterMinutes: number
   claudePath: string | null
   cache: { models: ModelInfo[] | null; account: AccountInfo | null; cliVersion: string | null }
+  appearance: Appearance
 }
 
 export type Health = {

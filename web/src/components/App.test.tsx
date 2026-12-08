@@ -63,7 +63,7 @@ describe('App', () => {
   })
 
   it('shows the settings page in place of the conversation and inbox, keeping the stream list', () => {
-    useSennit.setState({ view: 'settings', settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: null, account: null, cliVersion: null } } })
+    useSennit.setState({ view: 'settings', settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: null, account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' } } })
     render(<App />)
     expect(screen.getByRole('main', { name: 'Settings' })).toBeTruthy()
     expect(screen.getByRole('complementary', { name: 'Streams' })).toBeTruthy()

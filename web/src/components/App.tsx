@@ -1,5 +1,6 @@
 import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
+import { useAppearance } from '../theme.ts'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
@@ -13,6 +14,7 @@ export function App() {
   const stopped = useSennit((s) => s.stopped)
   const view = useSennit((s) => s.view)
   useAttention()
+  useAppearance()
 
   if (stopped) return <div className="page-message">Sennit has stopped.</div>
 

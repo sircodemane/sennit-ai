@@ -16,6 +16,7 @@ const makeSettings = (): Settings => ({
   sleepAfterMinutes: 30,
   claudePath: null,
   cache: { models: null, account: null, cliVersion: '2.1.337' },
+  appearance: { theme: 'system', accent: 'lagoon' },
 })
 const health: Health = { claude: { status: 'ok', message: 'Claude Code 2.1.337 is ready.' }, account: null, store: { path: 'p', writable: true } }
 const SLEEP = 'Sleep idle sessions after N minutes'

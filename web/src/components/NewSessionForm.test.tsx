@@ -14,7 +14,7 @@ const mockPost = vi.mocked(post)
 const proj: ProjectInfo = { id: 'p1', name: 'alpha', path: '/alpha' }
 const settings = (over: Partial<Settings> = {}, models: ModelInfo[] | null = null): Settings => ({
   gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null,
-  cache: { models, account: null, cliVersion: null }, ...over,
+  cache: { models, account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, ...over,
 })
 const options = (name: string) => Array.from((screen.getByLabelText(name) as HTMLSelectElement).options).map((o) => o.value)
 

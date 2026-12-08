@@ -20,6 +20,8 @@
     "sennit:debug": "node --inspect dist/server/cli.js"
   },
   "dependencies": {
+    "@fontsource/hanken-grotesk": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tanstack/react-virtual": "^3.14.32",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
