@@ -1,3 +1,5 @@
+import { Button } from '../ui/Button.tsx'
+import styles from './SettingsPage.module.css'
 import { isKnownRuleTool, isShellRuleTool, ruleKey, toolKey } from '../../../shared/tools.ts'
 import type { GateAction, GateRule } from '../../../shared/types.ts'
 
@@ -29,10 +31,10 @@ export function GateRulesEditor({
     onChange(rules.map((r) => (r.id === id ? { ...r, ...patch } : r)))
 
   return (
-    <section className="gate-rules" aria-label={label}>
-      {rules.length === 0 && <p className="muted">No rules.</p>}
+    <section className={styles.rules} aria-label={label}>
+      {rules.length === 0 && <p className={styles.muted}>No rules.</p>}
       {rules.map((rule) => (
-        <div className="gate-rule" key={rule.id}>
+        <div className={styles.rule} key={rule.id}>
           <input aria-label="Tool" list="gate-tool-suggestions" value={rule.tool} onChange={(e) => update(rule.id, { tool: e.target.value })} />
           <input
             aria-label="Pattern"
@@ -48,24 +50,24 @@ export function GateRulesEditor({
               </option>
             ))}
           </select>
-          <button type="button" onClick={() => onChange(rules.filter((r) => r.id !== rule.id))}>
+          <Button onClick={() => onChange(rules.filter((r) => r.id !== rule.id))}>
             Remove
-          </button>
+          </Button>
           {isShellRuleTool(rule.tool) && !(rule.pattern ?? '').trim() && (
-            <span className="gate-hint">No pattern: applies to every {toolKey(rule.tool) === 'shell' ? 'shell' : rule.tool.trim()} command.</span>
+            <span className={styles.note}>No pattern: applies to every {toolKey(rule.tool) === 'shell' ? 'shell' : rule.tool.trim()} command.</span>
           )}
           {rule.tool.trim() !== '' && !isKnownRuleTool(rule.tool) && (
-            <span className="gate-warning">Unknown tool: this rule may never match</span>
+            <span className={styles.warning}>Unknown tool: this rule may never match</span>
           )}
-          {overridden.has(ruleKey(rule)) && <span className="gate-override">overrides your personal rule</span>}
+          {overridden.has(ruleKey(rule)) && <span className={styles.note}>overrides your personal rule</span>}
         </div>
       ))}
-      <p className="muted gate-pattern-hint">
+      <p className={styles.note}>
         Patterns match the words as written: <code>rm -rf</code> does not match <code>rm --recursive --force</code>.
       </p>
-      <button type="button" onClick={() => onChange([...rules, { id: newId(), tool: '', action: 'ask' }])}>
+      <Button onClick={() => onChange([...rules, { id: newId(), tool: '', action: 'ask' }])}>
         Add rule
-      </button>
+      </Button>
     </section>
   )
 }

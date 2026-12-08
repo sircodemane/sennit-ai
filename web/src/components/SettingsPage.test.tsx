@@ -83,7 +83,7 @@ describe('SettingsPage', () => {
   it('explains that patterns match the words as written (M6)', () => {
     render(<SettingsPage />)
     const personal = screen.getByRole('region', { name: 'Your tool gates' })
-    const hint = within(personal).getByText((_t, el) => el?.classList.contains('gate-pattern-hint') ?? false)
+    const hint = within(personal).getByText(/Patterns match the words as written/)
     expect(hint.textContent).toBe('Patterns match the words as written: rm -rf does not match rm --recursive --force.')
   })
 
@@ -124,7 +124,7 @@ describe('SettingsPage', () => {
     })
     render(<SettingsPage />)
     await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1')
-    const project = screen.getByRole('region', { name: 'Rules for Alpha' })
+    const project = screen.getByRole('region', { name: 'Rules for Alpha (/a)' })
     await userEvent.click(within(project).getByRole('button', { name: 'Add rule' }))
     await userEvent.type(within(project).getByLabelText('Tool'), 'Shell')
     await userEvent.type(within(project).getByLabelText('Pattern'), 'git push')
@@ -140,7 +140,7 @@ describe('SettingsPage', () => {
   it('marks a project rule that overrides a personal one', async () => {
     render(<SettingsPage />)
     await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1')
-    const project = screen.getByRole('region', { name: 'Rules for Alpha' })
+    const project = screen.getByRole('region', { name: 'Rules for Alpha (/a)' })
     await userEvent.click(within(project).getByRole('button', { name: 'Add rule' }))
     await userEvent.type(within(project).getByLabelText('Tool'), 'shell')
     await userEvent.type(within(project).getByLabelText('Pattern'), 'git  push')
@@ -245,5 +245,93 @@ describe('SettingsPage', () => {
     await userEvent.clear(path)
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect((post.mock.calls[0] as unknown as [string, Settings])[1].claudePath).toBeNull()
+  })
+
+  describe('Appearance', () => {
+    const editGate = async () => {
+      const personal = screen.getByRole('region', { name: 'Your tool gates' })
+      await userEvent.type(within(personal).getAllByLabelText('Pattern')[0], ' --force')
+    }
+    const lastBody = (post: { mock: { calls: unknown[][] } }) => (post.mock.calls[post.mock.calls.length - 1] as unknown as [string, Settings])[1]
+
+    it('has radio groups for theme and accent, with the current choice checked', () => {
+      render(<SettingsPage />)
+      const theme = screen.getByRole('radiogroup', { name: 'Theme' })
+      expect(within(theme).getAllByRole('radio').map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+      expect(within(theme).getByRole('radio', { name: 'System' })).toBeTruthy()
+      const accent = screen.getByRole('radiogroup', { name: 'Accent' })
+      expect(within(accent).getByRole('radio', { name: 'Lagoon' }).getAttribute('aria-checked')).toBe('true')
+      expect(within(accent).getAllByRole('radio')).toHaveLength(3)
+    })
+
+    it('applies and saves a theme at once, without the draft', async () => {
+      const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      await editGate()
+      await userEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+      expect(document.documentElement.dataset.theme).toBe('dark')
+      expect(post).toHaveBeenCalledTimes(1)
+      const body = lastBody(post)
+      expect(body.appearance).toEqual({ theme: 'dark', accent: 'lagoon' })
+      expect(body.gates).toEqual(makeSettings().gates)
+    })
+
+    it('does not warn "changed elsewhere" after its own appearance change', async () => {
+      vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      await editGate()
+      await userEvent.click(screen.getByRole('radio', { name: 'Iris' }))
+      useSennit.setState({ settings: { ...makeSettings(), appearance: { theme: 'system', accent: 'iris' } } })
+      await Promise.resolve()
+      expect(screen.queryByText('Settings changed elsewhere')).toBeNull()
+    })
+
+    it('keeps the unsaved gate edit after an appearance change', async () => {
+      vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      await editGate()
+      await userEvent.click(screen.getByRole('radio', { name: 'Light' }))
+      useSennit.setState({ settings: { ...makeSettings(), appearance: { theme: 'light', accent: 'lagoon' } } })
+      const personal = screen.getByRole('region', { name: 'Your tool gates' })
+      expect(within(personal).getByDisplayValue('git push --force')).toBeTruthy()
+      expect(screen.queryByText('Settings changed elsewhere')).toBeNull()
+      expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    it('Save carries the latest appearance even before the store has echoed it', async () => {
+      const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      await editGate()
+      await userEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(post).toHaveBeenCalledTimes(2)
+      const body = lastBody(post)
+      expect(body.appearance.theme).toBe('dark')
+      expect(body.gates.personal[0].pattern).toBe('git push --force')
+    })
+
+    it('moves between options with the arrow keys', async () => {
+      vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      screen.getByRole('radio', { name: 'System' }).focus()
+      await userEvent.keyboard('{ArrowRight}')
+      expect(screen.getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true')
+      expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Light' }))
+    })
+  })
+
+  it('shows each project path in the picker and in the rules heading', async () => {
+    useSennit.setState({
+      homeDir: '/home/me',
+      projects: [
+        { id: 'a', name: 'app', path: '/home/me/work/app' },
+        { id: 'b', name: 'app', path: '/srv/app' },
+      ],
+    })
+    render(<SettingsPage />)
+    expect(screen.getByRole('option', { name: 'app (~/work/app)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'app (/srv/app)' })).toBeTruthy()
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'a')
+    expect(screen.getByRole('region', { name: 'Rules for app (~/work/app)' })).toBeTruthy()
   })
 })
