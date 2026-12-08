@@ -6,6 +6,8 @@
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
+  /* The timeline rows size their side padding against this width (cqw) to line up with the header. */
+  container-type: inline-size;
 }
 
 .header {
@@ -16,8 +18,8 @@
   box-sizing: border-box;
 }
 .title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 16.5px;
+  font-weight: 650;
   overflow-wrap: anywhere;
 }
 .chips {
@@ -59,21 +61,30 @@
   margin: 0;
 }
 
+/* The gutter on both edges keeps the centred column where the header and message box are, scrollbar or not. */
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
 }
 .column {
   position: relative;
   width: 100%;
   max-width: var(--column-max);
   margin: 0 auto;
-  padding: 0 var(--space-5);
-  box-sizing: border-box;
 }
+/*
+ * Rows are absolutely positioned across the column, so the side padding lives on each row. The header, footer and
+ * message box have var(--space-5) inside min(column-max, 100cqw); the row's 50% is half the column, which the
+ * scrollbar gutter narrows when the window is narrow. This padding puts the row's text on the header's edges either way.
+ */
 .row {
-  padding: 3px 0;
+  padding: 3px calc(50% - min(var(--column-max) / 2, 50cqw) + var(--space-5));
+}
+/* A tool row keeps its vertical spacing inside its left rule (ActionRow), so consecutive calls share one unbroken rule. */
+.toolRow {
+  padding-block: 0;
 }
 
 .jump {

@@ -1,10 +1,11 @@
+/* The 3px top and bottom sit inside the rule, so consecutive top-level calls draw one continuous rule. */
 .action {
   border-left: 2px solid var(--chip);
-  padding-left: var(--space-3);
+  padding: 3px 0 3px var(--space-3);
 }
 .children .action {
   border-left: 0;
-  padding-left: 0;
+  padding: 0;
 }
 .head {
   display: flex;

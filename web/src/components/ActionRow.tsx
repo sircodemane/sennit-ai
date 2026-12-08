@@ -21,8 +21,9 @@ export function actionResultLabel(item: ActionItem): string | undefined {
   const content = item.result?.content
   if (content === undefined) return undefined
   if (item.name === 'Bash') {
-    const passed = /(\d+) passed/.exec(content)
-    if (passed) return `${passed[1]} passed`
+    // Vitest prints "Test Files  2 passed" before "Tests  12 passed": prefer the Tests line, else the last count.
+    const passed = /\bTests\s+(\d+) passed/.exec(content)?.[1] ?? [...content.matchAll(/(\d+) passed/g)].pop()?.[1]
+    if (passed) return `${passed} passed`
   }
   if (item.name === 'Glob') {
     const n = content.split('\n').filter(Boolean).length
@@ -75,7 +76,6 @@ export function ActionRow({ item }: { item: ActionItem }) {
         <span className={styles.arg}>{clip(full)}</span>
         {label && <span className={styles.label}>{label}</span>}
       </button>
-      {item.task?.summary && <div className={styles.summary}>{item.task.summary}</div>}
       {open && (
         <div className={styles.detail}>
           <CappedText text={JSON.stringify(item.input, null, 2) ?? ''} />
@@ -89,6 +89,7 @@ export function ActionRow({ item }: { item: ActionItem }) {
           ))}
         </div>
       )}
+      {item.task?.summary && <div className={styles.summary}>{item.task.summary}</div>}
     </div>
   )
 }

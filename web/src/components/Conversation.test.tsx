@@ -171,6 +171,26 @@ describe('Conversation', () => {
     expect(screen.queryByText('Loading…')).toBeNull()
   })
 
+  it('shows a new session\'s waiting prompt in Up next without "Nothing here yet"', () => {
+    show([{ type: 'user.message', id: 'm1', text: 'Fix the build', mode: 'next' }], { state: 'starting' })
+    expect(screen.getByText('Up next')).toBeTruthy()
+    expect(screen.getByText('Fix the build')).toBeTruthy()
+    expect(screen.queryByText('Nothing here yet')).toBeNull()
+    expect(screen.queryByText('Send a message to start this session.')).toBeNull()
+    expect(screen.getByText('Starting…')).toBeTruthy()
+  })
+
+  it('shows the subagent summary after its nested rows', () => {
+    show([
+      { type: 'tool.call', id: 'a', name: 'Agent', input: { description: 'dig' } },
+      { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'x.ts' }, parentToolUseId: 'a' },
+      { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'completed', summary: 'all done' },
+    ])
+    const nested = screen.getByRole('button', { name: /Read x.ts/ })
+    const after = nested.compareDocumentPosition(screen.getByText('all done')) & Node.DOCUMENT_POSITION_FOLLOWING
+    expect(after).toBeTruthy()
+  })
+
   it('renders a self-parented action without recursing forever', () => {
     show([{ type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'a' }])
     expect(screen.getAllByRole('button', { name: /^Agent/ })).toHaveLength(1)

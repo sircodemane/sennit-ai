@@ -1,5 +1,5 @@
 .page {
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
   overflow-y: auto;
   padding: var(--space-6) var(--space-4);
   background: var(--bg);

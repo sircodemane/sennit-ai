@@ -79,7 +79,7 @@ function Timeline({ items }: { items: TimelineItem[] }) {
               key={v.key}
               data-index={v.index}
               ref={virtualizer.measureElement}
-              className={styles.row}
+              className={items[v.index]!.kind === 'action' ? `${styles.row} ${styles.toolRow}` : styles.row}
               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${v.start}px)` }}
             >
               <Item item={items[v.index]!} />
@@ -103,7 +103,7 @@ export function Conversation({ children }: { children?: ReactNode }) {
   const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
   const background = useMemo(() => (events ? latestBackgroundCount(events) : 0), [events])
-  const items = useMemo(() => (events ? splitUpNext(buildTimeline(events)).timeline : []), [events])
+  const { timeline: items, upNext } = useMemo(() => (events ? splitUpNext(buildTimeline(events)) : { timeline: [], upNext: [] }), [events])
 
   if (id === null || !session) {
     return (
@@ -139,11 +139,14 @@ export function Conversation({ children }: { children?: ReactNode }) {
         </div>
       ) : events === undefined || loading ? (
         <div className={styles.status}>Loading…</div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && upNext.length === 0 ? (
         <div className={styles.status}>
           <div className={styles.statusTitle}>Nothing here yet</div>
           <div>Send a message to start this session.</div>
         </div>
+      ) : items.length === 0 ? (
+        // Only queued messages (a new session's prompt waits in Up next until Claude has started).
+        <div className={styles.status}>{session.state === 'starting' && 'Starting…'}</div>
       ) : (
         <Timeline key={id} items={items} />
       )}
