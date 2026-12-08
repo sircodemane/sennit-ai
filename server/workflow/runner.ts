@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
@@ -57,7 +58,14 @@ function newEntry(feature: Feature, tasks: Task[]): Entry {
   return { feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false, reviewWrites: Promise.resolve() }
 }
 
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+async function pathExists(p: string): Promise<boolean> {
+  return fs.lstat(p).then(() => true, (err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return false
+    throw err
+  })
+}
+
+const errorText =(err: unknown): string => (err instanceof Error ? err.message : String(err))
 const SHUTTING_DOWN = 'Sennit is shutting down.'
 const REMOVING = 'Sennit is removing this feature.'
 
@@ -138,9 +146,13 @@ export class WorkflowRunner {
     if (!project?.gitRoot) throw new Error('Features need a git project.')
     const name = typeof title === 'string' ? title.trim() : ''
     if (!name) throw new Error('Give the feature a title.')
+    // Checked again with nothing awaited before the feature is added, so two creates at once never share a slug.
+    let slug: string
+    do slug = await this.uniqueSlug(projectId, project.gitRoot, slugify(name))
+    while (this.slugTaken(projectId, slug))
     const now = this.now()
     const feature: Feature = {
-      id: randomUUID(), projectId, title: name, slug: this.uniqueSlug(projectId, slugify(name)), createdAt: now, updatedAt: now,
+      id: randomUUID(), projectId, title: name, slug, createdAt: now, updatedAt: now,
       phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [],
     }
     // In memory first, so the new session's launch finds its feature; the queue holds its tool calls until it is recorded.
@@ -607,10 +619,23 @@ export class WorkflowRunner {
     return [...ids]
   }
 
-  private uniqueSlug(projectId: string, base: string): string {
-    const taken = new Set([...this.features.values()].filter((e) => e.feature.projectId === projectId).map((e) => e.feature.slug))
-    if (!taken.has(base)) return base
-    for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`
+  /**
+   * The first of `base`, `base-2`, ... that no feature here uses and whose branch and worktree folder don't exist:
+   * removing a feature keeps its branch (and maybe its folder), and Start refuses to reuse either.
+   */
+  private async uniqueSlug(projectId: string, gitRoot: string, base: string): Promise<string> {
+    for (let n = 1; ; n++) {
+      const slug = n === 1 ? base : `${base}-${n}`
+      if (this.slugTaken(projectId, slug)) continue
+      if (await this.git.branchExists(gitRoot, `sennit/${slug}`)) continue
+      if (await pathExists(worktreeDir(this.deps.home, projectId, slug))) continue
+      return slug
+    }
+  }
+
+  private slugTaken(projectId: string, slug: string): boolean {
+    for (const e of this.features.values()) if (e.feature.projectId === projectId && e.feature.slug === slug) return true
+    return false
   }
 
   private sessionDefaults(projectId: string): Pick<NewSessionRequest, 'model' | 'effort' | 'permissionMode'> {

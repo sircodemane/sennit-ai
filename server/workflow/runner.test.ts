@@ -362,8 +362,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('an existing branch stops preparing with needs you (Review Focus 3)', async () => {
-    await run('git', ['branch', 'sennit/csv-export'], { cwd: repo })
     const f = await toPlanReview()
+    // Made after create picked the slug (create skips a slug whose branch exists).
+    await run('git', ['branch', 'sennit/csv-export'], { cwd: repo })
     await runner.act(f.id, { type: 'start' })
     const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
@@ -509,6 +510,28 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const c = await runner.create(project.id, 'csv export')
     expect([a.slug, b.slug, c.slug]).toEqual(['csv-export', 'csv-export-2', 'csv-export-3'])
     expect(runner.list().map((x) => x.id).sort()).toEqual([a.id, b.id, c.id].sort())
+  })
+
+  it('a new feature with a deleted one\'s title gets a fresh slug, since the old branch is kept', async () => {
+    const { f } = await toImplementer()
+    await runner.remove(f.id, { removeWorktree: true })
+    expect(await branchListed('sennit/csv-export')).toBe(true)
+    const again = await runner.create(project.id, 'CSV export')
+    expect(again.slug).toBe('csv-export-2')
+    await tool('s4', 'save_spec', { markdown: '# Spec' })
+    await runner.act(again.id, { type: 'plan_it' })
+    await waitLive(again.id, 's5')
+    await tool('s5', 'save_tasks', { tasks: [planned('a')] })
+    await runner.act(again.id, { type: 'start' })
+    const live = await waitFor(() => view(again.id).live?.sessionId, 'implementer live')
+    expect(view(again.id)).toMatchObject({ phase: 'running', worktree: { branch: 'sennit/csv-export-2' } })
+    expect(view(again.id).blocked).toBeUndefined()
+    expect(fake.get(live)?.workflow?.kind).toBe('implementer')
+  })
+
+  it('a slug whose worktree folder is still there is skipped', async () => {
+    await fs.mkdir(path.join(home, 'worktrees', project.id, 'csv-export'), { recursive: true })
+    expect((await runner.create(project.id, 'CSV export')).slug).toBe('csv-export-2')
   })
 
   it('create removes the feature when its session cannot start', async () => {

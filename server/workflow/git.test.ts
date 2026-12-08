@@ -157,10 +157,13 @@ describe('git', () => {
     expect(await exists(wt)).toBe(false)
   })
 
-  it('deleteBranch deletes a branch', async () => {
+  it('deleteBranch deletes a branch; branchExists sees it', async () => {
+    expect(await git.branchExists(repo, 'sennit/csv')).toBe(false)
     await git.createWorktree({ projectPath: repo, gitRoot: repo, worktreePath: wt, branch: 'sennit/csv' })
     await git.removeWorktree(repo, wt)
+    expect(await git.branchExists(repo, 'sennit/csv')).toBe(true)
     await git.deleteBranch(repo, 'sennit/csv')
+    expect(await git.branchExists(repo, 'sennit/csv')).toBe(false)
     expect((await run('git', ['branch', '--list', 'sennit/csv'], { cwd: repo })).stdout.trim()).toBe('')
     await expect(git.deleteBranch(repo, 'sennit/csv')).rejects.toThrow(/sennit\/csv/)
   })

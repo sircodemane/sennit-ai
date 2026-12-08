@@ -31,6 +31,8 @@ export type GitOps = {
   diff(dir: string, from: string, to: string): Promise<string>
   /** `force` removes it even with changes in it; only for a worktree Sennit just made. */
   removeWorktree(gitRoot: string, worktreePath: string, o?: { force?: boolean }): Promise<void>
+  /** `refs/heads/<branch>` exists in the repo at `gitRoot`. */
+  branchExists(gitRoot: string, branch: string): Promise<boolean>
   /** `git branch -D`: only for a branch Sennit just made. */
   deleteBranch(gitRoot: string, branch: string): Promise<void>
 }
@@ -200,6 +202,8 @@ export const git: GitOps = {
   async removeWorktree(gitRoot, worktreePath, o = {}) {
     await runGit(gitRoot, ['worktree', 'remove', ...(o.force ? ['--force'] : []), worktreePath])
   },
+
+  branchExists,
 
   async deleteBranch(gitRoot, branch) {
     await runGit(gitRoot, ['branch', '-D', branch])
