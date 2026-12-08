@@ -1,0 +1,38 @@
+---
+title: A child process outlives Sennit on Windows
+type: bug
+status: open
+found: 2026-12-07, manual check "Child processes die"
+---
+
+## What happens
+
+A background Bash `sleep 300` was running (PID 27092), Sennit (started with node in Git Bash) was stopped with Ctrl+C and printed "Sennit is stopping.", and the `sleep` kept running. Its parent (17648) no longer existed.
+
+## Why
+
+Cause not confirmed; both could apply, and the switchboard result (see Evidence) makes B more plausible than first thought.
+
+- A: Claude exited within 3 s, so nothing killed what it left behind.
+- B: `killTree` ran, but `taskkill /T` follows parent links and Git Bash had broken the chain. 17648 was only seen missing after the stop.
+
+Path: the signal arrived, so shutdown reaches `conn.stop()` (`server/sessions/manager.ts:301`). `stop()` closes stdin and calls `killTree` only if Claude is still running after 3 s (`server/claude/connection.ts:339`).
+
+Probably also affected: deleting a session (`manager.ts:243`), and anything else that goes through `stop()`. A force-killed or crashed server never runs `stop()` at all.
+
+## Want
+
+Nothing a session started survives that session being stopped.
+
+## Evidence
+
+- Not reproduced with PowerShell, 2026-12-07 11:21: a background PowerShell `Start-Sleep 300` (chain `claude.exe` → `cmd.exe` → `powershell.exe`, Sennit started with `npm run sennit` from Git Bash) died when Sennit was quit; all four processes down to the server were gone. One run; quit with Ctrl+C, as in the failing case. This differs from the failing case in the shell Claude used, and in how Sennit was started (`npm run sennit`, not `node` directly). Keep open for more testing (user, 2026-12-07).
+- Seen before without Sennit: the switchboard project tested this on 2026-11-28 (its memory note `no-schema-edits-with-app-open.md`, also `.claude/director.md`). Killing the shell of a Bash-tool (Git Bash) background dev server left bash → bash → npm node → cmd → vite node alive and the port still serving; the same server started with the PowerShell tool died as a whole tree. So Git Bash is the leading suspect. Sennit would still need to handle it, since sessions use the Bash tool on Windows.
+
+## Test first
+
+On a branch: fake Claude starts a long-running grandchild, exits promptly when stdin closes, and the grandchild must be gone after `stop()`. `kill-tree.test.ts` only covers a live root and plain Node processes.
+
+## Notes
+
+Likely fix: a Windows Job Object that kills its processes on close (needs a native add-on or helper; decide before building). First confirm it catches a `sleep` started through Git Bash. `taskkill` after Claude has exited is too late.

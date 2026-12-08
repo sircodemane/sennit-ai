@@ -2,7 +2,7 @@
 
 Run these before each release, with `sennit` started from a build (see "Run from a clone" in the README: `npm run build`, then `npm link` once, or run `node dist/server/cli.js`) and a real, logged-in Claude Code (at least 2.1.337). The automated tests use a fake Claude and cannot catch a change in the real CLI. "#n" is the row in `spikes/stream-json/FINDINGS.md`.
 
-Use a scratch git project. Keep this file unticked: copy it for each run to a place outside the repo, tick the copy, and note the Claude Code version and the OS at the top of it.
+Use a scratch git project. Keep this file unticked: for each run, copy it to `docs/manual-runs/YYYY-MM-DD-<os>.md`, tick the copy, note the Claude Code version and the OS at the top, and file each failure as a ticket in `docs/tickets/`.
 
 Where things are set:
 - **Personal gate**: Sennit's Settings page, Tool gates, "Your tool gates". It applies in every project.
