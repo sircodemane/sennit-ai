@@ -1,8 +1,9 @@
 ---
 title: Show that a turn is in progress, even when nothing new is drawn
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, 48380eb
 ---
 
 ## Now

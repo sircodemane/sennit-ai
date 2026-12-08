@@ -45,6 +45,17 @@ Sennit registers its gate for `PreSkillShellCommand` too. A skill's `!` command 
 - [ ] Ask rule. Do: the same with the rule set to ask. / See: the command does not run, no card opens, and the notice says skill commands can't be approved interactively and how to allow this one.
 - [ ] Allow. Do: add a project rule `shell` / `git push` = allow (the same pattern as the gate, so it replaces it) and run the skill again. / See: the command runs and no notice appears.
 
+## Visual redesign
+
+These need eyes on a real browser; the automated tests can't judge them. Do each in the scratch project with at least one session working, one waiting on you (open decision) and one idle.
+
+- [ ] Surfaces in light and dark. Do: in Settings choose Light, then Dark, and visit the session list, a conversation (with a code block, a table and a failed tool call), the inbox with an open card and a closed one, Settings, the New session and Add project forms, the Quit confirmation, the health strip and the reconnecting bar (stop the server briefly). / See: every surface reads clearly in both modes, with no leftover old-theme colours, and text is legible on every background.
+- [ ] Each accent. Do: in both modes choose Lagoon, Iris and Marigold. / See: the main button, radio dot, logo strand, selected session and links change; Marigold's button text is dark and still readable.
+- [ ] Width. Do: view everything at full width and again below 860px. / See: below 860px the inbox drops under the conversation and nothing is crushed or cut off.
+- [ ] Keyboard focus. Do: press Tab through the whole page, including the forms, the session menu, the Settings controls and the appearance picker. / See: every focused element shows a 2px accent ring, and none is invisible.
+- [ ] Reduced motion. Do: turn on the operating system's reduce-motion setting while a turn is running. / See: the activity spinner stops spinning.
+- [ ] No flash. Do: with Dark chosen in Settings, reload the page several times (also with the OS in light mode). / See: the page never flashes light before turning dark.
+
 ## macOS
 
 - [ ] Install. Do: `npm install`, `npm run build`, `npm link`, `sennit`. / See: Sennit prints a link with a token and the browser opens it.

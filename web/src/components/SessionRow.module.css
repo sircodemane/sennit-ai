@@ -37,6 +37,12 @@
 .rename input {
   width: 100%;
   box-sizing: border-box;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  padding: var(--space-1) var(--space-2);
 }
 .menuButton {
   opacity: 0;

@@ -1,8 +1,9 @@
 ---
 title: Show each project's full path, not only its folder name
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, 1322d07
 ---
 
 ## Now

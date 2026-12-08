@@ -1,8 +1,9 @@
 ---
 title: A cancelled message looks like a sent one
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user during the manual checks
+closed: 2026-12-07, 6f182e4
 ---
 
 ## Now

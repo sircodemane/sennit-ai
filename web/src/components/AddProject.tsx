@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { Button } from '../ui/Button.tsx'
+import styles from './forms.module.css'
 
 export function AddProject() {
   const [open, setOpen] = useState(false)
@@ -39,13 +40,13 @@ export function AddProject() {
   }
 
   return (
-    <form className="inline-form" onSubmit={(e) => void submit(e)}>
+    <form className={styles.form} onSubmit={(e) => void submit(e)}>
       <input aria-label="Project folder" placeholder="Folder path" value={path} onChange={(e) => setPath(e.target.value)} autoFocus />
-      <div className="row">
-        <button type="submit" disabled={busy}>Add</button>
-        <button type="button" onClick={close}>Cancel</button>
+      <div className={styles.row}>
+        <Button variant="primary" type="submit" disabled={busy}>Add</Button>
+        <Button onClick={close}>Cancel</Button>
       </div>
-      {error !== null && <div role="alert" className="error-text">{error}</div>}
+      {error !== null && <div role="alert" className={styles.error}>{error}</div>}
     </form>
   )
 }

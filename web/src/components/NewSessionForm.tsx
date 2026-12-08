@@ -5,6 +5,8 @@ import { PERMISSION_MODES } from '../../../shared/types.ts'
 import { errorMessage, get, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
+import { Button } from '../ui/Button.tsx'
+import styles from './forms.module.css'
 
 type Worktree = { path: string; branch?: string }
 
@@ -63,7 +65,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
   }
 
   return (
-    <form className="inline-form" onSubmit={(e) => void submit(e)}>
+    <form className={styles.form} onSubmit={(e) => void submit(e)}>
       <label>
         Working folder
         <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
@@ -109,11 +111,11 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
         First prompt (optional)
         <textarea rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
       </label>
-      <div className="row">
-        <button type="submit" disabled={busy}>Start session</button>
-        <button type="button" onClick={onDone}>Cancel</button>
+      <div className={styles.row}>
+        <Button variant="primary" type="submit" disabled={busy}>Start session</Button>
+        <Button onClick={onDone}>Cancel</Button>
       </div>
-      {error !== null && <div role="alert" className="error-text">{error}</div>}
+      {error !== null && <div role="alert" className={styles.error}>{error}</div>}
     </form>
   )
 }

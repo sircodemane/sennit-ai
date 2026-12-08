@@ -1,8 +1,9 @@
 ---
 title: The session header shows the model but not the effort level
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, b5c8a5d
 ---
 
 ## Now

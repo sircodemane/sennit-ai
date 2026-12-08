@@ -1,8 +1,9 @@
 ---
 title: A closed card doesn't say what you decided
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, 0f8f01e
 ---
 
 ## Now

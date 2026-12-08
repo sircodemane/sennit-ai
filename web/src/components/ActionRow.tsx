@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { actionSummary } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
+import { Button } from '../ui/Button.tsx'
 import styles from './ActionRow.module.css'
 // ActionRow and Item import each other on purpose: both only reference the other inside render functions, never at
 // module load, and buildTimeline guarantees the children tree is finite.
@@ -39,9 +40,9 @@ function CappedText({ text }: { text: string }) {
     <>
       <pre className={styles.code}>{cut ? lines.slice(0, RESULT_LINES).join('\n') : text}</pre>
       {cut && (
-        <button type="button" onClick={() => setAll(true)}>
+        <Button onClick={() => setAll(true)}>
           Show all {lines.length} lines
-        </button>
+        </Button>
       )}
     </>
   )

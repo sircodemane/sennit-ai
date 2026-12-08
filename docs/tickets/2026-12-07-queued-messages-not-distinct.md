@@ -1,8 +1,9 @@
 ---
 title: Queued messages could be more distinct
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user during the manual checks
+closed: 2026-12-07, 48380eb
 ---
 
 ## Now

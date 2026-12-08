@@ -7,20 +7,20 @@
   --line: #E8EAEE;
   --text: #22262E;
   --text-2: #4B505B;
-  --muted: #6E7480;
+  --muted: #646A76;
   --chip: #EEF0F3;
   --you: #F0F2F5;
   --code: #F5F6F8;
-  --need: #D6336C;
+  --need: #CC2A63;
   --on-need: #FFFFFF;
   --ok: #2F7D4F;
   --warn-bg: #FBF3DF;
   --warn: #8A5A00;
-  --idle: #C5C9D0;
+  --idle: #7F8591;
 
   --accent: #0A7C9A;
   --on-accent: #FFFFFF;
-  --accent-text: #0A7C9A;
+  --accent-text: #07708C;
   --sel: #E0F1F6;
 
   --font: 'Hanken Grotesk', system-ui, sans-serif;
@@ -52,7 +52,7 @@
 :root[data-accent='lagoon'] {
   --accent: #0A7C9A;
   --on-accent: #FFFFFF;
-  --accent-text: #0A7C9A;
+  --accent-text: #07708C;
   --sel: #E0F1F6;
 }
 
@@ -79,7 +79,7 @@
   --line: #30343C;
   --text: #E8EAEE;
   --text-2: #B5BAC4;
-  --muted: #9096A2;
+  --muted: #A3A9B5;
   --chip: #30353E;
   --you: #2E333C;
   --code: #1C1F25;
@@ -88,7 +88,7 @@
   --ok: #7DCB98;
   --warn-bg: #3A3222;
   --warn: #F2C66B;
-  --idle: #4E535D;
+  --idle: #848A97;
   --accent: #5CC6E0;
   --on-accent: #062730;
   --accent-text: #5CC6E0;
@@ -116,7 +116,7 @@
   --line: #30343C;
   --text: #E8EAEE;
   --text-2: #B5BAC4;
-  --muted: #9096A2;
+  --muted: #A3A9B5;
   --chip: #30353E;
   --you: #2E333C;
   --code: #1C1F25;
@@ -125,7 +125,7 @@
   --ok: #7DCB98;
   --warn-bg: #3A3222;
   --warn: #F2C66B;
-  --idle: #4E535D;
+  --idle: #848A97;
   --accent: #5CC6E0;
   --on-accent: #062730;
   --accent-text: #5CC6E0;

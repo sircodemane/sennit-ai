@@ -72,15 +72,15 @@ Base, shared by every accent:
 | `line` | `#E8EAEE` | `#30343C` | the few lines that remain (turn end rule, header) |
 | `text` | `#22262E` | `#E8EAEE` | main text, titles |
 | `text-2` | `#4B505B` | `#B5BAC4` | secondary text, tool names |
-| `muted` | `#6E7480` | `#9096A2` | previews, paths, times, tool arguments |
+| `muted` | `#646A76` | `#A3A9B5` | previews, paths, times, tool arguments |
 | `chip` | `#EEF0F3` | `#30353E` | chips, inline code, quiet buttons |
 | `you` | `#F0F2F5` | `#2E333C` | your messages |
 | `code` | `#F5F6F8` | `#1C1F25` | code blocks, tool output |
-| `need` | `#D6336C` | `#FF6B9A` | needs you: badges, dots, the bar on an open card, Denied |
+| `need` | `#CC2A63` | `#FF6B9A` | needs you: badges, dots, the bar on an open card, Denied |
 | `on-need` | `#FFFFFF` | `#2A0714` | text on `need` |
 | `ok` | `#2F7D4F` | `#7DCB98` | Allowed |
 | `warn-bg` / `warn` | `#FBF3DF` / `#8A5A00` | `#3A3222` / `#F2C66B` | warning notices, the health strip |
-| `idle` | `#C5C9D0` | `#4E535D` | idle and asleep dots |
+| `idle` | `#7F8591` | `#848A97` | idle and asleep dots |
 
 The mockups used a lighter `muted` (`#8A909C` light, `#868C98` dark). Those fail WCAG AA for small text (about 3.2:1 on white), so `muted` is darkened as above (Claude's call). The look barely changes.
 
@@ -88,7 +88,7 @@ Accents. `accent` fills the main button, the radio dot and one strand of the log
 
 | Accent | Mode | `accent` | `on-accent` | `accent-text` | `sel` |
 |---|---|---|---|---|---|
-| Lagoon (default) | light | `#0A7C9A` | `#FFFFFF` | `#0A7C9A` | `#E0F1F6` |
+| Lagoon (default) | light | `#0A7C9A` | `#FFFFFF` | `#07708C` | `#E0F1F6` |
 | | dark | `#5CC6E0` | `#062730` | `#5CC6E0` | `#213F49` |
 | Iris | light | `#5B5BD6` | `#FFFFFF` | `#5B5BD6` | `#ECECFB` |
 | | dark | `#A5A6FF` | `#17173A` | `#A5A6FF` | `#363859` |
@@ -96,6 +96,15 @@ Accents. `accent` fills the main button, the radio dot and one strand of the log
 | | dark | `#F5C25E` | `#2E1F00` | `#F5C25E` | `#463A20` |
 
 Every text/background pair in the app must reach WCAG AA (4.5:1 for normal text, 3:1 for large text and for dots and icons). Check each pair in both modes and all three accents, and adjust a value if it fails.
+
+Contrast check (Task 14), run on tokens.css: 204 pairs (text, text-2, muted on bg, rail, surface, sel, you, code; accent-text on bg, rail, surface, sel; on-accent on accent; on-need on need; need on bg, rail, surface; ok on bg, rail; warn on warn-bg; need and idle dots on rail and sel at 3:1), in light and dark and all three accents. 35 failed; these values changed, keeping each role and feel:
+
+| Token | Was (light / dark) | Now | Why |
+|---|---|---|---|
+| `muted` | `#6E7480` / `#9096A2` | `#646A76` / `#A3A9B5` | 4.3:1 on `rail` and 4.0:1 on `sel` in light; 3.8:1 on `sel` and 4.3:1 on `you` in dark. Now 4.5:1 or more on every background. |
+| `accent-text` (Lagoon, light) | `#0A7C9A` | `#07708C` | 4.45:1 on `rail`, 4.1:1 on `sel`. `accent` (the fill) is unchanged. |
+| `need` (light) | `#D6336C` | `#CC2A63` | 4.27:1 as text on `rail`. `on-need` still passes on it. |
+| `idle` | `#C5C9D0` / `#4E535D` | `#7F8591` / `#848A97` | 1.4 to 2.1:1 as a dot on `rail` and `sel`; now at least 3:1. Idle dots are a mid grey in both modes. |
 
 Syntax highlighting gets its own muted palette per mode, derived from the tokens (keywords in `text` and bold, strings in `ok`, comments in `muted` italic, titles in `accent-text`). It must not reuse `need`: today keywords borrow the "needs you" red.
 

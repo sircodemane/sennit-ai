@@ -1,8 +1,9 @@
 ---
 title: The message box sits at the top of an empty or loading session
 type: qol
-status: open
+status: done
 found: 2026-12-07, raised by the user
+closed: 2026-12-07, b5c8a5d
 ---
 
 ## What happens
