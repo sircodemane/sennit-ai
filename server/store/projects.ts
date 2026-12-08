@@ -19,10 +19,16 @@ async function git(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
+/** The branch checked out in `dir`; undefined when it is not a git folder, git fails or HEAD is detached. */
+export async function currentBranch(dir: string): Promise<string | undefined> {
+  const branch = await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  return branch && branch !== 'HEAD' ? branch : undefined;
+}
+
 async function gitInfo(dir: string): Promise<{ gitRoot?: string; branch?: string }> {
   const root = await git(dir, ['rev-parse', '--show-toplevel']);
   if (!root) return {};
-  const branch = await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const branch = await currentBranch(dir);
   return { gitRoot: path.normalize(root), ...(branch ? { branch } : {}) };
 }
 

@@ -62,3 +62,18 @@ export function isKnownRuleTool(tool: string): boolean {
   }
   return KNOWN.has(key);
 }
+
+const PATH_TOOLS = ['Read', 'Edit', 'Write'];
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** The one-line argument shown in `Name(summary)`. Untruncated; the view truncates. */
+export function actionSummary(name: string, input: unknown): string {
+  const o = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
+  let s: string | undefined;
+  if (shellToolKind(name)) s = str(o.command); // shell tools (shared/tools.ts) show their command
+  else if (PATH_TOOLS.includes(name)) s = str(o.file_path) ?? str(o.path);
+  else if (name === 'Agent') s = str(o.description);
+  s ??= Object.values(o).find((v): v is string => typeof v === 'string');
+  return (s ?? '').replace(/\s+/g, ' ').trim();
+}

@@ -104,6 +104,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     },
     inbox,
     broadcast: (e) => hub.broadcast(e),
+    branchOf: async () => undefined, // no git in the way of temp-dir cleanup
   })
   const calls = { quit: 0, refreshHealth: 0 }
   const app: App = {

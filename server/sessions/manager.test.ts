@@ -31,7 +31,7 @@ async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefin
 }
 
 /** A manager on a temp home with one project; each Claude start takes the next scenario (the last one repeats). */
-async function setup(scenarios: string[], opts: { home?: string } = {}) {
+async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir: string) => Promise<string | undefined> } = {}) {
   let home = opts.home
   if (!home) {
     const tmp = await tmpHome()
@@ -60,6 +60,7 @@ async function setup(scenarios: string[], opts: { home?: string } = {}) {
     },
     inbox,
     broadcast: (e) => events.push(e),
+    branchOf: opts.branchOf ?? (async () => undefined),
   })
   managers.push(manager)
   const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
@@ -106,6 +107,46 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(h.settings.defaults[h.project.id]).toEqual(defaults)
     expect((await loadSettings(h.home)).defaults[h.project.id]).toEqual(defaults)
     expect(h.settings.cache).toEqual({ models: [{ value: 'haiku', displayName: 'Haiku' }], account: { email: 'test@example.invalid' }, cliVersion: '2.1.337' })
+  })
+
+  it('reports the tool in flight, then thinking, then nothing when idle', async () => {
+    const h = await setup(['activity.json'])
+    const created = await h.manager.create(h.request({ prompt: 'go' }))
+    const activity = () => h.manager.get(created.id)?.activity
+    await waitFor(() => activity()?.kind === 'tool', 'tool activity')
+    expect(activity()).toEqual({ kind: 'tool', tool: 'Bash', summary: 'npm test' })
+    h.manager.send(created.id, 'next', 'next')
+    await waitFor(() => activity()?.kind === 'thinking', 'thinking activity')
+    h.manager.send(created.id, 'next', 'next')
+    h.manager.send(created.id, 'next', 'next')
+    await waitFor(() => h.manager.get(created.id)?.state === 'done_unread', 'turn done')
+    expect(activity()).toBeUndefined()
+    expect(h.manager.get(created.id)).not.toHaveProperty('activity')
+  })
+
+  it('ignores a subagent tool call for activity', async () => {
+    const h = await setup(['activity.json'])
+    const created = await h.manager.create(h.request({ prompt: 'go' }))
+    h.manager.send(created.id, 'a', 'next')
+    h.manager.send(created.id, 'b', 'next')
+    await waitFor(async () => (await h.manager.events(created.id)).some((e) => e.event.type === 'tool.call' && e.event.id === 'tu3'), 'subagent call')
+    expect(h.manager.get(created.id)?.activity).toEqual({ kind: 'tool', tool: 'Agent', summary: 'dig' })
+  })
+
+  it('reads the branch of the session folder at start and after each turn', async () => {
+    const branchOf = vi.fn().mockResolvedValueOnce('main').mockResolvedValue('fix/stop-status')
+    const h = await setup(['turn.json'], { branchOf })
+    const created = await h.manager.create(h.request({ prompt: 'hi' }))
+    await waitFor(() => h.manager.get(created.id)?.branch === 'fix/stop-status', 'branch after the turn')
+    expect(branchOf).toHaveBeenCalledWith(created.cwd)
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'session.updated', session: expect.objectContaining({ id: created.id, branch: 'main' }) }))
+  })
+
+  it('has no branch when it cannot be read', async () => {
+    const h = await setup(['turn.json'], { branchOf: async () => undefined })
+    const created = await h.manager.create(h.request({ prompt: 'hi' }))
+    await h.stateIs(created.id, 'done_unread')
+    expect(h.manager.get(created.id)).not.toHaveProperty('branch')
   })
 
   it('titles a session from the first 60 characters of the first line, else "New session"', async () => {

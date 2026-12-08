@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type {
   ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, SendMode, ServerEvent, SessionSummary, Settings,
 } from '../../shared/types.ts'
+import { actionSummary } from '../../shared/tools.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
 import { startClaude, StartupRefused } from '../claude/connection.ts'
 import type { ClaudeConnection } from '../claude/connection.ts'
 import { effectiveRules, evaluateGate } from '../gates/engine.ts'
+import { currentBranch } from '../store/projects.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
@@ -28,6 +30,8 @@ export type SessionManagerDeps = {
   inbox: Inbox
   broadcast(e: ServerEvent): void
   start?: typeof startClaude
+  /** The git branch of a session folder. Default: `currentBranch`. */
+  branchOf?(dir: string): Promise<string | undefined>
 }
 
 const MINUTE_MS = 60_000
@@ -50,6 +54,10 @@ type Session = {
   /** Ids of messages written to the current Claude that it has not reported started (or finished) yet. */
   unstarted: Set<string>
   claudeState?: ClaudeState
+  /** The top-level tool call awaiting its result. */
+  toolInFlight?: { id: string; tool: string; summary: string }
+  /** The git branch of the session folder, as last read. */
+  branch?: string
   backgroundTasks: number
   /** A turn finished since the session was last viewed (kept in meta, so it survives sleep and restart). */
   unread: boolean
@@ -344,6 +352,8 @@ export class SessionManager {
       backgroundTasks: s.backgroundTasks,
     }
     if (s.interrupted) summary.interruptedByShutdown = true
+    if (s.branch) summary.branch = s.branch
+    if (s.claudeState === 'running') summary.activity = s.toolInFlight ? { kind: 'tool', tool: s.toolInFlight.tool, summary: s.toolInFlight.summary } : { kind: 'thinking' }
     if (error) summary.error = error
     return summary
   }
@@ -460,6 +470,20 @@ export class SessionManager {
     void conn.exited.then((exit) => this.onExit(s, conn, exit))
     if (!s.removed && !this.closing) this.flush(s) // otherwise remove/shutdown stops it next
     this.publish(s)
+    void this.refreshBranch(s)
+  }
+
+  /** Read the folder's branch; publish if it changed. A failed read leaves no branch, quietly. */
+  private async refreshBranch(s: Session): Promise<void> {
+    let branch: string | undefined
+    try {
+      branch = await (this.deps.branchOf ?? currentBranch)(s.log.meta.cwd)
+    } catch {
+      branch = undefined
+    }
+    if (s.removed || branch === s.branch) return
+    s.branch = branch
+    this.publish(s)
   }
 
   private flush(s: Session): void {
@@ -483,6 +507,7 @@ export class SessionManager {
     const expected = s.stopping === conn
     if (expected) s.stopping = undefined
     s.claudeState = undefined
+    s.toolInFlight = undefined
     s.backgroundTasks = 0
     if (!expected && !s.removed) {
       const why = exit.stderrTail.trim() || (exit.code === null ? 'no exit code' : `exit code ${exit.code}`)
@@ -514,6 +539,12 @@ export class SessionManager {
         case 'state':
           s.claudeState = e.state
           break
+        case 'tool.call':
+          if (!e.parentToolUseId) s.toolInFlight = { id: e.id, tool: e.name, summary: actionSummary(e.name, e.input) }
+          break
+        case 'tool.result':
+          if (s.toolInFlight?.id === e.id) s.toolInFlight = undefined
+          break
         case 'user.queue':
           if (e.queue !== 'queued') s.unstarted.delete(e.id)
           break
@@ -521,8 +552,10 @@ export class SessionManager {
           s.backgroundTasks = e.tasks.length
           break
         case 'turn.done':
+          s.toolInFlight = undefined
           s.unread = true
           this.save(s, { lastActiveAt: new Date(s.lastActive).toISOString(), unread: true })
+          void this.refreshBranch(s)
           break
         case 'decision.open': {
           const id = e.decision.id

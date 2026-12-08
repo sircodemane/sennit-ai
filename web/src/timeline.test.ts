@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
-import { actionSummary, buildTimeline } from './timeline.ts'
+import { buildTimeline } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -108,15 +108,5 @@ describe('buildTimeline out-of-order and hostile input', () => {
   it('dedupes a repeated decision.open', () => {
     const d = { id: 'd1', sessionId: 's', createdAt: 't', kind: 'gate', toolName: 'Bash', input: {} } as const
     expect(buildTimeline(log({ type: 'decision.open', decision: d }, { type: 'decision.open', decision: d }))).toHaveLength(1)
-  })
-})
-
-describe('actionSummary', () => {
-  it('picks the command, path, description or first string', () => {
-    expect(actionSummary('Bash', { command: 'git status' })).toBe('git status')
-    expect(actionSummary('Edit', { file_path: 'a.ts', old_string: 'x' })).toBe('a.ts')
-    expect(actionSummary('Agent', { prompt: 'p', description: 'd' })).toBe('d')
-    expect(actionSummary('Grep', { n: 1, pattern: 'foo' })).toBe('foo')
-    expect(actionSummary('Foo', null)).toBe('')
   })
 })

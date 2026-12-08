@@ -48,11 +48,15 @@ export type DecisionAnswer =
 export type ProjectInfo = { id: string; name: string; path: string; gitRoot?: string; branch?: string }
 export type NewSessionDefaults = { model: string; effort?: string; permissionMode: PermissionMode }
 export type NewSessionRequest = { projectId: string; cwd: string; model: string; effort?: string; permissionMode: PermissionMode; prompt?: string }
+/** What a running session is doing right now: the top-level tool in flight, else thinking. */
+export type SessionActivity = { kind: 'tool'; tool: string; summary: string } | { kind: 'thinking' }
+
 export type SessionSummary = {
   id: string; projectId: string; title: string; cwd: string; model: string; effort?: string
   permissionMode: PermissionMode; claudeSessionId?: string; createdAt: string; lastActiveAt: string
   state: SessionState; openDecisions: number; backgroundTasks: number
   interruptedByShutdown?: boolean; error?: string
+  activity?: SessionActivity; branch?: string
 }
 
 export type ThemeChoice = 'system' | 'light' | 'dark'

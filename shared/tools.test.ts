@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isKnownRuleTool, isShellRuleTool, ruleKey, shellToolKind, toolKey } from './tools.ts';
+import { actionSummary, isKnownRuleTool, isShellRuleTool, ruleKey, shellToolKind, toolKey } from './tools.ts';
 
 describe('shared tool names', () => {
   it('toolKey trims, lower-cases built-ins and keeps mcp__ names exact', () => {
@@ -22,5 +22,15 @@ describe('shared tool names', () => {
     expect(ruleKey({ tool: 'Shell', pattern: 'git  push' })).toBe(ruleKey({ tool: 'shell', pattern: 'git push' }));
     expect(ruleKey({ tool: 'WebFetch', pattern: 'parked' })).toBe(ruleKey({ tool: 'webfetch' }));
     expect(ruleKey({ tool: 'Bash', pattern: 'x' })).not.toBe(ruleKey({ tool: 'Bash' }));
+  });
+});
+
+describe('actionSummary', () => {
+  it('picks the command, path, description or first string', () => {
+    expect(actionSummary('Bash', { command: 'git status' })).toBe('git status');
+    expect(actionSummary('Edit', { file_path: 'a.ts', old_string: 'x' })).toBe('a.ts');
+    expect(actionSummary('Agent', { prompt: 'p', description: 'd' })).toBe('d');
+    expect(actionSummary('Grep', { n: 1, pattern: 'foo' })).toBe('foo');
+    expect(actionSummary('Foo', null)).toBe('');
   });
 });
