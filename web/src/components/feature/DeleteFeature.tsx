@@ -11,7 +11,8 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
   const homeDir = useSennit((s) => s.homeDir)
   const [asking, setAsking] = useState(false)
   const [removeClone, setRemoveClone] = useState(true)
-  const [unpushed, setUnpushed] = useState(0)
+  /** Commits deleting the clone would lose: undefined while counting, 'failed' when the count couldn't be had. */
+  const [unpushed, setUnpushed] = useState<number | 'failed' | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const checkId = useId()
@@ -21,16 +22,16 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
     setAsking(false)
     setError(null)
     setRemoveClone(true)
+    setUnpushed(undefined)
   }
 
   // Count what deleting the clone would lose, each time the dialog opens.
   useEffect(() => {
     if (!asking || !clone) return
     let current = true
-    setUnpushed(0)
+    setUnpushed(undefined)
     api.get<{ count: number }>(`/api/features/${encodeURIComponent(feature.id)}/unpushed`)
-      .then((r) => current && setUnpushed(r.count))
-      .catch(() => undefined)
+      .then((r) => current && setUnpushed(r.count), () => current && setUnpushed('failed'))
     return () => { current = false }
   }, [asking, clone, feature.id])
 
@@ -50,6 +51,9 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
     }
   }
 
+  // Deleting waits for the count, so a warning can't arrive after the click.
+  const counting = clone !== undefined && unpushed === undefined
+
   if (!asking) {
     return (
       <div className={styles.actions}>
@@ -63,10 +67,13 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
       <p className={styles.line}>{`Delete “${feature.title}”? Its spec, tasks and reviews are deleted.`}</p>
       {clone && (
         <>
-          {unpushed > 0 && (
+          {typeof unpushed === 'number' && unpushed > 0 && (
             <p className={styles.error}>
               {`${unpushed} commit${unpushed === 1 ? '' : 's'} in the clone ${unpushed === 1 ? "isn't" : "aren't"} in your project folder. Deleting the clone loses ${unpushed === 1 ? 'it' : 'them'}.`}
             </p>
+          )}
+          {unpushed === 'failed' && (
+            <p className={styles.muted}>Sennit couldn&apos;t check for commits that aren&apos;t in your project folder yet.</p>
           )}
           <label htmlFor={checkId} className={styles.line}>
             <input id={checkId} type="checkbox" checked={removeClone} disabled={busy} onChange={(e) => setRemoveClone(e.target.checked)} />
@@ -80,7 +87,7 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
         <p className={styles.muted}>{`Its worktree at ${worktree.path} is left as it is; remove it with git worktree remove.`}</p>
       )}
       <div className={styles.actions}>
-        <Button variant="primary" disabled={busy} onClick={() => void remove()}>Delete</Button>
+        <Button variant="primary" disabled={busy || counting} onClick={() => void remove()}>Delete</Button>
         <Button disabled={busy} onClick={close}>Cancel</Button>
       </div>
       {error && <p className={`${styles.error} ${styles.lines}`} role="alert">{error}</p>}

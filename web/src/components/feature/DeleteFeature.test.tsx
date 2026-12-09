@@ -27,6 +27,9 @@ afterEach(() => {
 
 describe('DeleteFeature', () => {
   const ask = async () => userEvent.click(screen.getByRole('button', { name: 'Delete feature…' }))
+  const deleteButton = () => screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement
+  /** Waits for the unpushed count to load (Delete is enabled from then). */
+  const counted = () => vi.waitFor(() => expect(deleteButton().disabled).toBe(false))
 
   it('names the branch and offers the clone checkbox, ticked, when there is a clone', async () => {
     show(featureView({ clone }))
@@ -67,15 +70,38 @@ describe('DeleteFeature', () => {
   })
 
   it('shows no warning for zero unpushed commits', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ count: 0 })
     show(featureView({ clone }))
     await ask()
+    await counted()
+    expect(get).toHaveBeenCalledWith('/api/features/f1/unpushed')
     expect(screen.queryByText(/in the clone/)).toBeNull()
+    expect(screen.queryByText(/couldn't check/)).toBeNull()
+  })
+
+  it('says so when the count could not be fetched, and still lets you delete', async () => {
+    vi.spyOn(api, 'get').mockRejectedValue(new api.ApiError(500, 'boom'))
+    show(featureView({ clone }))
+    await ask()
+    expect(await screen.findByText("Sennit couldn't check for commits that aren't in your project folder yet.")).toBeTruthy()
+    expect(deleteButton().disabled).toBe(false)
+  })
+
+  it('keeps Delete disabled until the count has loaded', async () => {
+    let answer: (v: { count: number }) => void = () => {}
+    vi.spyOn(api, 'get').mockReturnValue(new Promise((r) => { answer = r }))
+    show(featureView({ clone }))
+    await ask()
+    expect(deleteButton().disabled).toBe(true)
+    answer({ count: 0 })
+    await counted()
   })
 
   it('posts removeClone true, and false after unticking', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({})
     show(featureView({ clone }))
     await ask()
+    await counted()
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect(post).toHaveBeenLastCalledWith('/api/features/f1/delete', { removeClone: true })
     await userEvent.click(screen.getByRole('checkbox'))
@@ -102,6 +128,7 @@ describe('DeleteFeature', () => {
     vi.spyOn(api, 'post').mockRejectedValue(new api.ApiError(400, 'Nope.'))
     show(featureView({ clone }))
     await ask()
+    await counted()
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Nope.')
     expect(useSennit.getState().selectedFeatureId).toBe('f1')
@@ -112,6 +139,7 @@ describe('DeleteFeature', () => {
     vi.spyOn(api, 'post').mockResolvedValue({ cloneError: 'left behind' })
     show(featureView({ clone }))
     await ask()
+    await counted()
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await vi.waitFor(() => expect(useSennit.getState().featureNotice).toBe('left behind'))
   })

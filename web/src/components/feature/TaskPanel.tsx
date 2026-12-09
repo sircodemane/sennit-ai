@@ -55,16 +55,28 @@ function TopLinks({ feature }: { feature: FeatureView }) {
   )
 }
 
-/** Whether the approved work has reached the person's project folder, with a way to push it when it hasn't. */
+/**
+ * Whether the approved work has reached the person's project folder, with a way to push it when it hasn't. Under the
+ * off gate the clone's path shows while the feature runs, so the person can fetch from it (done shows it below).
+ */
 function PushStatus({ feature }: { feature: FeatureView }) {
   const { act, busy, error } = useFeatureAct(feature.id)
-  if (!feature.clone) return null
-  if (!pushPending(feature)) return <p className={styles.muted}>In your project folder</p>
+  const homeDir = useSennit((s) => s.homeDir)
+  const clone = feature.clone
+  if (!clone) return null
+  const clonePath = feature.gates.pushBack === 'off' && feature.phase !== 'done' && (
+    <p className={`${styles.muted} ${styles.mono}`} title={clone.path}>{displayPath(clone.path, homeDir)}</p>
+  )
+  if (!pushPending(feature)) {
+    if (feature.push?.pushed === undefined) return clonePath || null // nothing approved yet
+    return <><p className={styles.muted}>In your project folder</p>{clonePath}</>
+  }
   const pushFailure = feature.push?.error
   if (feature.gates.pushBack === 'auto' && pushFailure === undefined) return <p className={styles.line}>Pushing to your project folder…</p>
   return (
     <div className={styles.section}>
       <p className={styles.line}>Not in your project folder yet</p>
+      {clonePath}
       {pushFailure !== undefined && <p className={styles.detail}>{pushFailure}</p>}
       <div className={styles.actions}>
         <Button variant="primary" disabled={busy} onClick={() => void act({ type: 'push' })}>Push to project folder</Button>

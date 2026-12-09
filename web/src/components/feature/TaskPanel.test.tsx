@@ -181,6 +181,26 @@ describe('TaskPanel', () => {
     expect(screen.queryByRole('button', { name: 'Push to project folder' })).toBeNull()
   })
 
+  it('says nothing about the project folder before anything was pushed or is waiting', () => {
+    show(featureView({ phase: 'running', clone }))
+    expect(screen.queryByText(/project folder/)).toBeNull()
+  })
+
+  it('shows the clone path while the feature runs under the off gate, so you can fetch from it', () => {
+    const off = { ...DEFAULT_WORKFLOW_GATES, pushBack: 'off' as const }
+    const homeClone = { ...clone, path: '/home/me/clones/p/export-csv' }
+    useSennit.setState({ homeDir: '/home/me' })
+    show(featureView({ phase: 'running', clone: homeClone, gates: off }))
+    expect(screen.getByText('~/clones/p/export-csv').getAttribute('title')).toBe(homeClone.path)
+    cleanup()
+    show(featureView({ phase: 'running', clone: homeClone, gates: off, push: { target: 'c2' } }))
+    expect(screen.getByText('~/clones/p/export-csv')).toBeTruthy()
+    expect(screen.getByText('Not in your project folder yet')).toBeTruthy()
+    cleanup()
+    show(featureView({ phase: 'running', clone: homeClone }))
+    expect(screen.queryByText('~/clones/p/export-csv')).toBeNull() // auto pushes it for you
+  })
+
   it('offers the push button when a push is pending under ask, and posts push', async () => {
     const post = posted()
     show(featureView({ clone, gates: { ...DEFAULT_WORKFLOW_GATES, pushBack: 'ask' }, push: { target: 'c2', pushed: 'c1' } }))
