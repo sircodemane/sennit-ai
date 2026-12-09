@@ -205,7 +205,7 @@ export class WorkflowRunner {
     return this.view(e)
   }
 
-  async remove(featureId: string, o: { removeWorktree: boolean }): Promise<void> {
+  async remove(featureId: string, o: { removeWorktree: boolean }): Promise<{ worktreeError?: string }> {
     const e = this.must(featureId)
     if (e.stopping) throw new Error('Sennit is already removing this feature.')
     // A prepare or session start still running must land first, so its worktree and session are known here.
@@ -234,11 +234,16 @@ export class WorkflowRunner {
         worktreeError = err
       }
     }
+    // A review write still running would recreate the folder the store is about to delete.
+    await e.reviewWrites
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
     if (worktreeError !== undefined) {
-      throw new Error(`Sennit removed the feature but could not remove its worktree; delete ${wt!.path} yourself. (${errorText(worktreeError)})`)
+      return {
+        worktreeError: `Sennit deleted the feature but couldn't remove its worktree at ${wt!.path}. Delete that folder yourself once you've kept what you need; the branch ${wt!.branch} is kept. (${errorText(worktreeError)})`,
+      }
     }
+    return {}
   }
 
   /**

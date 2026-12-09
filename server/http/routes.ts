@@ -354,8 +354,7 @@ function apiRoutes(app: App): Route[] {
     route('POST /api/features/:id/delete', async ({ params: [id], body }) => {
       const removeWorktree = optionalBoolean(object(body), 'removeWorktree')
       if (removeWorktree === undefined) throw bad('removeWorktree must be true or false.')
-      await app.workflow.remove(feature(id), { removeWorktree })
-      return {}
+      return await app.workflow.remove(feature(id), { removeWorktree })
     }),
 
     route('GET /api/projects/:id/worktrees', ({ params: [id] }) => app.projects.worktrees(project(id).id)),

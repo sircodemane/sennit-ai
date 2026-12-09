@@ -106,7 +106,8 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     async startText(...args: unknown[]) { this.calls.push({ method: 'startText', args }); return 'start text' },
     async diff(...args: unknown[]) { this.calls.push({ method: 'diff', args }); return [] },
     async reviews(...args: unknown[]) { this.calls.push({ method: 'reviews', args }); return [] },
-    async remove(...args: unknown[]) { this.calls.push({ method: 'remove', args }) },
+    removeResult: {} as { worktreeError?: string },
+    async remove(...args: unknown[]) { this.calls.push({ method: 'remove', args }); return this.removeResult },
   }
   const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features }))
   manager = new SessionManager({

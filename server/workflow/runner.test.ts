@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import { featureAttention, type FeatureView } from '../../shared/workflow.ts'
 import { featureDir } from '../paths.ts'
@@ -11,6 +11,7 @@ import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
 import { FINISHED_REPLY, RESUME_TEXT } from './machine.ts'
+import { FeatureStore } from './store.ts'
 import { WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
 const run = promisify(execFile)
@@ -672,15 +673,47 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(runner.get(f.id)).toBeUndefined()
   })
 
-  it('a failed worktree removal still removes the feature and names the folder to delete', async () => {
-    const failing: GitOps = { ...git, async removeWorktree() { throw new Error('Permission denied') } }
+  it('waits for a pending review write before deleting the feature folder', async () => {
+    const { f, wt } = await toImplementer()
+    await commitIn(wt.sessionCwd, 'a.txt')
+    await tool('s3', 'finish_task', { summary: 'did a' })
+    await waitLive(f.id, 's4')
+    const g = gate()
+    const realWrite = FeatureStore.prototype.writeReview
+    let started = false
+    const spy = vi.spyOn(FeatureStore.prototype, 'writeReview').mockImplementation(async function (this: FeatureStore, ...args) {
+      started = true
+      await g.promise
+      return realWrite.apply(this, args)
+    })
+    try {
+      await tool('s4', 'report_review', { result: 'clean', issues: [] })
+      await waitFor(() => started, 'review write started')
+      let done = false
+      const removing = runner.remove(f.id, { removeWorktree: false }).then(() => { done = true })
+      await new Promise((r) => setTimeout(r, 50))
+      expect(done).toBe(false)
+      g.open()
+      await removing
+    } finally {
+      g.open()
+      spy.mockRestore()
+    }
+    expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
+  })
+
+  it('deletes the feature and reports a worktree it could not remove', async () => {
+    const gitText = "contains modified or untracked files, use --force to delete it"
+    const failing: GitOps = { ...git, async removeWorktree() { throw new Error(gitText) } }
     await runner.shutdown()
     runner = await load(failing)
     const { f, wt } = await toImplementer()
-    const err = await runner.remove(f.id, { removeWorktree: true }).then(() => undefined, (e: Error) => e)
-    expect(err?.message).toContain(wt.path)
-    expect(err?.message).toContain('Permission denied')
+    const result = await runner.remove(f.id, { removeWorktree: true })
+    expect(result.worktreeError).toContain(wt.path)
+    expect(result.worktreeError).toContain(gitText)
+    expect(result.worktreeError).toContain(`the branch ${wt.branch} is kept`)
     expect(runner.get(f.id)).toBeUndefined()
+    expect(runner.list().some((x) => x.id === f.id)).toBe(false)
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
     expect(fake.removed.sort()).toEqual(['s1', 's2', 's3'])
     expect(events).toContainEqual({ type: 'feature.removed', featureId: f.id })

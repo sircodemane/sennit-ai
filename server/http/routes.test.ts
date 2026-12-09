@@ -276,6 +276,8 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(await s.api('POST', '/api/features/f1/delete', {})).toMatchObject({ status: 400, body: { error: 'removeWorktree must be true or false.' } })
     expect(await s.api('POST', '/api/features/f1/delete', { removeWorktree: true })).toMatchObject({ status: 200, body: {} })
     expect(s.workflow.calls.at(-1)).toEqual({ method: 'remove', args: ['f1', { removeWorktree: true }] })
+    s.workflow.removeResult = { worktreeError: 'could not remove it' }
+    expect(await s.api('POST', '/api/features/f1/delete', { removeWorktree: true })).toMatchObject({ status: 200, body: { worktreeError: 'could not remove it' } })
   })
 
   it('will not delete a project that has features', async () => {
