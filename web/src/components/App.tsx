@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
 import { useAppearance } from '../theme.ts'
+import { Button } from '../ui/Button.tsx'
 import { Logo } from '../ui/Logo.tsx'
 import styles from './App.module.css'
 import { Composer } from './Composer.tsx'
@@ -18,6 +19,18 @@ export function PageMessage({ children, role }: { children: ReactNode; role?: 'a
     <div className={styles.pageMessage} role={role}>
       <Logo size={40} />
       <p>{children}</p>
+    </div>
+  )
+}
+
+/** A message that outlives what it was about, such as a worktree left behind by a deleted feature. */
+export function NoticeStrip() {
+  const notice = useSennit((s) => s.featureNotice)
+  if (notice === null) return null
+  return (
+    <div className={styles.notice} role="alert">
+      <p>{notice}</p>
+      <Button onClick={() => useSennit.setState({ featureNotice: null })}>Dismiss</Button>
     </div>
   )
 }
@@ -48,7 +61,7 @@ export function App() {
         ) : (
           <>
             <div className={styles.middle}>
-              {/* The notice strip goes here. */}
+              <NoticeStrip />
               {selectedFeatureId !== null ? (
                 <FeatureScreen />
               ) : (

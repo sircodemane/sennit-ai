@@ -27,6 +27,21 @@
   min-height: 0;
 }
 
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.notice p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .reconnect {
   padding: var(--space-1) var(--space-3);
   text-align: center;

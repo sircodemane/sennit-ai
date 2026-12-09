@@ -8,6 +8,7 @@ import { Button } from '../../ui/Button.tsx'
 import { Chip } from '../../ui/Chip.tsx'
 import screenStyles from './FeatureScreen.module.css'
 import styles from './TaskPanel.module.css'
+import { DeleteFeature } from './DeleteFeature.tsx'
 import { TaskEditor } from './TaskEditor.tsx'
 import { TaskRow } from './TaskRow.tsx'
 
@@ -206,6 +207,7 @@ export function TaskPanel({ feature }: { feature: FeatureView }) {
         <FeatureActions feature={feature} />
         <TaskList feature={feature} />
         <ChatLinks feature={feature} />
+        <DeleteFeature feature={feature} />
       </div>
     </aside>
   )

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App.tsx'
 import * as api from '../api.ts'
-import { initialState, useSennit } from '../store.ts'
+import { handleServerEvent, initialState, useSennit } from '../store.ts'
 import { featureView } from '../test/features.ts'
 import type { Health } from '../../../shared/types.ts'
 
@@ -105,5 +105,30 @@ describe('App', () => {
     useSennit.setState({ health: { ...okHealth, store: { path: 'C:/x', writable: false } } })
     render(<App />)
     expect(screen.getByRole('alert').textContent).toContain('C:/x')
+  })
+})
+
+describe('NoticeStrip', () => {
+  const text = "Sennit deleted the feature but couldn't remove its worktree at C:\\w\\x. Remove it yourself."
+
+  it('keeps the worktree error on screen after the feature is gone', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'post').mockResolvedValue({ worktreeError: text })
+    const f = featureView({ worktree: { branch: 'b', path: 'C:\\w\\x', sessionCwd: 'C:\\w\\x', baseCommit: 'a' } })
+    useSennit.setState({ features: { [f.id]: f }, selectedFeatureId: f.id })
+    render(<App />)
+    await userEvent.click(screen.getByRole('button', { name: 'Delete feature…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    handleServerEvent({ type: 'feature.removed', featureId: f.id })
+    const notice = await screen.findByText(text)
+    expect(useSennit.getState().selectedFeatureId).toBeNull()
+    expect(notice.closest('[role="alert"]')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(text)).toBeNull()
+  })
+
+  it('renders nothing without a notice', () => {
+    render(<App />)
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   })
 })
