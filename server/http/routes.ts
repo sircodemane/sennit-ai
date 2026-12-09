@@ -280,6 +280,11 @@ function apiRoutes(app: App): Route[] {
     if (!app.workflow.get(id)) throw new HttpError(404, `Unknown feature: ${id}`)
     return id
   }
+  /** The project's folder and git worktrees, then each feature's clone (legacy worktree features are not listed). */
+  const projectFolders = async (projectId: string): Promise<{ path: string; branch?: string }[]> => {
+    const clones = app.workflow.list().flatMap((f) => (f.projectId === projectId && f.clone ? [{ path: f.clone.path, branch: f.clone.branch }] : []))
+    return [...(await app.projects.worktrees(projectId)), ...clones]
+  }
   const broadcastProjects = () => app.hub.broadcast({ type: 'projects', projects: app.projects.list() })
   const route = (spec: string, run: Route['run']): Route => {
     const [method, p] = spec.split(' ') as [Route['method'], string]
@@ -352,12 +357,14 @@ function apiRoutes(app: App): Route[] {
     route('GET /api/features/:id/tasks/:taskId/reviews', ({ params: [id, taskId] }) => app.workflow.reviews(feature(id), taskId)),
 
     route('POST /api/features/:id/delete', async ({ params: [id], body }) => {
-      const removeWorktree = optionalBoolean(object(body), 'removeWorktree')
-      if (removeWorktree === undefined) throw bad('removeWorktree must be true or false.')
-      return await app.workflow.remove(feature(id), { removeWorktree })
+      const removeClone = optionalBoolean(object(body), 'removeClone')
+      if (removeClone === undefined) throw bad('removeClone must be true or false.')
+      return await app.workflow.remove(feature(id), { removeClone })
     }),
 
-    route('GET /api/projects/:id/worktrees', ({ params: [id] }) => app.projects.worktrees(project(id).id)),
+    route('GET /api/features/:id/unpushed', async ({ params: [id] }) => ({ count: await app.workflow.unpushed(feature(id)) })),
+
+    route('GET /api/projects/:id/worktrees', ({ params: [id] }) => projectFolders(project(id).id)),
 
     route('POST /api/sessions', async ({ body }) => {
       const o = object(body)
@@ -368,9 +375,9 @@ function apiRoutes(app: App): Route[] {
       const effort = optionalText(o, 'effort')
       const prompt = optionalText(o, 'prompt')
       const p = project(projectId)
-      const folders = samePath(cwd, p.path) ? [p.path] : (await app.projects.worktrees(p.id)).map((w) => w.path)
+      const folders = samePath(cwd, p.path) ? [p.path] : (await projectFolders(p.id)).map((w) => w.path)
       const folder = folders.find((f) => samePath(f, cwd))
-      if (!folder) throw bad('Pick the project folder or one of its worktrees.')
+      if (!folder) throw bad("Pick the project folder, one of its worktrees, or a feature's clone.")
       const request: NewSessionRequest = {
         projectId, cwd: folder, model, permissionMode, ...(effort ? { effort } : {}), ...(prompt !== undefined ? { prompt } : {}),
       }

@@ -228,7 +228,30 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     const inWorktree = await newSession(s, project.id, wt!.path)
     expect(samePath(inWorktree.cwd, wtDir)).toBe(true)
     const elsewhere = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: tmp.dir, model: 'haiku', permissionMode: 'default' })
-    expect(elsewhere).toMatchObject({ status: 400, body: { error: 'Pick the project folder or one of its worktrees.' } })
+    expect(elsewhere).toMatchObject({ status: 400, body: { error: "Pick the project folder, one of its worktrees, or a feature's clone." } })
+  })
+
+  it('lists a feature clone as a folder and starts sessions in it; legacy worktree features are not listed', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const tmp = await tmpHome()
+    cleanups.push(tmp.cleanup)
+    const otherDir = path.join(tmp.dir, 'other')
+    const clone = path.join(tmp.dir, 'a-clone')
+    const legacy = path.join(tmp.dir, 'old-wt')
+    for (const d of [otherDir, clone, legacy]) await fs.mkdir(d)
+    const other = await addProject(s, otherDir)
+    s.workflow.features.push(
+      { id: 'c1', projectId: project.id, title: 'C', tasks: [], clone: { path: clone, branch: 'sennit/c' } } as never,
+      { id: 'c2', projectId: project.id, title: 'L', tasks: [], worktree: { path: legacy, branch: 'sennit/l' } } as never,
+      { id: 'c3', projectId: other.id, title: 'O', tasks: [], clone: { path: path.join(tmp.dir, 'x'), branch: 'sennit/o' } } as never,
+    )
+    const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
+    expect(res.body).toEqual([{ path: project.path }, { path: clone, branch: 'sennit/c' }])
+    const created = await newSession(s, project.id, clone)
+    expect(samePath(created.cwd, clone)).toBe(true)
+    const refused = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: legacy, model: 'haiku', permissionMode: 'default' })
+    expect(refused.status).toBe(400)
   })
 
   const feature = (id: string, projectId: string) => ({ id, projectId, title: 'F', tasks: [] }) as never
@@ -244,7 +267,7 @@ describe('HTTP API', { timeout: 60_000 }, () => {
       ['GET', `/api/features/${missing}/start`, undefined],
       ['GET', `/api/features/${missing}/tasks/t1/diff`, undefined],
       ['GET', `/api/features/${missing}/tasks/t1/reviews`, undefined],
-      ['POST', `/api/features/${missing}/delete`, { removeWorktree: false }],
+      ['POST', `/api/features/${missing}/delete`, { removeClone: false }],
       ['POST', `/api/projects/${missing}/features`, { title: 'x' }],
     ] as const) {
       const res = await s.api(method, route, body)
@@ -273,11 +296,16 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(s.workflow.calls.at(-1)).toEqual({ method: 'diff', args: ['f1', 't1'] })
     expect(await s.api('GET', '/api/features/f1/tasks/t1/reviews')).toMatchObject({ status: 200, body: [] })
 
-    expect(await s.api('POST', '/api/features/f1/delete', {})).toMatchObject({ status: 400, body: { error: 'removeWorktree must be true or false.' } })
-    expect(await s.api('POST', '/api/features/f1/delete', { removeWorktree: true })).toMatchObject({ status: 200, body: {} })
-    expect(s.workflow.calls.at(-1)).toEqual({ method: 'remove', args: ['f1', { removeWorktree: true }] })
-    s.workflow.removeResult = { worktreeError: 'could not remove it' }
-    expect(await s.api('POST', '/api/features/f1/delete', { removeWorktree: true })).toMatchObject({ status: 200, body: { worktreeError: 'could not remove it' } })
+    expect(await s.api('POST', '/api/features/f1/delete', {})).toMatchObject({ status: 400, body: { error: 'removeClone must be true or false.' } })
+    expect(await s.api('POST', '/api/features/f1/delete', { removeClone: true })).toMatchObject({ status: 200, body: {} })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'remove', args: ['f1', { removeClone: true }] })
+    s.workflow.removeResult = { cloneError: 'could not remove it' }
+    expect(await s.api('POST', '/api/features/f1/delete', { removeClone: true })).toMatchObject({ status: 200, body: { cloneError: 'could not remove it' } })
+
+    s.workflow.unpushedResult = 3
+    expect(await s.api('GET', '/api/features/f1/unpushed')).toMatchObject({ status: 200, body: { count: 3 } })
+    expect(s.workflow.calls.at(-1)).toEqual({ method: 'unpushed', args: ['f1'] })
+    expect(await s.api('GET', `/api/features/${missing}/unpushed`)).toMatchObject({ status: 404 })
   })
 
   it('will not delete a project that has features', async () => {
