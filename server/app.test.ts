@@ -181,6 +181,28 @@ describe('createSennit', () => {
     expect(await get(sennit.port, `/api/features/${fx.feature.feature.id}/start`)).toEqual({ text: fx.feature.start })
   })
 
+  it('a refused launch (beforeLoad rejects) on an old home neither imports nor creates sennit.db', async () => {
+    await writeLegacyHome(home)
+    const refused = new Error('another Sennit is running')
+    await expect(start({ beforeLoad: async () => { throw refused } })).rejects.toBe(refused)
+    expect((await fs.readdir(home)).filter((n) => n.startsWith('sennit.db'))).toEqual([])
+  })
+
+  it('imports an old home once: the next start prints no summary and keeps changes made since', async () => {
+    await writeLegacyHome(home)
+    const firstLog: string[] = []
+    const first = await start({ log: (l) => firstLog.push(l) })
+    expect(firstLog.join('\n')).toMatch(/imported your existing data/)
+    const settings = (await snapshot(first.port)).settings
+    expect((await post(first.port, '/api/settings', { ...settings, sleepAfterMinutes: 44 })).status).toBe(200)
+    await first.shutdown()
+
+    const secondLog: string[] = []
+    const second = await start({ log: (l) => secondLog.push(l) })
+    expect(secondLog).toEqual([])
+    expect((await snapshot(second.port)).settings.sleepAfterMinutes).toBe(44)
+  })
+
   it('a failed import leaves no database', async () => {
     await writeLegacyHome(home)
     await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))

@@ -30,12 +30,15 @@ export type SennitOptions = {
   /** Finds `claude` for the health check and the default `claudeCommand`. Tests pass a fake so the real one never runs. */
   resolveClaude?: typeof defaultResolveClaude
   /**
-   * Runs once the server listens, before any stored session is read (cli.ts claims server.json here, so a second
-   * Sennit never touches the store). If it rejects, the server is closed and createSennit rejects with the same error.
+   * Runs once the server listens, before the database is opened (cli.ts claims server.json here, so a second Sennit
+   * never opens, imports into or reads the store). If it rejects, the server is closed and createSennit rejects with
+   * the same error.
    */
   beforeLoad?: (port: number) => Promise<void>
   /** What `POST /api/quit` does, after replying. Default: `shutdown()`. cli.ts passes its full shutdown and exit. */
   onQuit?: () => void
+  /** Where the summary of the one-time import of the old files goes. Default: console.log. */
+  log?: (line: string) => void
 }
 
 export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
@@ -49,72 +52,57 @@ function loadValidSettings(home: string, db: Db): Settings {
   }
 }
 
+/**
+ * Remove the database a failed import leaves behind, but only if this start created it, and never while another
+ * Sennit holds it (busy or locked). Best effort: a failed removal is not the news.
+ */
+function removeFailedImport(home: string, created: boolean, err: unknown): void {
+  const code = (err as { errcode?: unknown }).errcode
+  const busy = typeof code === 'number' && ((code & 0xff) === 5 || (code & 0xff) === 6)
+  if (!created || busy) return
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.rmSync(dbFile(home) + suffix, { force: true })
+    } catch {
+      // best effort
+    }
+  }
+}
+
 /** Join the store, the session manager, the inbox, the event hub and the HTTP server into one running Sennit. */
 export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   const { home } = opts
   const resolve = opts.resolveClaude ?? defaultResolveClaude
-  const fresh = !fs.existsSync(dbFile(home))
-  const db = openStore(home)
-  try {
-    await ensureImported(db, home)
-  } catch (err) {
-    // The transaction has rolled back, so the old files are read again on the next start. Remove the database only if
-    // this start created it, and never while another Sennit holds it (busy or locked); a failed removal is not the news.
-    db.close()
-    const code = (err as { errcode?: unknown }).errcode
-    const busy = typeof code === 'number' && ((code & 0xff) === 5 || (code & 0xff) === 6)
-    if (fresh && !busy) {
-      for (const suffix of ['', '-wal', '-shm']) {
-        try {
-          fs.rmSync(dbFile(home) + suffix, { force: true })
-        } catch {
-          // best effort
-        }
-      }
-    }
-    throw new Error(`Sennit could not import your existing data from ${home}: ${(err as Error).message}. Nothing was changed; your files are as they were.`)
-  }
-  let settings: Settings
-  let projects: ProjectStore
-  try {
-    settings = loadValidSettings(home, db)
-    projects = ProjectStore.load(db)
-  } catch (err) {
-    db.close()
-    throw err
-  }
   const inbox = new Inbox()
   // Replaced before the link is printed: nobody can connect before then without the token.
   let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
 
+  // The database and everything read from it load only once beforeLoad has passed, so a refused launch (another
+  // Sennit is running) never opens it. The server listens before then, since beforeLoad needs its port, but no request
+  // can reach these early: the link with the token is printed only after createSennit returns.
+  let db: Db | undefined
+  let settings: Settings | undefined
+  let projects: ProjectStore | undefined
+  let manager: SessionManager | undefined
   let runner: WorkflowRunner | undefined
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir(), features: runner?.list() ?? [] }))
-  // Every write of the settings row goes through this one queue and saves the settings as they are then.
-  const writeSettings = settingsWriter(db, () => settings)
-  const manager: SessionManager = new SessionManager({
-    home,
-    db,
-    projects,
-    settings: () => settings,
-    saveSettings: writeSettings,
-    saveCache: async (cache) => {
-      settings.cache = cache
-      await writeSettings()
-      hub.broadcast({ type: 'settings', settings })
-    },
-    claudeCommand: opts.claudeCommand ?? (async () => {
-      const found = await resolve(settings.claudePath)
-      if ('error' in found) throw new Error(found.error)
-      return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
-    }),
-    inbox,
-    broadcast: (e) => {
-      hub.broadcast(e)
-      runner?.observe(e)
-    },
-    workflowLaunch: (meta) => runner?.launchFor(meta),
-  })
+  let writeSettings: (() => Promise<void>) | undefined
+  const loaded = <T>(value: T | undefined, what: string): T => {
+    if (value === undefined) throw new Error(`${what} not loaded yet.`)
+    return value
+  }
+  const currentSettings = (): Settings => loaded(settings, 'Settings are')
 
+  const hub = new SseHub(() => ({
+    projects: loaded(projects, 'Projects are').list(),
+    sessions: loaded(manager, 'Sessions are').list(),
+    decisions: inbox.list(),
+    settings: currentSettings(),
+    health,
+    homeDir: os.homedir(),
+    features: runner?.list() ?? [],
+  }))
+
+  let server: Awaited<ReturnType<typeof startHttpServer>>
   let tick: NodeJS.Timeout | undefined
   let stopping: Promise<void> | undefined
   const shutdown = (): Promise<void> => {
@@ -124,12 +112,12 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         await runner?.shutdown()
       } finally {
         try {
-          await manager.shutdown()
+          await manager?.shutdown()
         } finally {
           try {
             await server.close() // also closes the event streams and every open connection
           } finally {
-            db.close()
+            db?.close()
           }
         }
       }
@@ -138,22 +126,26 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   }
 
   const app: App = {
-    manager,
-    projects,
+    get manager() {
+      return loaded(manager, 'Sessions are')
+    },
+    get projects() {
+      return loaded(projects, 'Projects are')
+    },
     inbox,
     hub,
     get workflow() {
-      if (!runner) throw new Error('Workflow runner is not loaded yet.')
-      return runner
+      return loaded(runner, 'Workflow runner is')
     },
-    getSettings: () => settings,
+    getSettings: currentSettings,
     // The route has validated the body already and broadcasts `settings` after this resolves.
     setSettings: async (s) => {
-      const previous = settings
+      const save = loaded(writeSettings, 'Settings are')
+      const previous = currentSettings()
       const next = validateSettings(s)
       settings = next
       try {
-        await writeSettings()
+        await save()
       } catch (err) {
         if (settings === next) settings = previous // not saved: keep what is on disk, unless changed again since
         throw err
@@ -161,7 +153,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     },
     // The route broadcasts `health` after this resolves.
     refreshHealth: async () => {
-      health = await computeHealth({ home, settings, resolve })
+      health = await computeHealth({ home, settings: currentSettings(), resolve })
       return health
     },
     quit: () => {
@@ -170,33 +162,70 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     },
   }
 
-  let server: Awaited<ReturnType<typeof startHttpServer>>
-  try {
-    server = await startHttpServer({ port: opts.port, token: opts.token, staticDir: opts.staticDir, devOrigin: opts.devOrigin, app })
-  } catch (err) {
-    db.close()
-    throw err
-  }
+  server = await startHttpServer({ port: opts.port, token: opts.token, staticDir: opts.staticDir, devOrigin: opts.devOrigin, app })
   try {
     await opts.beforeLoad?.(server.port)
-    await manager.load()
+
+    const created = !fs.existsSync(dbFile(home))
+    const store = openStore(home)
+    db = store
+    try {
+      await ensureImported(store, home, opts.log)
+    } catch (err) {
+      // The transaction has rolled back, so the old files are read again on the next start.
+      db = undefined
+      store.close()
+      removeFailedImport(home, created, err)
+      throw new Error(`Sennit could not import your existing data from ${home}: ${(err as Error).message}. Nothing was changed; your files are as they were.`)
+    }
+    settings = loadValidSettings(home, store)
+    const projectStore = ProjectStore.load(store)
+    projects = projectStore
+    // Every write of the settings row goes through this one queue and saves the settings as they are then.
+    const save = settingsWriter(store, currentSettings)
+    writeSettings = save
+    const sessions: SessionManager = new SessionManager({
+      home,
+      db: store,
+      projects: projectStore,
+      settings: currentSettings,
+      saveSettings: save,
+      saveCache: async (cache) => {
+        const current = currentSettings()
+        current.cache = cache
+        await save()
+        hub.broadcast({ type: 'settings', settings: current })
+      },
+      claudeCommand: opts.claudeCommand ?? (async () => {
+        const found = await resolve(currentSettings().claudePath)
+        if ('error' in found) throw new Error(found.error)
+        return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
+      }),
+      inbox,
+      broadcast: (e) => {
+        hub.broadcast(e)
+        runner?.observe(e)
+      },
+      workflowLaunch: (meta) => runner?.launchFor(meta),
+    })
+    manager = sessions
+    await sessions.load()
     runner = await WorkflowRunner.load({
       home,
-      db,
-      projects,
-      settings: () => settings,
-      sessions: manager,
+      db: store,
+      projects: projectStore,
+      settings: currentSettings,
+      sessions,
       broadcast: (e) => hub.broadcast(e),
     })
-    health = await computeHealth({ home, settings, resolve })
+    health = await computeHealth({ home, settings: currentSettings(), resolve })
     tick = setInterval(() => {
-      manager.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
+      sessions.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
     }, TICK_MS)
     tick.unref()
+    return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager: sessions, shutdown }
   } catch (err) {
     await shutdown().catch(() => {})
     throw err
   }
-
-  return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager, shutdown }
 }
