@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { applyServerEvent, initialState } from './store.ts'
 import type { State } from './store.ts'
 import type { Decision, EventEnvelope, Health, ServerEvent, SessionSummary, Settings, Snapshot } from '../../shared/types.ts'
+import { featureView } from './test/features.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
@@ -88,6 +89,41 @@ describe('applyServerEvent', () => {
     expect(applyServerEvent(state(), { type: 'projects', projects: [] })).toEqual({ projects: [] })
     expect(applyServerEvent(state(), { type: 'settings', settings })).toEqual({ settings })
     expect(applyServerEvent(state(), { type: 'health', health })).toEqual({ health })
+  })
+
+  it('loads features from the snapshot and keeps a selected feature that still exists', () => {
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView(), featureView({ id: 'f2' })] }
+    const pane = { kind: 'spec' } as const
+    const s = state({ selectedFeatureId: 'f1', featurePane: pane })
+    const next = { ...s, ...applyServerEvent(s, { type: 'snapshot', snapshot }) }
+    expect(Object.keys(next.features)).toEqual(['f1', 'f2'])
+    expect(next.selectedFeatureId).toBe('f1')
+    expect(next.featurePane).toBe(pane)
+  })
+
+  it('drops the selection when the snapshot no longer has the feature', () => {
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })] }
+    const patch = applyServerEvent(state({ selectedFeatureId: 'f1', featurePane: { kind: 'plan' } }), { type: 'snapshot', snapshot })
+    expect(patch.selectedFeatureId).toBeNull()
+    expect(patch.featurePane).toEqual({ kind: 'live' })
+  })
+
+  it('replaces a feature on feature.updated', () => {
+    const s = state({ features: { f1: featureView(), f2: featureView({ id: 'f2' }) } })
+    const patch = applyServerEvent(s, { type: 'feature.updated', feature: featureView({ title: 'Import CSV' }) })
+    expect(patch.features?.f1?.title).toBe('Import CSV')
+    expect(patch.features?.f2).toBe(s.features.f2)
+  })
+
+  it('clears the selection and chat when the selected feature is removed', () => {
+    const s = state({ features: { f1: featureView() }, selectedFeatureId: 'f1', selectedSessionId: 'a', featurePane: { kind: 'plan' } })
+    const patch = applyServerEvent(s, { type: 'feature.removed', featureId: 'f1' })
+    expect(patch.features).toEqual({})
+    expect(patch.selectedFeatureId).toBeNull()
+    expect(patch.selectedSessionId).toBeNull()
+    expect(patch.featurePane).toEqual({ kind: 'live' })
+    const other = applyServerEvent(state({ features: { f1: featureView(), f2: featureView({ id: 'f2' }) }, selectedFeatureId: 'f2' }), { type: 'feature.removed', featureId: 'f1' })
+    expect(other).not.toHaveProperty('selectedFeatureId')
   })
 
   it('an unknown type returns {}', () => {

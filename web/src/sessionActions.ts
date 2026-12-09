@@ -55,11 +55,25 @@ const postViewed = (id: string): void => {
   void post(`/api/sessions/${encodeURIComponent(id)}/viewed`, {}).catch(() => undefined)
 }
 
-/** Show a session: select it, load its events if needed, and tell the server it was seen. */
-export function selectSession(id: string): void {
-  useSennit.setState({ selectedSessionId: id, view: 'main' })
+/** Load a session that just went on screen and tell the server it was seen. The caller has already selected it. */
+export function showSession(id: string): void {
   void loadEvents(id)
   postViewed(id)
+}
+
+/**
+ * Show a session: select it, load its events if needed, and tell the server it was seen. A feature's own session opens
+ * inside its feature, on a pane that stays on it: the same state `showFeature(featureId, { kind: 'session', sessionId })`
+ * sets, written here so this module does not import featureActions (which imports this one).
+ */
+export function selectSession(id: string): void {
+  const workflow = useSennit.getState().sessions[id]?.workflow
+  if (workflow) {
+    useSennit.setState({ view: 'main', selectedFeatureId: workflow.featureId, featurePane: { kind: 'session', sessionId: id }, selectedSessionId: id })
+  } else {
+    useSennit.setState({ selectedSessionId: id, selectedFeatureId: null, view: 'main' })
+  }
+  showSession(id)
 }
 
 /**

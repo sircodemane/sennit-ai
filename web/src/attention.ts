@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { Decision } from '../../shared/types.ts'
+import { watchFeatureLive } from './featureActions.ts'
 import { selectSession, watchViewed } from './sessionActions.ts'
 import { useSennit } from './store.ts'
 import type { State } from './store.ts'
@@ -57,8 +58,12 @@ export function watchAttention(): () => void {
   })
 }
 
-/** Mount once, in App: the tab title, notifications, and marking the session on screen viewed (R20). */
+/**
+ * Mount once, in App: the tab title, notifications, marking the session on screen viewed (R20), and keeping a live
+ * feature pane on what the feature is doing.
+ */
 export function useAttention(): void {
   useEffect(() => watchAttention(), [])
   useEffect(() => watchViewed(), [])
+  useEffect(() => watchFeatureLive(), [])
 }

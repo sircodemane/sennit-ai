@@ -1,5 +1,15 @@
 import { create } from 'zustand'
 import type { Decision, EventEnvelope, Health, ProjectInfo, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
+import type { FeatureView } from '../../shared/workflow.ts'
+
+export type ReviewTab = 'diff' | 'implementer' | 'review'
+/** What the middle column shows for the selected feature. */
+export type FeaturePane =
+  | { kind: 'live' } // follow the feature's live session
+  | { kind: 'session'; sessionId: string } // a session the person picked
+  | { kind: 'spec' }
+  | { kind: 'plan' }
+  | { kind: 'task'; taskId: string; tab: ReviewTab } // the review tabs for one task
 
 export type State = {
   projects: ProjectInfo[]
@@ -13,6 +23,13 @@ export type State = {
   /** Sessions whose event load is in flight (the log is buffered but not yet complete). */
   loading: Record<string, boolean>
   selectedSessionId: string | null
+  features: Record<string, FeatureView>
+  selectedFeatureId: string | null
+  featurePane: FeaturePane
+  /** The task panel's overlay on a narrow screen. */
+  panelOpen: boolean
+  /** Shown over the middle column until dismissed. */
+  featureNotice: string | null
   view: 'main' | 'settings'
   connection: 'connecting' | 'open' | 'lost' | 'restarted'
   /** Sennit was quit from this page: show only the stopped message and never reconnect. */
@@ -29,6 +46,11 @@ export const initialState: State = {
   events: {},
   loading: {},
   selectedSessionId: null,
+  features: {},
+  selectedFeatureId: null,
+  featurePane: { kind: 'live' },
+  panelOpen: false,
+  featureNotice: null,
   view: 'main',
   connection: 'connecting',
   stopped: false,
@@ -44,6 +66,8 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
   switch (e.type) {
     case 'snapshot': {
       const sessions = Object.fromEntries(e.snapshot.sessions.map((s) => [s.id, s]))
+      const features = Object.fromEntries(e.snapshot.features.map((f) => [f.id, f]))
+      const featureGone = state.selectedFeatureId !== null && !(state.selectedFeatureId in features)
       return {
         projects: e.snapshot.projects,
         sessions,
@@ -55,8 +79,17 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         events: {},
         loading: {},
         selectedSessionId: state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
+        features,
+        ...(featureGone ? { selectedFeatureId: null, featurePane: { kind: 'live' } } : {}),
       }
     }
+    case 'feature.updated':
+      return { features: { ...state.features, [e.feature.id]: e.feature } }
+    case 'feature.removed':
+      return {
+        features: without(state.features, e.featureId),
+        ...(state.selectedFeatureId === e.featureId ? { selectedFeatureId: null, selectedSessionId: null, featurePane: { kind: 'live' } } : {}),
+      }
     case 'session.event': {
       const loaded = state.events[e.sessionId]
       if (!loaded || loaded.some((x) => x.seq === e.envelope.seq)) return {}
