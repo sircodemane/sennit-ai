@@ -184,3 +184,24 @@
   color: var(--text);
   resize: vertical;
 }
+
+/* The task editor: the server's refusals can run to several lines. */
+.lines {
+  white-space: pre-line;
+}
+
+.depends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.depend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}

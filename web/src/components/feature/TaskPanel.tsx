@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
 import { showFeature, useFeatureAct } from '../../featureActions.ts'
 import { REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
@@ -8,6 +8,7 @@ import { Button } from '../../ui/Button.tsx'
 import { Chip } from '../../ui/Chip.tsx'
 import screenStyles from './FeatureScreen.module.css'
 import styles from './TaskPanel.module.css'
+import { TaskEditor } from './TaskEditor.tsx'
 import { TaskRow } from './TaskRow.tsx'
 
 /** The stages that exist today; the rest are shown greyed. */
@@ -77,6 +78,9 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
   const [confirmReplan, setConfirmReplan] = useState(false)
   const { phase, blocked, paused } = feature
   const planningOrReview = phase === 'planning' || phase === 'plan_review'
+  // The question belongs to the phase it was asked in: once the phase moves on, Replace would only be refused.
+  useEffect(() => setConfirmReplan(false), [phase])
+  const asking = confirmReplan && planningOrReview
 
   const replan = () => {
     if (feature.tasksEdited) setConfirmReplan(true)
@@ -92,7 +96,7 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
         Plan it
       </Button>
     ),
-    planningOrReview && !confirmReplan && <Button key="replan" disabled={busy} onClick={replan}>Re-plan</Button>,
+    planningOrReview && !asking && <Button key="replan" disabled={busy} onClick={replan}>Re-plan</Button>,
     planningOrReview && (
       <Button key="back" disabled={busy} onClick={() => void act({ type: 'back_to_requirements' })}>Back to requirements</Button>
     ),
@@ -134,7 +138,7 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
           <p className={`${styles.muted} ${styles.mono}`} title={feature.worktree.path}>{displayPath(feature.worktree.path, homeDir)}</p>
         </div>
       )}
-      {confirmReplan && (
+      {asking && (
         <div className={styles.confirm}>
           <p className={styles.line}>You've edited the tasks. Replace them with a new plan?</p>
           <div className={styles.actions}>
@@ -150,14 +154,29 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
   )
 }
 
-/** One row per task, by order. (Task 7 shows the task editor in its place while reviewing the plan.) */
+/**
+ * One row per task, by order. In plan review the editor takes its place; in preparing and running, Edit tasks (or a
+ * stuck task's Edit task) opens the editor until you close it.
+ */
 function TaskList({ feature }: { feature: FeatureView }) {
+  const [editing, setEditing] = useState<{ taskId?: string } | null>(null)
   const tasks = [...feature.tasks].sort((a, b) => a.order - b.order)
+  const canEdit = feature.phase === 'preparing' || feature.phase === 'running'
+  if (feature.phase === 'plan_review') return <TaskEditor feature={feature} />
+  if (canEdit && editing) return <TaskEditor feature={feature} focusTaskId={editing.taskId} onClose={() => setEditing(null)} />
   if (tasks.length === 0) return null
+  const edit = canEdit ? (taskId?: string) => setEditing({ taskId }) : undefined
   return (
-    <ul className={styles.tasks} aria-label="Task list">
-      {tasks.map((t, i) => <TaskRow key={t.id} feature={feature} task={t} index={i + 1} />)}
-    </ul>
+    <div className={styles.section}>
+      {edit && (
+        <div className={styles.actions}>
+          <Button onClick={() => edit()}>Edit tasks</Button>
+        </div>
+      )}
+      <ul className={styles.tasks} aria-label="Task list">
+        {tasks.map((t, i) => <TaskRow key={t.id} feature={feature} task={t} index={i + 1} onEdit={edit} />)}
+      </ul>
+    </div>
   )
 }
 

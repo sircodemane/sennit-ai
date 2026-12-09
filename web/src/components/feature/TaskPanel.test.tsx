@@ -178,6 +178,58 @@ describe('TaskPanel', () => {
     expect(rows.map((r) => r.querySelector('[data-task-title]')!.textContent)).toEqual(['1 · First', '2 · Second'])
   })
 
+  it('drops the re-plan question once the feature leaves plan review', async () => {
+    posted()
+    const f = featureView({ phase: 'plan_review', tasksEdited: true, tasks: [task()] })
+    useSennit.setState({ features: { [f.id]: f }, selectedFeatureId: f.id })
+    const { rerender } = render(<TaskPanel feature={f} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Re-plan' }))
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeTruthy()
+    rerender(<TaskPanel feature={{ ...f, phase: 'preparing' }} />)
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    rerender(<TaskPanel feature={f} />)
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-plan' })).toBeTruthy()
+  })
+
+  it('shows the task editor in place of the list in plan review', () => {
+    show(featureView({ phase: 'plan_review', tasks: [task()] }))
+    expect(screen.queryByRole('list', { name: 'Task list' })).toBeNull()
+    expect(screen.getByRole('list', { name: 'Edit tasks' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+  })
+
+  it('opens the editor from Edit tasks while running, and Close returns to the list', async () => {
+    show(featureView({ phase: 'running', tasks: [task()] }))
+    expect(screen.queryByRole('list', { name: 'Edit tasks' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit tasks' }))
+    expect(screen.getByRole('list', { name: 'Edit tasks' })).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Task list' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByRole('list', { name: 'Task list' })).toBeTruthy()
+  })
+
+  it("Edit task on a stuck task opens the editor at that task's title", async () => {
+    show(featureView({
+      phase: 'running',
+      tasks: [
+        task({ id: 't1', order: 1, title: 'First', status: 'approved' }),
+        task({ id: 't2', order: 2, title: 'Stuck', status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'Three rounds.', retry: 'fixer' } }),
+        task({ id: 't3', order: 3, title: 'Last' }),
+      ],
+    }))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    const cards = within(screen.getByRole('list', { name: 'Edit tasks' })).getAllByRole('listitem')
+    expect(document.activeElement).toBe(within(cards[1]).getByLabelText('Title'))
+    expect((document.activeElement as HTMLInputElement).value).toBe('Stuck')
+  })
+
+  it('offers no Edit tasks outside preparing and running', () => {
+    show(featureView({ phase: 'done', tasks: [task({ status: 'approved' })] }))
+    expect(screen.queryByRole('button', { name: 'Edit tasks' })).toBeNull()
+  })
+
   it('links the requirements chat and the last planning chat', async () => {
     vi.spyOn(api, 'get').mockResolvedValue([])
     vi.spyOn(api, 'post').mockResolvedValue(undefined)
