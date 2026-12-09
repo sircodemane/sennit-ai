@@ -52,7 +52,7 @@ What stays a file, and why:
 
 ### Engine
 
-Node's built-in `node:sqlite` (`DatabaseSync`), the user's agreement to my proposal. No dependency, no native build. Confirmed working on the dev machine (Node 26.13.1, SQLite 3.54.1) with no experimental warning. `package.json` says `node >= 22.18`; the builder checks `node:sqlite` is usable without a flag and without a warning at the minimum version, and raises the minimum if not.
+Node's built-in `node:sqlite` (`DatabaseSync`), the user's agreement to my proposal. No dependency, no native build. Confirmed working on the dev machine (Node 26.13.1, SQLite 3.54.1) with no experimental warning. `package.json` originally said `node >= 22.18`; the floor was raised to `>= 24.15.0`, the first release where `node:sqlite` loads with no flag and no ExperimentalWarning.
 
 It is synchronous. Writes are small and local, so that's fine for this server (my call). The builder decides whether store methods stay `async` to keep callers unchanged.
 

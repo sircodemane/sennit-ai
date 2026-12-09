@@ -6,7 +6,6 @@ import { migrate } from '../db/migrations.ts';
 import { sessionDir } from '../paths.ts';
 import { tmpHome } from '../../test/helpers.ts';
 import { openTestDb } from '../../test/db.ts';
-import { writeJsonAtomic } from './json-file.ts';
 import { RAW_LOG_CAP_BYTES, SessionLog } from './session-log.ts';
 import type { SessionMeta } from './session-log.ts';
 
@@ -45,10 +44,6 @@ describe('SessionLog', () => {
     expect(await mode(path.join(sennitHome, 'sessions'))).toBe(0o700);
     expect(await mode(sessionDir(sennitHome, 's1'))).toBe(0o700);
     expect(await mode(path.join(sessionDir(sennitHome, 's1'), 'raw.jsonl'))).toBe(0o600);
-    const other = path.join(home.dir, 'json-home');
-    await writeJsonAtomic(path.join(other, 'sub', 'settings.json'), {});
-    expect(await mode(other)).toBe(0o700);
-    expect(await mode(path.join(other, 'sub'))).toBe(0o700);
   });
 
   it('appends ordered envelopes and reads them back after reopen', async () => {

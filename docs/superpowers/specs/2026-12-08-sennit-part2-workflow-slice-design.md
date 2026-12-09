@@ -232,6 +232,8 @@ New card kinds: **plan review** (opens the task list) and **task review** (opens
 
 ## Local store
 
+Superseded by 2026-12-08-sqlite-store-design.md: this data now lives in sennit.db; only raw.jsonl and server.json remain files.
+
 ```
 ~/.sennit/
   projects/<project-id>/features/<feature-id>/

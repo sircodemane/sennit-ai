@@ -249,6 +249,8 @@ Known limit, stated in the settings page: a script file Claude writes and then r
 
 ## Local store
 
+Superseded by 2026-12-08-sqlite-store-design.md: this data now lives in sennit.db; only raw.jsonl and server.json remain files.
+
 Location: `~/.sennit/` on every OS, overridable with `SENNIT_HOME` (my call, not discussed). A dot-folder is one easy absolute path that agents in worktrees can be given in part 2, and avoids the space in macOS's `Application Support`, which trips shell commands. The overview's `~/.agent-dashboard/` name is replaced.
 
 ```
