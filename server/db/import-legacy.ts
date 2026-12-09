@@ -318,17 +318,23 @@ function foundAnything(s: ImportSummary): boolean {
   return s.settings || s.projects + s.sessions + s.features > 0 || s.skipped.length > 0;
 }
 
-export function formatImportSummary(s: ImportSummary, home: string): string {
+/** What the import brought across. `dryRun` (import-check): what it would bring, and that nothing was changed. */
+export function formatImportSummary(s: ImportSummary, home: string, opts: { dryRun?: boolean } = {}): string {
+  const dry = opts.dryRun === true;
   const lines = [
-    `Sennit imported your existing data from ${home} into its database:`,
-    `  settings: ${s.settings ? 'imported' : 'none found (using the defaults)'}`,
+    dry ? `Sennit would import your existing data from ${home} into its database:` : `Sennit imported your existing data from ${home} into its database:`,
+    `  settings: ${s.settings ? (dry ? 'would be imported' : 'imported') : 'none found (using the defaults)'}`,
     `  ${plural(s.projects, 'project', 'projects')}`,
     `  ${plural(s.sessions, 'session', 'sessions')} with ${plural(s.events, 'event', 'events')}`,
     `  ${plural(s.features, 'feature', 'features')} with ${plural(s.specs, 'spec version', 'spec versions')}, ${plural(s.tasks, 'task', 'tasks')} and ${plural(s.reviews, 'review', 'reviews')}`,
   ];
   if (s.skipped.length) {
-    lines.push(`Skipped ${plural(s.skipped.length, 'item', 'items')}:`);
+    lines.push(`${dry ? 'Would skip' : 'Skipped'} ${plural(s.skipped.length, 'item', 'items')}:`);
     for (const k of s.skipped) lines.push(`  ${k.path}: ${k.reason}`);
+  }
+  if (dry) {
+    lines.push(`This was a dry run. Nothing was changed; ${home} is as it was.`);
+    return lines.join('\n');
   }
   lines.push(
     `The old files (settings.json, projects.json, each session's meta.json and events.jsonl, and the projects folder) were left untouched. ` +

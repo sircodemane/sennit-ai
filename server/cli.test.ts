@@ -4,7 +4,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { writeLegacyHome } from '../test/legacy-fixture.ts'
 import { tmpHome } from '../test/helpers.ts'
-import { importCheck, parseArgs, signalHandler } from './cli.ts'
+import { importCheck, parseArgs, signalHandler } from './cli-main.ts'
+import { nodeTooOld } from './node-version.ts'
 
 describe('signalHandler (R21)', () => {
   function setup(working = 0) {
@@ -48,6 +49,16 @@ describe('signalHandler (R21)', () => {
     expect(s.calls[2]).toBe('stop')
     s.handle('SIGINT')
     expect(s.calls.at(-1)).toBe('force')
+  })
+})
+
+describe('nodeTooOld', () => {
+  it('refuses Node below 24.15.0 with a clear message and accepts 24.15.0 and later', () => {
+    expect(nodeTooOld('22.12.0')).toBe('Sennit needs Node.js 24.15.0 or later; this is Node.js 22.12.0.')
+    expect(nodeTooOld('24.14.9')).toMatch(/needs Node\.js 24\.15\.0/)
+    expect(nodeTooOld('24.15.0')).toBeNull()
+    expect(nodeTooOld('24.16.1')).toBeNull()
+    expect(nodeTooOld('25.0.0')).toBeNull()
   })
 })
 
@@ -114,8 +125,29 @@ describe('import-check', () => {
       const before = await snapshot(home.dir)
       const lines: string[] = []
       expect(await importCheck(home.dir, (l) => lines.push(l))).toBe(0)
-      expect(lines.join('\n')).toContain('2 sessions')
+      const text = lines.join('\n')
+      expect(text).toContain('2 sessions')
+      expect(text).toContain(`Sennit would import your existing data from ${home.dir}`)
+      expect(text).not.toMatch(/Sennit imported|no longer reads|delete them/)
+      expect(text).toMatch(/Nothing was changed/)
       expect(await snapshot(home.dir)).toEqual(before)
+    } finally {
+      await home.cleanup()
+    }
+  })
+
+  it('importCheck returns 1 when the folder does not exist or is not a folder', async () => {
+    const home = await tmpHome()
+    try {
+      const missing = path.join(home.dir, 'nope')
+      const lines: string[] = []
+      expect(await importCheck(missing, (l) => lines.push(l))).toBe(1)
+      expect(lines).toEqual([`No Sennit data found at ${missing}.`])
+      const file = path.join(home.dir, 'a-file')
+      await fs.writeFile(file, 'x')
+      lines.length = 0
+      expect(await importCheck(file, (l) => lines.push(l))).toBe(1)
+      expect(lines).toEqual([`No Sennit data found at ${file}.`])
     } finally {
       await home.cleanup()
     }
