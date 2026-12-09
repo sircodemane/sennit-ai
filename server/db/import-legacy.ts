@@ -56,6 +56,16 @@ const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'obj
 const hasStrings = (x: Record<string, unknown>, keys: string[]) => keys.every((k) => typeof x[k] === 'string');
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/**
+ * Only a bad file is an item to skip. An I/O error (EACCES, EBUSY, EPERM, EISDIR...) aborts the import instead, so a file
+ * that was briefly locked is read on the next start rather than lost for good once the marker is set.
+ */
+function skipUnlessIo(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && code !== 'ENOENT') throw err;
+  return message(err);
+}
+
 async function listDirs(dir: string): Promise<string[]> {
   try {
     return (await fs.readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort();
@@ -159,7 +169,7 @@ async function readSessions(home: string, skipped: ReadStore['skipped']): Promis
       }
       out.push({ meta: meta as SessionMeta, events });
     } catch (err) {
-      skipped.push({ path: dir, reason: `session skipped: ${message(err)}` });
+      skipped.push({ path: dir, reason: `session skipped: ${skipUnlessIo(err)}` });
     }
   }
   return out;
@@ -188,7 +198,7 @@ async function readReviewFiles(dir: string, tasks: Task[], skipped: ReadStore['s
       try {
         review = JSON.parse((await fs.readFile(file, 'utf8')));
       } catch (err) {
-        skipped.push({ path: file, reason: `review skipped: ${message(err)}` });
+        skipped.push({ path: file, reason: `review skipped: ${skipUnlessIo(err)}` });
         continue;
       }
       if (!isObject(review) || !Number.isInteger(review.pass) || !Number.isInteger(review.round)) {
@@ -252,7 +262,7 @@ async function readFeatures(home: string, skipped: ReadStore['skipped']): Promis
         out.push(f);
         skipped.push(...local);
       } catch (err) {
-        skipped.push({ path: dir, reason: `feature skipped: ${message(err)}` });
+        skipped.push({ path: dir, reason: `feature skipped: ${skipUnlessIo(err)}` });
       }
     }
   }

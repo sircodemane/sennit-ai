@@ -166,6 +166,27 @@ describe('importLegacy', () => {
     });
   }
 
+  it('aborts on an I/O error instead of skipping the item', async () => {
+    await writeLegacyHome(home);
+    const events = path.join(home, 'sessions', 's-1', 'events.jsonl');
+    await fs.rm(events);
+    await fs.mkdir(events); // reading it fails with EISDIR
+    const d = open();
+    await expect(importLegacy(d, home)).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(Object.values(rowCounts(d)).every((n) => n === 0)).toBe(true);
+    expect(getMeta(d, 'imported_at')).toBeUndefined();
+  });
+
+  it('aborts on an I/O error reading a feature', async () => {
+    await writeLegacyHome(home);
+    const tasks = path.join(featureDir('p-alpha', 'f-1'), 'tasks.json');
+    await fs.rm(tasks);
+    await fs.mkdir(tasks);
+    const d = open();
+    await expect(importLegacy(d, home)).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(getMeta(d, 'imported_at')).toBeUndefined();
+  });
+
   it('aborts on settings.json that is not JSON', async () => {
     await fs.writeFile(path.join(home, 'settings.json'), '{ broken');
     const d = open();

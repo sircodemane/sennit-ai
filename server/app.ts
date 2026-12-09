@@ -53,13 +53,25 @@ function loadValidSettings(home: string, db: Db): Settings {
 export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   const { home } = opts
   const resolve = opts.resolveClaude ?? defaultResolveClaude
+  const fresh = !fs.existsSync(dbFile(home))
   const db = openStore(home)
   try {
     await ensureImported(db, home)
   } catch (err) {
-    // Nothing is kept from a failed import, so the next start tries again from the old files (which are untouched).
+    // The transaction has rolled back, so the old files are read again on the next start. Remove the database only if
+    // this start created it, and never while another Sennit holds it (busy or locked); a failed removal is not the news.
     db.close()
-    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbFile(home) + suffix, { force: true })
+    const code = (err as { errcode?: unknown }).errcode
+    const busy = typeof code === 'number' && ((code & 0xff) === 5 || (code & 0xff) === 6)
+    if (fresh && !busy) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        try {
+          fs.rmSync(dbFile(home) + suffix, { force: true })
+        } catch {
+          // best effort
+        }
+      }
+    }
     throw new Error(`Sennit could not import your existing data from ${home}: ${(err as Error).message}. Nothing was changed; your files are as they were.`)
   }
   let settings: Settings

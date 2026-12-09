@@ -192,6 +192,16 @@ describe('createSennit', () => {
     expect((await fs.readdir(home)).filter((n) => n.startsWith('sennit.db'))).toEqual([])
   })
 
+  it('a failed import keeps a database that was already there', async () => {
+    openStore(home).close()
+    await writeLegacyHome(home)
+    await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
+    const err = (await start().then(() => undefined, (e: unknown) => e)) as Error
+    expect(err.message).toMatch(/^Sennit could not import your existing data from /)
+    expect(err.message).toMatch(/Nothing was changed; your files are as they were\.$/)
+    await expect(fs.stat(dbFile(home))).resolves.toBeDefined()
+  })
+
   it('by default runs claude as resolveClaude finds it, and reports its error text when it finds none', async () => {
     const projectDir = path.join(home, 'project')
     await fs.mkdir(projectDir)
