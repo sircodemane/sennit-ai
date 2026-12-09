@@ -887,6 +887,19 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(featureAttention(view(f.id))).toBeUndefined()
   })
 
+  it('a push waiting under ask goes out when the gate is switched to auto', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'ask' }
+    const { f } = await toImplementer()
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await runner.act(f.id, { type: 'approve', taskId: 't1' })
+    await waitLive(f.id, 's4')
+    expect(view(f.id).push).toEqual({ target: end })
+    settings.workflow.gates = { ...settings.workflow.gates, pushBack: 'auto' }
+    runner.gatesChanged()
+    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
+  })
+
   it('a missing project fails the push in plain words', async () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto' }
     const { f } = await toImplementer()

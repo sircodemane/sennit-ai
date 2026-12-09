@@ -112,6 +112,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     unpushedResult: 0,
     async unpushed(...args: unknown[]) { this.calls.push({ method: 'unpushed', args }); return this.unpushedResult },
     async remove(...args: unknown[]) { this.calls.push({ method: 'remove', args }); return this.removeResult },
+    gatesChanged(...args: unknown[]) { this.calls.push({ method: 'gatesChanged', args }) },
   }
   const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features }))
   manager = new SessionManager({

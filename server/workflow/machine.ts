@@ -23,6 +23,7 @@ export type MachineEvent =
   | { type: 'setup_finished'; ok: boolean; output: string }
   | { type: 'prepare_failed'; error: string }
   | { type: 'restarted' }
+  | { type: 'gates_changed' } // the person saved settings: a push waiting on the gate may go now
 export type Effect =
   /** `review`: the review a fixer answers, carried here so the runner never reads it back before it is written. */
   | { kind: 'start_session'; session: SessionKind; taskId?: string; review?: ReviewRecord }
@@ -87,6 +88,7 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'setup_finished': return onSetupFinished(st, e.ok, e.output)
     case 'prepare_failed': return onPrepareFailed(st, e.error)
     case 'restarted': return onRestarted(st)
+    case 'gates_changed': return pushIfWaiting(st)
   }
 }
 
@@ -428,14 +430,22 @@ function onPrepareFailed(st: Step, error: string): undefined {
   f.blocked = { reason: 'setup_failed', detail: error, retry: 'prepare' }
 }
 
+/**
+ * A push queued or never run (before a restart, or while the gate was ask or off) goes out now the gate is auto,
+ * whatever the phase; a failed one waits for Retry push.
+ */
+function pushIfWaiting(st: Step): undefined {
+  const f = st.s.feature
+  if (pushPending(f) && f.push?.error === undefined && st.ctx.gates.pushBack === 'auto') st.effects.push({ kind: 'push' })
+}
+
 function onRestarted(st: Step): undefined {
   const f = st.s.feature
   if (f.worktree && !f.clone && (f.phase === 'preparing' || f.phase === 'running')) {
     f.blocked = { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' }
     return
   }
-  // A push queued or never run before the restart goes out now, whatever the phase; a failed one waits for Retry push.
-  if (pushPending(f) && f.push?.error === undefined && st.ctx.gates.pushBack === 'auto') st.effects.push({ kind: 'push' })
+  pushIfWaiting(st)
   if (f.phase === 'planning' || f.phase === 'running') {
     const live = f.live
     if (f.paused || !live) return
@@ -522,6 +532,7 @@ function resume(st: Step): string | undefined {
 
 function retry(st: Step, taskId: string | undefined): string | undefined {
   const f = st.s.feature
+  if (startedInWorktree(st)) return WORKTREE_DETAIL
   if (taskId !== undefined) return retryTask(st, taskId)
   const blocked = f.blocked
   if (f.phase === 'preparing' && blocked) {
@@ -565,8 +576,12 @@ function nudge(st: Step): string | undefined {
 
 // ---- task actions ----
 
+/** A legacy feature whose work is in a worktree Sennit no longer runs: nothing here can carry it on. */
+const startedInWorktree = (st: Step): boolean => st.s.feature.blocked?.reason === 'started_in_worktree'
+
 /** The task `taskId` when the feature is running and the task's status is one of `statuses`; otherwise the refusal text. */
 function taskIn(st: Step, action: MachineAction['type'], taskId: string, statuses: Task['status'][]): Task | string {
+  if (startedInWorktree(st)) return WORKTREE_DETAIL
   if (st.s.feature.phase !== 'running') return wrongPhase(st, action)
   const t = st.s.tasks.find((x) => x.id === taskId)
   if (!t) return `Unknown task ${taskId}.`

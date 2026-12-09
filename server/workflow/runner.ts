@@ -284,6 +284,12 @@ export class WorkflowRunner {
     }))
   }
 
+  /** The person saved settings: each feature looks at its gates again (a push waiting on ask or off may go now). */
+  gatesChanged(): void {
+    if (this.closing) return
+    for (const e of this.features.values()) void this.post(e, { type: 'gates_changed' })
+  }
+
   // ---- session events and tools ----
 
   /** Maps session events to their feature: a finished turn, or a session that failed. */
@@ -376,7 +382,8 @@ export class WorkflowRunner {
     }
     // clone_ready brings the clone the first task starts in, so its HEAD is read there.
     const clone = event.type === 'clone_ready' ? event.clone : e.feature.clone
-    const ctx = await this.ctx(e, event.type === 'restarted' ? undefined : clone)
+    // Neither a restart nor a settings change needs the clone's HEAD; a clone gone missing must not fail them.
+    const ctx = await this.ctx(e, event.type === 'restarted' || event.type === 'gates_changed' ? undefined : clone)
     const r = step(before, event, ctx)
     if (JSON.stringify(r.state) !== JSON.stringify(before)) {
       await this.store.save(r.state.feature, r.state.tasks)

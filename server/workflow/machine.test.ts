@@ -1097,4 +1097,30 @@ describe('push back', () => {
     const s = state({ phase: 'running', blocked: { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' } })
     expect(step(s, act({ type: 'retry' }), ctx()).error).toBeTruthy()
   })
+  it('a feature started in a worktree refuses retry and the task actions, with the worktree text', () => {
+    const blocked = { reason: 'started_in_worktree' as const, detail: WORKTREE_DETAIL, retry: 'prepare' as const }
+    const needs = { reason: 'stopped_without_finishing' as const, detail: STOPPED_DETAIL, retry: 'implementer' as const }
+    const prep = state({ phase: 'preparing', blocked })
+    expect(step(prep, act({ type: 'retry' }), ctx())).toMatchObject({ error: WORKTREE_DETAIL, effects: [], state: prep })
+    const s = state({ phase: 'running', blocked }, [task({ status: 'needs_you', needsYou: needs })])
+    for (const a of [
+      { type: 'retry', taskId: 't1' }, { type: 'retry' }, { type: 'approve', taskId: 't1' },
+      { type: 'request_changes', taskId: 't1', note: 'redo' }, { type: 'skip', taskId: 't1' },
+    ] as const) {
+      expect(step(s, act(a), ctx())).toMatchObject({ error: WORKTREE_DETAIL, effects: [], state: s })
+    }
+  })
+  it('gates_changed pushes a waiting target once the gate is auto, like a restart', () => {
+    const pushes = (over: Parameters<typeof state>[0], g: Ctx['gates']['pushBack']) =>
+      step(state(over), { type: 'gates_changed' }, ctx({ gates: pushGates(g) })).effects
+    expect(pushes({ phase: 'running', push: { target: 'h2', pushed: 'h1' } }, 'auto')).toEqual([{ kind: 'push' }])
+    expect(pushes({ phase: 'done', push: { target: 'h2' } }, 'auto')).toEqual([{ kind: 'push' }])
+    expect(pushes({ phase: 'done', push: { target: 'h2' } }, 'ask')).toEqual([])
+    expect(pushes({ phase: 'done', push: { target: 'h2' } }, 'off')).toEqual([])
+    expect(pushes({ phase: 'done', push: { target: 'h2', error: 'refused' } }, 'auto')).toEqual([])
+    expect(pushes({ phase: 'done', push: { target: 'h2', pushed: 'h2' } }, 'auto')).toEqual([])
+    const s = running('s1')
+    s.feature.push = { target: 'h2' }
+    expect(step(s, { type: 'gates_changed' }, ctx()).state).toEqual(s) // nothing else changes
+  })
 })

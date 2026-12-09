@@ -139,11 +139,13 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     const sse = await s.events()
     const bad = await s.api('POST', '/api/settings', { ...s.getSettings(), sleepAfterMinutes: -1 })
     expect(bad).toMatchObject({ status: 400, body: { error: 'sleepAfterMinutes must be a positive number' } })
+    expect(s.workflow.calls.filter((c) => c.method === 'gatesChanged')).toEqual([])
 
     const next = { ...s.getSettings(), sleepAfterMinutes: 45 }
     const ok = await s.api('POST', '/api/settings', next)
     expect(ok).toMatchObject({ status: 200, body: { sleepAfterMinutes: 45 } })
     expect(s.getSettings().sleepAfterMinutes).toBe(45)
+    expect(s.workflow.calls.filter((c) => c.method === 'gatesChanged')).toHaveLength(1) // a push waiting on the gate may go now
     const event = await sse.next(is('settings'), 'settings event')
     expect(event.settings.sleepAfterMinutes).toBe(45)
   })
@@ -231,25 +233,26 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(elsewhere).toMatchObject({ status: 400, body: { error: "Pick the project folder, one of its worktrees, or a feature's clone." } })
   })
 
-  it('lists a feature clone as a folder and starts sessions in it; legacy worktree features are not listed', async () => {
+  it("lists a feature clone's session folder and starts sessions in it; legacy worktree features are not listed", async () => {
     const s = await start()
     const project = await addProject(s)
     const tmp = await tmpHome()
     cleanups.push(tmp.cleanup)
     const otherDir = path.join(tmp.dir, 'other')
     const clone = path.join(tmp.dir, 'a-clone')
+    const cloneCwd = path.join(clone, 'pkg') // the project is a subfolder of its repo
     const legacy = path.join(tmp.dir, 'old-wt')
-    for (const d of [otherDir, clone, legacy]) await fs.mkdir(d)
+    for (const d of [otherDir, cloneCwd, legacy]) await fs.mkdir(d, { recursive: true })
     const other = await addProject(s, otherDir)
     s.workflow.features.push(
-      { id: 'c1', projectId: project.id, title: 'C', tasks: [], clone: { path: clone, branch: 'sennit/c' } } as never,
+      { id: 'c1', projectId: project.id, title: 'C', tasks: [], clone: { path: clone, sessionCwd: cloneCwd, branch: 'sennit/c' } } as never,
       { id: 'c2', projectId: project.id, title: 'L', tasks: [], worktree: { path: legacy, branch: 'sennit/l' } } as never,
-      { id: 'c3', projectId: other.id, title: 'O', tasks: [], clone: { path: path.join(tmp.dir, 'x'), branch: 'sennit/o' } } as never,
+      { id: 'c3', projectId: other.id, title: 'O', tasks: [], clone: { path: path.join(tmp.dir, 'x'), sessionCwd: path.join(tmp.dir, 'x'), branch: 'sennit/o' } } as never,
     )
     const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
-    expect(res.body).toEqual([{ path: project.path }, { path: clone, branch: 'sennit/c' }])
-    const created = await newSession(s, project.id, clone)
-    expect(samePath(created.cwd, clone)).toBe(true)
+    expect(res.body).toEqual([{ path: project.path }, { path: cloneCwd, branch: 'sennit/c' }])
+    const created = await newSession(s, project.id, cloneCwd)
+    expect(samePath(created.cwd, cloneCwd)).toBe(true)
     const refused = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: legacy, model: 'haiku', permissionMode: 'default' })
     expect(refused.status).toBe(400)
   })

@@ -280,9 +280,12 @@ function apiRoutes(app: App): Route[] {
     if (!app.workflow.get(id)) throw new HttpError(404, `Unknown feature: ${id}`)
     return id
   }
-  /** The project's folder and git worktrees, then each feature's clone (legacy worktree features are not listed). */
+  /**
+   * The project's folder and git worktrees, then each feature's clone at the project's own folder in it (a project in a
+   * subfolder of its repo starts there). Legacy worktree features are not listed.
+   */
   const projectFolders = async (projectId: string): Promise<{ path: string; branch?: string }[]> => {
-    const clones = app.workflow.list().flatMap((f) => (f.projectId === projectId && f.clone ? [{ path: f.clone.path, branch: f.clone.branch }] : []))
+    const clones = app.workflow.list().flatMap((f) => (f.projectId === projectId && f.clone ? [{ path: f.clone.sessionCwd, branch: f.clone.branch }] : []))
     return [...(await app.projects.worktrees(projectId)), ...clones]
   }
   const broadcastProjects = () => app.hub.broadcast({ type: 'projects', projects: app.projects.list() })
@@ -427,6 +430,7 @@ function apiRoutes(app: App): Route[] {
       const settings = validateSettings(body)
       await app.setSettings(settings)
       app.hub.broadcast({ type: 'settings', settings })
+      app.workflow.gatesChanged() // a push waiting on a gate now set to auto goes out
       return settings
     }),
 
