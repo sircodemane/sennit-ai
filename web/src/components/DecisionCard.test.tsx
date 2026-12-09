@@ -6,6 +6,7 @@ import type { Decision } from '../../../shared/types.ts'
 import { ApiError, post } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
 import { ageLabel, DecisionCard, resetDecisionUi } from './DecisionCard.tsx'
+import { featureView, task } from '../test/features.ts'
 import { Inbox } from './Inbox.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
@@ -241,6 +242,14 @@ describe('Inbox', () => {
     expect(screen.getByRole('complementary', { name: 'Needs you' }).getAttribute('data-region')).toBe('inbox')
   })
 
+  it('counts a feature card with the decisions', () => {
+    useSennit.setState({ decisions: [decision({ id: 'a' })], features: { f1: featureView({ phase: 'plan_review', tasks: [task()] }) } })
+    render(<Inbox />)
+    expect(screen.getByRole('heading').textContent).toContain('2')
+    expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
+    expect(document.querySelector('[data-feature-card]')).toBeTruthy()
+  })
+
   it('lists decisions oldest first', () => {
     useSennit.setState({ decisions: [decision({ id: 'a', input: { command: 'first' } }), decision({ id: 'b', input: { command: 'second' } })] })
     render(<Inbox />)
@@ -249,6 +258,13 @@ describe('Inbox', () => {
 })
 
 describe('card header and inline copy', () => {
+  it('says which feature, task and role a tool card came from', () => {
+    const d = decision({ origin: { featureId: 'f1', taskId: 't2', role: 'implementer', kind: 'fixer' } as never })
+    useSennit.setState({ features: { f1: featureView({ tasks: [task({ id: 't1', order: 1 }), task({ id: 't2', order: 2 })] }) }, decisions: [d] })
+    render(<DecisionCard decision={d} />)
+    expect(screen.getByText('Export CSV · task 2 · fixer')).toBeTruthy()
+  })
+
   it('shows the session title and the project path on hover in the card header', () => {
     const d = decision({})
     useSennit.setState({

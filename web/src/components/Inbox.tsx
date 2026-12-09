@@ -1,17 +1,25 @@
+import { useMemo } from 'react'
+import { featureCards } from '../featureLabels.ts'
 import { useSennit } from '../store.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
+import { FeatureCard } from './feature/FeatureCard.tsx'
 import styles from './Inbox.module.css'
 
-/** Every open decision across all sessions, oldest first (the server's order). */
+/** Features waiting on you, then every open decision across all sessions, oldest first (the server's order). */
 export function Inbox() {
   const decisions = useSennit((s) => s.decisions)
+  const features = useSennit((s) => s.features)
+  const cards = useMemo(() => featureCards(features), [features])
   return (
     <aside className={styles.inbox} data-region="inbox" aria-label="Needs you">
       <h2 className={styles.title}>
-        Needs you <Badge count={decisions.length} />
+        Needs you <Badge count={decisions.length + cards.length} />
       </h2>
-      {decisions.length === 0 && <p className={styles.empty}>Nothing needs you right now.</p>}
+      {decisions.length + cards.length === 0 && <p className={styles.empty}>Nothing needs you right now.</p>}
+      {cards.map((c) => (
+        <FeatureCard key={c.feature.id} feature={c.feature} attention={c.attention} />
+      ))}
       {decisions.map((d) => (
         <DecisionCard key={d.id} decision={d} />
       ))}

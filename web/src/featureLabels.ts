@@ -1,6 +1,6 @@
 import { featureAttention } from '../../shared/workflow.ts'
 import type {
-  FeaturePhase, FeatureView, NeedsYouReason, PlanReviewGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
+  Attention, FeaturePhase, FeatureView, NeedsYouReason, PlanReviewGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
 
@@ -90,6 +90,16 @@ export function sessionHeading(f: FeatureView, tag: SessionWorkflowTag | undefin
     text = `Task ${taskNumber(f, tag.taskId)} · ${t?.title ?? ''} · ${tag.kind}`
   }
   return live ? `${text} (live)` : text
+}
+
+/** The features waiting on you, oldest first (like decisions). */
+export function featureCards(features: Record<string, FeatureView>): { feature: FeatureView; attention: Attention }[] {
+  const cards: { feature: FeatureView; attention: Attention }[] = []
+  for (const feature of Object.values(features)) {
+    const attention = featureAttention(feature)
+    if (attention) cards.push({ feature, attention })
+  }
+  return cards.sort((a, b) => Date.parse(a.feature.updatedAt) - Date.parse(b.feature.updatedAt))
 }
 
 export function originLine(origin: SessionWorkflowTag, f: FeatureView | undefined): string {

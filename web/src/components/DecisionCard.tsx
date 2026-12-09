@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Decision, DecisionAnswer } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
+import { originLine } from '../featureLabels.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 import { actionSummary, type DecisionItem } from '../timeline.ts'
@@ -132,13 +133,18 @@ function FullInput({ input }: { input: Record<string, unknown> }) {
 function Header({ decision }: { decision: Decision }) {
   const session = useSennit((s) => s.sessions[decision.sessionId])
   const project = useSennit((s) => s.projects.find((p) => p.id === session?.projectId))
+  const origin = decision.origin
+  const feature = useSennit((s) => (origin ? s.features[origin.featureId] : undefined))
   return (
-    <div className={styles.head} title={project?.path}>
-      <button type="button" className={styles.session} onClick={() => selectSession(decision.sessionId)}>
-        {session?.title ?? 'Session'}
-      </button>
-      <Age createdAt={decision.createdAt} />
-    </div>
+    <>
+      <div className={styles.head} title={project?.path}>
+        <button type="button" className={styles.session} onClick={() => selectSession(decision.sessionId)}>
+          {session?.title ?? 'Session'}
+        </button>
+        <Age createdAt={decision.createdAt} />
+      </div>
+      {origin && <div className={styles.note}>{originLine(origin, feature)}</div>}
+    </>
   )
 }
 

@@ -1,11 +1,15 @@
 import { useEffect } from 'react'
 import type { Decision } from '../../shared/types.ts'
 import { watchFeatureLive } from './featureActions.ts'
+import { featureCards } from './featureLabels.ts'
 import { selectSession, watchViewed } from './sessionActions.ts'
 import { useSennit } from './store.ts'
 import type { State } from './store.ts'
 
-/** The tab title: the number of open decisions in front of the name. */
+/** What needs you: open decisions plus features waiting on you. */
+export const attentionCount = (s: State): number => s.decisions.length + featureCards(s.features).length
+
+/** The tab title: the number of things that need you in front of the name. */
 export const titleFor = (openCount: number): string => (openCount > 0 ? `(${openCount}) Sennit` : 'Sennit')
 
 /** Asks the browser for notification permission (Settings calls this when the toggle is turned on). */
@@ -38,13 +42,13 @@ export function watchAttention(): () => void {
     for (const d of s.decisions) seen.add(d.id)
   }
   const apply = (s: State) => {
-    document.title = titleFor(s.decisions.length)
+    document.title = titleFor(attentionCount(s))
   }
   const initial = useSennit.getState()
   if (initial.settings !== null) remember(initial)
   apply(initial)
   return useSennit.subscribe((s, prev) => {
-    if (s.decisions.length !== prev.decisions.length) apply(s)
+    if (s.decisions.length !== prev.decisions.length || s.features !== prev.features) apply(s)
     if (s.decisions === prev.decisions) return
     if (prev.settings === null || s.settings !== prev.settings) {
       remember(s)

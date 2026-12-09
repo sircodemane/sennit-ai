@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, Settings } from '../../shared/types.ts'
-import { titleFor, watchAttention } from './attention.ts'
+import { attentionCount, titleFor, watchAttention } from './attention.ts'
+import { featureView, task } from './test/features.ts'
 import { handleServerEvent, initialState, useSennit } from './store.ts'
 
 vi.mock('./api.ts', async (orig) => ({ ...(await orig<typeof import('./api.ts')>()), get: vi.fn(), post: vi.fn(() => Promise.resolve()) }))
@@ -45,6 +46,19 @@ describe('titleFor', () => {
   it('shows the count only when something is open', () => {
     expect(titleFor(0)).toBe('Sennit')
     expect(titleFor(3)).toBe('(3) Sennit')
+  })
+})
+
+describe('attentionCount', () => {
+  it('counts decisions and feature cards, and the title follows feature changes', () => {
+    setup(false)
+    stop = watchAttention()
+    snapshot([dec('a')])
+    expect(document.title).toBe('(1) Sennit')
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ phase: 'plan_review', tasks: [task()] }) })
+    expect(attentionCount(useSennit.getState())).toBe(2)
+    expect(document.title).toBe('(2) Sennit')
+    expect(created).toHaveLength(0)
   })
 })
 
