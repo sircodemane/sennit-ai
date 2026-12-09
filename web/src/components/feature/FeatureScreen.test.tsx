@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../api.ts'
@@ -104,5 +104,23 @@ describe('FeatureScreen', () => {
     open({ kind: 'plan' })
     render(<FeatureScreen />)
     expect(screen.getByRole('heading', { name: '1. CSV writer' })).toBeTruthy()
+  })
+
+  it("keeps the task editor to its own feature when you switch features", async () => {
+    const a = featureView({ phase: 'plan_review', tasks: [task({ id: 't1', order: 1, title: 'A first' })] })
+    const b = featureView({ id: 'f2', title: 'Import CSV', phase: 'plan_review', tasks: [task({ id: 't1', order: 1, title: 'B first' })] })
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => useSennit.getState().features.f2)
+    useSennit.setState({ features: { f1: a, f2: b }, selectedFeatureId: 'f1', featurePane: { kind: 'plan' } })
+    render(<FeatureScreen />)
+    const title = () => screen.getByLabelText('Title') as HTMLInputElement
+    await userEvent.type(title(), ' edited')
+    act(() => useSennit.setState({ selectedFeatureId: 'f2' }))
+    expect(title().value).toBe('B first')
+    await userEvent.type(title(), '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f2/act', {
+      type: 'set_tasks',
+      tasks: [{ id: 't1', title: 'B first!', now: 'No export.', want: 'An export button.', doneWhen: 'It downloads a CSV.', areas: [], dependsOn: [] }],
+    })
   })
 })

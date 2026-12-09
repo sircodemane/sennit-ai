@@ -18,9 +18,10 @@ export function FeatureScreen() {
               Tasks
             </Button>
           </div>
-          <FeatureLeft feature={feature} />
+          <FeatureLeft key={feature.id} feature={feature} />
         </div>
-        <TaskPanel feature={feature} />
+        {/* Keyed so a draft, an open editor or a pending question never carries over to another feature. */}
+        <TaskPanel key={feature.id} feature={feature} />
       </div>
     </section>
   )

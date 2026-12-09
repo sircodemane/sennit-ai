@@ -172,6 +172,31 @@ describe('TaskEditor', () => {
     expect(field(cards()[0], 'Title').value).toBe('')
   })
 
+  it('sends a locked task exactly as stored, untrimmed areas and blank testFirst included', async () => {
+    const post = server()
+    const done = task({ id: 't1', order: 1, title: 'Done one', status: 'approved', areas: [' web/ ', ''], testFirst: ' ' })
+    show(featureView({ phase: 'running', tasks: [done, task({ id: 't2', order: 2, title: 'Next' })] }))
+    await userEvent.type(field(cards()[1], 'Title'), '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const sent = (post.mock.calls[0][1] as { tasks: TaskEdit[] }).tasks[0]
+    expect(sent).toEqual({ id: 't1', title: 'Done one', now: 'No export.', want: 'An export button.', doneWhen: 'It downloads a CSV.', testFirst: ' ', areas: [' web/ ', ''], dependsOn: [] })
+  })
+
+  it('holds the draft still while a save is in flight', async () => {
+    let answer!: (f: FeatureView) => void
+    vi.spyOn(api, 'post').mockImplementation(() => new Promise((res) => { answer = res as (f: FeatureView) => void }))
+    show(two())
+    await userEvent.type(field(cards()[0], 'Title'), '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(field(cards()[0], 'Title').disabled).toBe(true)
+    expect(field(cards()[1], 'Areas').disabled).toBe(true)
+    expect((within(cards()[1]).getByRole('checkbox', { name: '1' }) as HTMLInputElement).disabled).toBe(true)
+    for (const name of ['Move up', 'Delete']) expect((within(cards()[1]).getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Add task' }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => answer(current()))
+    expect(field(cards()[0], 'Title').disabled).toBe(false)
+  })
+
   it('offers no Start outside plan review', () => {
     show({ ...two(), phase: 'running' })
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()

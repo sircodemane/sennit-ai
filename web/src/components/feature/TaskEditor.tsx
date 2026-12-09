@@ -10,11 +10,14 @@ import styles from './TaskPanel.module.css'
 /** A task as the editor holds it: `key` is a stable client key, `locked` marks a started task the server won't let move. */
 export type Draft = TaskEdit & { key: string; locked: boolean }
 
-/** The `set_tasks` list for a draft: areas trimmed with empties dropped, a blank testFirst left out. */
+/**
+ * The `set_tasks` list for a draft: areas trimmed with empties dropped, a blank testFirst left out. Locked tasks go
+ * exactly as stored, since the server refuses any change to a started task's text.
+ */
 export function toEdits(drafts: Draft[]): TaskEdit[] {
-  return drafts.map(({ key: _key, locked: _locked, testFirst, areas, ...rest }) => {
-    const e: TaskEdit = { ...rest, areas: (areas ?? []).map((a) => a.trim()).filter((a) => a !== '') }
-    if (testFirst !== undefined && testFirst.trim() !== '') e.testFirst = testFirst
+  return drafts.map(({ key: _key, locked, testFirst, areas, ...rest }) => {
+    const e: TaskEdit = { ...rest, areas: locked ? areas : (areas ?? []).map((a) => a.trim()).filter((a) => a !== '') }
+    if (testFirst !== undefined && (locked || testFirst.trim() !== '')) e.testFirst = testFirst
     return e
   })
 }
@@ -22,10 +25,14 @@ export function toEdits(drafts: Draft[]): TaskEdit[] {
 const editable = (t: Task) => t.status === 'waiting' || t.status === 'needs_you'
 
 function draftsOf(feature: FeatureView): Draft[] {
-  return [...feature.tasks].sort((a, b) => a.order - b.order).map((t) => ({
-    key: t.id, locked: !editable(t), id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen,
-    testFirst: t.testFirst ?? '', areas: [...t.areas], dependsOn: [...t.dependsOn],
-  }))
+  return [...feature.tasks].sort((a, b) => a.order - b.order).map((t) => {
+    const locked = !editable(t)
+    return {
+      key: t.id, locked, id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen,
+      // A locked task keeps a missing testFirst missing; an editable one gets a field to type in.
+      testFirst: locked ? t.testFirst : t.testFirst ?? '', areas: [...t.areas], dependsOn: [...t.dependsOn],
+    }
+  })
 }
 
 let nextKey = 1
@@ -48,13 +55,15 @@ type CardProps = {
   canMoveUp: boolean
   canMoveDown: boolean
   focus: boolean
+  /** A save or start is in flight: nothing changes until it answers. */
+  disabled: boolean
   status?: Task['status']
   onChange: (d: Draft) => void
   onMove: (by: -1 | 1) => void
   onDelete: () => void
 }
 
-function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, status, onChange, onMove, onDelete }: CardProps) {
+function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, disabled, status, onChange, onMove, onDelete }: CardProps) {
   const id = useId()
   const titleRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -82,9 +91,9 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, statu
     <li className={styles.task}>
       <div className={styles.taskHead}>
         <span className={styles.taskTitle}>{`${index}`}</span>
-        <Button disabled={!canMoveUp} onClick={() => onMove(-1)}>Move up</Button>
-        <Button disabled={!canMoveDown} onClick={() => onMove(1)}>Move down</Button>
-        <Button onClick={onDelete}>Delete</Button>
+        <Button disabled={disabled || !canMoveUp} onClick={() => onMove(-1)}>Move up</Button>
+        <Button disabled={disabled || !canMoveDown} onClick={() => onMove(1)}>Move down</Button>
+        <Button disabled={disabled} onClick={onDelete}>Delete</Button>
       </div>
       {FIELDS.map(({ field, label, rows }) => (
         <div key={field} className={styles.note}>
@@ -94,6 +103,7 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, statu
               id={`${id}-${field}`}
               ref={titleRef}
               className={styles.noteBox}
+              disabled={disabled}
               value={draft[field] ?? ''}
               onChange={(e) => set({ [field]: e.target.value })}
             />
@@ -101,6 +111,7 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, statu
             <textarea
               id={`${id}-${field}`}
               className={styles.noteBox}
+              disabled={disabled}
               rows={rows}
               value={draft[field] ?? ''}
               onChange={(e) => set({ [field]: e.target.value })}
@@ -113,6 +124,7 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, statu
         <textarea
           id={`${id}-areas`}
           className={styles.noteBox}
+          disabled={disabled}
           rows={2}
           placeholder="One per line"
           value={(draft.areas ?? []).join('\n')}
@@ -124,7 +136,7 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, statu
           <legend className={styles.noteLabel}>Depends on</legend>
           {earlier.map(({ id: dep, n }) => (
             <label key={dep} className={styles.depend}>
-              <input type="checkbox" checked={draft.dependsOn?.includes(dep) ?? false} onChange={(e) => toggle(dep, e.target.checked)} />
+              <input type="checkbox" disabled={disabled} checked={draft.dependsOn?.includes(dep) ?? false} onChange={(e) => toggle(dep, e.target.checked)} />
               {`${n}`}
             </label>
           ))}
@@ -190,6 +202,7 @@ export function TaskEditor({ feature, onClose, focusTaskId }: { feature: Feature
             canMoveUp={i > 0 && !drafts[i - 1].locked}
             canMoveDown={i < drafts.length - 1}
             focus={d.key === focusKey}
+            disabled={busy}
             status={d.id ? statusOf.get(d.id) : undefined}
             onChange={(nd) => change(drafts.map((x, j) => (j === i ? nd : x)))}
             onMove={(by) => move(i, by)}
