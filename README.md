@@ -4,7 +4,7 @@ Sennit is a local app that runs many headless Claude Code sessions side by side.
 
 ## Requirements
 
-- Node 22.18 or later
+- Node 24.15 or later
 - Claude Code 2.1.337 or later, installed and logged in
 - git, which Sennit runs to detect projects (a folder's repository root and its worktrees) and to show branch names
 
