@@ -89,6 +89,12 @@ describe('NewSessionForm', () => {
     expect(onDone).toHaveBeenCalled()
   })
 
+  it('says when the folders cannot be listed', async () => {
+    mockGet.mockRejectedValue(new ApiError(500, 'boom'))
+    render(<NewSessionForm project={proj} onDone={() => undefined} />)
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not list folders: boom')
+  })
+
   it('shows a server error inline', async () => {
     mockPost.mockRejectedValue(new ApiError(400, 'Pick the project folder or one of its worktrees.'))
     await open()

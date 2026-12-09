@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FeatureView } from '../../../../shared/workflow.ts'
 import * as api from '../../api.ts'
 import { displayPath } from '../../format.ts'
@@ -10,27 +10,39 @@ import styles from './TaskPanel.module.css'
 export function DeleteFeature({ feature }: { feature: FeatureView }) {
   const homeDir = useSennit((s) => s.homeDir)
   const [asking, setAsking] = useState(false)
-  const [removeWorktree, setRemoveWorktree] = useState(true)
+  const [removeClone, setRemoveClone] = useState(true)
+  const [unpushed, setUnpushed] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const checkId = useId()
-  const { worktree } = feature
+  const { clone, worktree } = feature
 
   const close = () => {
     setAsking(false)
     setError(null)
-    setRemoveWorktree(true)
+    setRemoveClone(true)
   }
+
+  // Count what deleting the clone would lose, each time the dialog opens.
+  useEffect(() => {
+    if (!asking || !clone) return
+    let current = true
+    setUnpushed(0)
+    api.get<{ count: number }>(`/api/features/${encodeURIComponent(feature.id)}/unpushed`)
+      .then((r) => current && setUnpushed(r.count))
+      .catch(() => undefined)
+    return () => { current = false }
+  }, [asking, clone, feature.id])
 
   const remove = async () => {
     setBusy(true)
     setError(null)
     try {
-      const res = await api.post<{ worktreeError?: string } | undefined>(`/api/features/${encodeURIComponent(feature.id)}/delete`, {
-        removeWorktree: worktree !== undefined && removeWorktree,
+      const res = await api.post<{ cloneError?: string } | undefined>(`/api/features/${encodeURIComponent(feature.id)}/delete`, {
+        removeClone: clone !== undefined && removeClone,
       })
-      // The feature is gone (its removal event clears the selection); only the leftover worktree needs saying.
-      if (res?.worktreeError) useSennit.setState({ featureNotice: res.worktreeError })
+      // The feature is gone (its removal event clears the selection); only a clone left behind needs saying.
+      if (res?.cloneError) useSennit.setState({ featureNotice: res.cloneError })
     } catch (err) {
       setError(api.errorMessage(err))
     } finally {
@@ -49,15 +61,23 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
   return (
     <div className={styles.confirm}>
       <p className={styles.line}>{`Delete “${feature.title}”? Its spec, tasks and reviews are deleted.`}</p>
-      {worktree && (
+      {clone && (
         <>
+          {unpushed > 0 && (
+            <p className={styles.error}>
+              {`${unpushed} commit${unpushed === 1 ? '' : 's'} in the clone ${unpushed === 1 ? "isn't" : "aren't"} in your project folder. Deleting the clone loses ${unpushed === 1 ? 'it' : 'them'}.`}
+            </p>
+          )}
           <label htmlFor={checkId} className={styles.line}>
-            <input id={checkId} type="checkbox" checked={removeWorktree} disabled={busy} onChange={(e) => setRemoveWorktree(e.target.checked)} />
+            <input id={checkId} type="checkbox" checked={removeClone} disabled={busy} onChange={(e) => setRemoveClone(e.target.checked)} />
             {' '}
-            <span>{`Also remove its worktree at ${displayPath(worktree.path, homeDir)}`}</span>
+            <span>{`Also delete its clone at ${displayPath(clone.path, homeDir)}`}</span>
           </label>
-          <p className={styles.muted}>{`The branch ${worktree.branch} is kept: it holds the work.`}</p>
+          <p className={styles.muted}>{`The branch ${clone.branch} in your project folder is kept.`}</p>
         </>
+      )}
+      {!clone && worktree && (
+        <p className={styles.muted}>{`Its worktree at ${worktree.path} is left as it is; remove it with git worktree remove.`}</p>
       )}
       <div className={styles.actions}>
         <Button variant="primary" disabled={busy} onClick={() => void remove()}>Delete</Button>

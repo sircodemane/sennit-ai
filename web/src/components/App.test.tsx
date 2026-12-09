@@ -109,12 +109,12 @@ describe('App', () => {
 })
 
 describe('NoticeStrip', () => {
-  const text = "Sennit deleted the feature but couldn't remove its worktree at C:\\w\\x. Remove it yourself."
+  const text = "Sennit deleted the feature but couldn't remove its clone at C:\\w\\x. Remove it yourself."
 
-  it('keeps the worktree error on screen after the feature is gone', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue([])
-    vi.spyOn(api, 'post').mockResolvedValue({ worktreeError: text })
-    const f = featureView({ worktree: { branch: 'b', path: 'C:\\w\\x', sessionCwd: 'C:\\w\\x', baseCommit: 'a' } })
+  it('keeps the clone error on screen after the feature is gone', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => (path.endsWith('/unpushed') ? { count: 0 } : []) as never)
+    vi.spyOn(api, 'post').mockResolvedValue({ cloneError: text })
+    const f = featureView({ clone: { branch: 'b', path: 'C:\\w\\x', sessionCwd: 'C:\\w\\x', baseCommit: 'a' } })
     useSennit.setState({ features: { [f.id]: f }, selectedFeatureId: f.id })
     render(<App />)
     await userEvent.click(screen.getByRole('button', { name: 'Delete feature…' }))

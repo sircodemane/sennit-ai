@@ -34,7 +34,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
     let current = true
     get<Worktree[]>(`/api/projects/${encodeURIComponent(project.id)}/worktrees`)
       .then((list) => current && list.length > 0 && setWorktrees(list))
-      .catch((err: unknown) => current && setError(`Could not list worktrees: ${errorMessage(err)}`))
+      .catch((err: unknown) => current && setError(`Could not list folders: ${errorMessage(err)}`))
     return () => {
       current = false
     }

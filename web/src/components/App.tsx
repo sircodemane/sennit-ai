@@ -23,7 +23,7 @@ export function PageMessage({ children, role }: { children: ReactNode; role?: 'a
   )
 }
 
-/** A message that outlives what it was about, such as a worktree left behind by a deleted feature. */
+/** A message that outlives what it was about, such as a clone left behind by a deleted feature. */
 export function NoticeStrip() {
   const notice = useSennit((s) => s.featureNotice)
   if (notice === null) return null

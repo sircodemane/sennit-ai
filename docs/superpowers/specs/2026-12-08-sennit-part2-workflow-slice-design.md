@@ -129,6 +129,8 @@ fresh implementer ─▶ finish_task ─▶ [agent review] ──issues──▶
 
 ### Branch and worktree
 
+Superseded by 2026-12-08-clone-per-feature-design.md: features now run in clones.
+
 - When the run starts, Sennit creates branch `sennit/<feature-slug>` from the project's current `HEAD` and a worktree for it at `~/.sennit/worktrees/<project-id>/<feature-slug>` (the user's choice of location). Project id rather than name, since projects can be renamed (my call).
 - **Preparing the worktree** (the user's choice, 2026-12-08). A new worktree is a clean checkout, without the project folder's ignored files (`.env`, `node_modules`, `.claude/settings.local.json`). Sennit:
   1. honours the project's `.worktreeinclude`, as Claude Code does for its own worktrees: a file in the project root in `.gitignore` syntax; ignored files that match are copied from the project folder into the new worktree; tracked files are never copied. No file, nothing copied. Match Claude Code's documented behaviour (https://code.claude.com/docs/en/worktrees, "Copy gitignored files into worktrees"), including its note on `**/` patterns inside ignored directories;
