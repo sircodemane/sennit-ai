@@ -3,6 +3,7 @@ import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { EventEnvelope, NewSessionRequest, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
+import { openStore } from '../db/migrations.ts'
 import { sessionDir } from '../paths.ts'
 import { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
@@ -42,15 +43,18 @@ async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir
   }
   const projectDir = path.join(home, 'project')
   await fs.mkdir(projectDir, { recursive: true })
-  const projects = await ProjectStore.load(home)
+  const db = openStore(home)
+  cleanups.push(async () => db.close())
+  const projects = ProjectStore.load(db)
   const project = await projects.add(projectDir)
-  const settings: Settings = await loadSettings(home)
+  const settings: Settings = loadSettings(db)
   const inbox = new Inbox()
   const events: ServerEvent[] = []
   const launches: ReturnType<typeof fakeLaunch>[] = []
   const queue = [...scenarios]
   const manager = new SessionManager({
     home,
+    db,
     projects,
     settings: () => settings,
     saveCache: async (c) => { settings.cache = c },
@@ -76,7 +80,7 @@ async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir
     .filter((s, i, all) => i === 0 || all[i - 1] !== s)
   const transcript = (n: number) => readTranscript(launches[n].transcript)
   const userFrames = async (n: number) => (await transcript(n)).filter((f) => f.type === 'user')
-  return { home, project, settings, inbox, events, launches, manager, request, stateIs, statesSeen, transcript, userFrames }
+  return { home, db, project, settings, inbox, events, launches, manager, request, stateIs, statesSeen, transcript, userFrames }
 }
 
 const pidAlive = (pid: number) => {
@@ -170,7 +174,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
 
     const defaults = { model: 'haiku', effort: 'low', permissionMode: 'acceptEdits' }
     expect(h.settings.defaults[h.project.id]).toEqual(defaults)
-    expect((await loadSettings(h.home)).defaults[h.project.id]).toEqual(defaults)
+    expect(loadSettings(h.db).defaults[h.project.id]).toEqual(defaults)
     expect(h.settings.cache).toEqual({ models: [{ value: 'haiku', displayName: 'Haiku' }], account: { email: 'test@example.invalid' }, cliVersion: '2.1.337' })
   })
 

@@ -1,13 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { tmpHome } from '../../test/helpers.ts';
+import { openTestDb } from '../../test/db.ts';
+import type { Db } from '../db/db.ts';
 import { defaultSettings, loadSettings, saveSettings, settingsWriter, validateSettings } from './settings.ts';
 
-const homes: { cleanup(): Promise<void> }[] = [];
-afterEach(async () => {
-  await Promise.all(homes.splice(0).map((h) => h.cleanup()));
+const dbs: Db[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
 });
+function testDb(): Db {
+  const db = openTestDb();
+  dbs.push(db);
+  return db;
+}
+function seedRow(db: Db, doc: unknown): void {
+  db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?)').run(JSON.stringify(doc));
+}
 
 describe('defaultSettings', () => {
   it('has the starter gates and defaults', () => {
@@ -96,53 +103,48 @@ describe('validateSettings', () => {
 
 describe('settingsWriter', () => {
   it('writes one at a time, each saving the settings current when it runs', async () => {
-    const h = await tmpHome();
-    homes.push(h);
+    const db = testDb();
     let current = defaultSettings();
-    const write = settingsWriter(h.dir, () => current);
+    const write = settingsWriter(db, () => current);
     const first = write();
     current = { ...defaultSettings(), sleepAfterMinutes: 7 };
     const second = write();
     await Promise.all([first, second]);
-    expect((await loadSettings(h.dir)).sleepAfterMinutes).toBe(7);
+    expect((await loadSettings(db)).sleepAfterMinutes).toBe(7);
   });
 });
 
 describe('load/saveSettings', () => {
-  it('returns defaults when no file exists', async () => {
-    const h = await tmpHome();
-    homes.push(h);
-    const s = await loadSettings(h.dir);
+  it('missing settings row gives defaults', async () => {
+    const db = testDb();
+    const s = await loadSettings(db);
     expect(s.sleepAfterMinutes).toBe(30);
     expect(s.gates.personal).toHaveLength(4);
   });
   it('fills missing keys from defaults', async () => {
-    const h = await tmpHome();
-    homes.push(h);
-    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
-    const s = await loadSettings(h.dir);
+    const db = testDb();
+    seedRow(db, { sleepAfterMinutes: 5 });
+    const s = await loadSettings(db);
     expect(s.sleepAfterMinutes).toBe(5);
     expect(s.notifications.desktop).toBe(false);
     expect(s.gates.personal).toHaveLength(4);
     expect(s.cache.models).toBeNull();
   });
-  it('round-trips', async () => {
-    const h = await tmpHome();
-    homes.push(h);
+  it('settings round-trip through the database', async () => {
+    const db = testDb();
     const s = defaultSettings();
     s.sleepAfterMinutes = 12;
     s.gates.personal = [];
-    await saveSettings(h.dir, s);
-    expect(await loadSettings(h.dir)).toEqual(s);
+    await saveSettings(db, s);
+    expect(await loadSettings(db)).toEqual(s);
   });
 });
 
 describe('appearance', () => {
   it('loads settings without appearance as System and Lagoon', async () => {
-    const h = await tmpHome();
-    homes.push(h);
-    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
-    expect((await loadSettings(h.dir)).appearance).toEqual({ theme: 'system', accent: 'lagoon' });
+    const db = testDb();
+    seedRow(db, { sleepAfterMinutes: 5 });
+    expect((await loadSettings(db)).appearance).toEqual({ theme: 'system', accent: 'lagoon' });
   });
   it('rejects an unknown theme or accent', () => {
     expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'sepia', accent: 'lagoon' } })).toThrow(/appearance/);
@@ -150,10 +152,9 @@ describe('appearance', () => {
   });
   it('has launch options off by default, also for a file without them', async () => {
     expect(defaultSettings().launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
-    const h = await tmpHome();
-    homes.push(h);
-    await fs.writeFile(path.join(h.dir, 'settings.json'), JSON.stringify({ sleepAfterMinutes: 5 }));
-    expect((await loadSettings(h.dir)).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
+    const db = testDb();
+    seedRow(db, { sleepAfterMinutes: 5 });
+    expect((await loadSettings(db)).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
     const { launch: _l, ...rest } = defaultSettings();
     expect(validateSettings(rest).launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
   });
@@ -213,8 +214,7 @@ describe('workflow settings', () => {
     });
   });
   it('loads a file without workflow', async () => {
-    const h = await tmpHome();
-    homes.push(h);
-    expect((await loadSettings(h.dir)).workflow).toEqual(defaultSettings().workflow);
+    const db = testDb();
+    expect((await loadSettings(db)).workflow).toEqual(defaultSettings().workflow);
   });
 });

@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 import { DEFAULT_APPEARANCE } from '../../shared/types.ts';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
 import { isShellRuleTool, SHELL_TOOLS } from '../../shared/tools.ts';
 import { DEFAULT_WORKFLOW_GATES } from '../../shared/workflow.ts';
 import type { ProjectWorkflowSettings, WorkflowGates, WorkflowSettings } from '../../shared/workflow.ts';
-import { readJson, writeJsonAtomic } from './json-file.ts';
+import type { Db } from '../db/db.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
 const THEMES: string[] = ['system', 'light', 'dark'];
@@ -143,11 +142,10 @@ export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): 
   return { ...(x as Settings), appearance, launch, workflow: validateWorkflow(x.workflow), gates: { ...(gates as object), personal, projects } as Settings['gates'] };
 }
 
-const file = (home: string) => path.join(home, 'settings.json');
-
-export async function loadSettings(home: string): Promise<Settings> {
+export function loadSettings(db: Db): Settings {
   const d = defaultSettings();
-  const raw = await readJson<Partial<Settings>>(file(home), {});
+  const row = db.prepare('SELECT doc FROM settings WHERE id = 1').get() as { doc: string } | undefined;
+  const raw: Partial<Settings> = row ? (JSON.parse(row.doc) as Partial<Settings>) : {};
   return {
     ...d,
     ...raw,
@@ -163,18 +161,18 @@ export async function loadSettings(home: string): Promise<Settings> {
   };
 }
 
-export async function saveSettings(home: string, s: Settings): Promise<void> {
-  await writeJsonAtomic(file(home), s);
+export function saveSettings(db: Db, s: Settings): void {
+  db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc').run(JSON.stringify(s));
 }
 
 /**
- * One queue for every write of settings.json. Each write saves the settings current when it runs (not when it was
+ * One queue for every write of the settings row. Each write saves the settings current when it runs (not when it was
  * asked for), so a slow write can never put back what a later change replaced.
  */
-export function settingsWriter(home: string, current: () => Settings): () => Promise<void> {
+export function settingsWriter(db: Db, current: () => Settings): () => Promise<void> {
   let last: Promise<void> = Promise.resolve();
   return () => {
-    const write = last.then(() => saveSettings(home, current()));
+    const write = last.then(() => saveSettings(db, current()));
     last = write.catch(() => {});
     return write;
   };

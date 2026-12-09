@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ServerEvent, Snapshot } from '../shared/types.ts'
 import { tmpHome } from '../test/helpers.ts'
 import { createSennit } from './app.ts'
+import { dbFile, openDb } from './db/db.ts'
+import { openStore } from './db/migrations.ts'
+import { loadSettings } from './store/settings.ts'
 import type { ResolvedClaude } from './claude/binary.ts'
 
 const TOKEN = 'app-test-token'
@@ -125,8 +128,12 @@ describe('createSennit', () => {
     const settings = (await snapshot(sennit.port)).settings
     const changed = { ...settings, sleepAfterMinutes: 5 }
     expect((await post(sennit.port, '/api/settings', changed)).status).toBe(200)
-    const onDisk = JSON.parse(await fs.readFile(path.join(home, 'settings.json'), 'utf8'))
-    expect(onDisk.sleepAfterMinutes).toBe(5)
+    const db = openDb(dbFile(home))
+    try {
+      expect(loadSettings(db).sleepAfterMinutes).toBe(5)
+    } finally {
+      db.close()
+    }
     expect((await snapshot(sennit.port)).settings.sleepAfterMinutes).toBe(5)
   })
 
@@ -139,9 +146,19 @@ describe('createSennit', () => {
     expect((await snapshot(sennit.port)).health.claude.status).toBe('too_old')
   })
 
-  it('rejects a settings file that is not valid', async () => {
-    await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
-    await expect(start()).rejects.toThrow(/settings.*sleepAfterMinutes must be a positive number/)
+  it('writes sennit.db and no settings.json', async () => {
+    const sennit = await start()
+    const settings = (await snapshot(sennit.port)).settings
+    expect((await post(sennit.port, '/api/settings', { ...settings, sleepAfterMinutes: 6 })).status).toBe(200)
+    await expect(fs.stat(dbFile(home))).resolves.toBeDefined()
+    await expect(fs.stat(path.join(home, 'settings.json'))).rejects.toThrow()
+  })
+
+  it('rejects stored settings that are not valid', async () => {
+    const db = openStore(home)
+    db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?)').run(JSON.stringify({ sleepAfterMinutes: -1 }))
+    db.close()
+    await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(home)} are not valid: sleepAfterMinutes must be a positive number`)
   })
 
   it('by default runs claude as resolveClaude finds it, and reports its error text when it finds none', async () => {

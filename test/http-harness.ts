@@ -10,6 +10,7 @@ import { SseHub } from '../server/http/sse.ts'
 import { Inbox } from '../server/sessions/inbox.ts'
 import { SessionManager } from '../server/sessions/manager.ts'
 import { ProjectStore } from '../server/store/projects.ts'
+import { openStore } from '../server/db/migrations.ts'
 import { loadSettings, saveSettings } from '../server/store/settings.ts'
 import { fakeLaunch, tmpHome } from './helpers.ts'
 
@@ -88,8 +89,9 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
   const home = tmp.dir
   const projectDir = path.join(home, 'project')
   await fs.mkdir(projectDir, { recursive: true })
-  const projects = await ProjectStore.load(home)
-  let settings: Settings = await loadSettings(home)
+  const db = openStore(home)
+  const projects = ProjectStore.load(db)
+  let settings: Settings = loadSettings(db)
   const inbox = new Inbox()
   const transcripts: string[] = []
   const queue = [...(opts.scenarios ?? ['turn.json'])]
@@ -112,6 +114,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
   const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features }))
   manager = new SessionManager({
     home,
+    db,
     projects,
     settings: () => settings,
     saveCache: async (c) => { settings.cache = c },
@@ -133,7 +136,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     workflow: workflowStub as unknown as WorkflowRunner,
     getSettings: () => settings,
     setSettings: async (s) => {
-      await saveSettings(home, s)
+      saveSettings(db, s)
       settings = s
     },
     refreshHealth: async () => {
@@ -173,6 +176,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     for (const r of readers) r.close()
     await server.close()
     await manager.shutdown()
+    db.close()
     for (const t of transcripts) await fs.rm(t, { force: true })
     await tmp.cleanup()
   }

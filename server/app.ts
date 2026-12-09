@@ -1,5 +1,4 @@
 import os from 'node:os'
-import path from 'node:path'
 import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
 import { computeHealth } from './health.ts'
@@ -9,6 +8,9 @@ import { SseHub } from './http/sse.ts'
 import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
 import type { SessionManagerDeps } from './sessions/manager.ts'
+import { dbFile } from './db/db.ts'
+import type { Db } from './db/db.ts'
+import { openStore } from './db/migrations.ts'
 import { ProjectStore } from './store/projects.ts'
 import { WorkflowRunner } from './workflow/runner.ts'
 import { loadSettings, settingsWriter, validateSettings } from './store/settings.ts'
@@ -36,12 +38,12 @@ export type SennitOptions = {
 
 export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
 
-async function loadValidSettings(home: string): Promise<Settings> {
-  const settings = await loadSettings(home)
+function loadValidSettings(home: string, db: Db): Settings {
+  const settings = loadSettings(db)
   try {
     return validateSettings(settings, { lenient: true })
   } catch (err) {
-    throw new Error(`The settings in ${path.join(home, 'settings.json')} are not valid: ${(err as Error).message}`)
+    throw new Error(`The settings stored in ${dbFile(home)} are not valid: ${(err as Error).message}`)
   }
 }
 
@@ -49,18 +51,27 @@ async function loadValidSettings(home: string): Promise<Settings> {
 export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   const { home } = opts
   const resolve = opts.resolveClaude ?? defaultResolveClaude
-  let settings = await loadValidSettings(home)
-  const projects = await ProjectStore.load(home)
+  const db = openStore(home)
+  let settings: Settings
+  let projects: ProjectStore
+  try {
+    settings = loadValidSettings(home, db)
+    projects = ProjectStore.load(db)
+  } catch (err) {
+    db.close()
+    throw err
+  }
   const inbox = new Inbox()
   // Replaced before the link is printed: nobody can connect before then without the token.
   let health: Health = { claude: { status: 'missing', message: 'Checking Claude Code.' }, account: null, store: { path: home, writable: true } }
 
   let runner: WorkflowRunner | undefined
   const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health, homeDir: os.homedir(), features: runner?.list() ?? [] }))
-  // Every write of settings.json goes through this one queue and saves the settings as they are then.
-  const writeSettings = settingsWriter(home, () => settings)
+  // Every write of the settings row goes through this one queue and saves the settings as they are then.
+  const writeSettings = settingsWriter(db, () => settings)
   const manager: SessionManager = new SessionManager({
     home,
+    db,
     projects,
     settings: () => settings,
     saveSettings: writeSettings,
@@ -93,7 +104,11 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         try {
           await manager.shutdown()
         } finally {
-          await server.close() // also closes the event streams and every open connection
+          try {
+            await server.close() // also closes the event streams and every open connection
+          } finally {
+            db.close()
+          }
         }
       }
     })()
@@ -133,7 +148,13 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     },
   }
 
-  const server = await startHttpServer({ port: opts.port, token: opts.token, staticDir: opts.staticDir, devOrigin: opts.devOrigin, app })
+  let server: Awaited<ReturnType<typeof startHttpServer>>
+  try {
+    server = await startHttpServer({ port: opts.port, token: opts.token, staticDir: opts.staticDir, devOrigin: opts.devOrigin, app })
+  } catch (err) {
+    db.close()
+    throw err
+  }
   try {
     await opts.beforeLoad?.(server.port)
     await manager.load()

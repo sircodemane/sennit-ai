@@ -9,6 +9,7 @@ import type { ClaudeConnection, ToolHost } from '../claude/connection.ts'
 import { rulesFor } from '../gates/builtin.ts'
 import { evaluateGate } from '../gates/engine.ts'
 import { currentBranch } from '../store/projects.ts'
+import type { Db } from '../db/db.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
@@ -24,9 +25,10 @@ export type WorkflowLaunch = { briefFile: string; allowedTools: string[]; tools:
 
 export type SessionManagerDeps = {
   home: string
+  db: Db
   projects: ProjectStore
   settings(): Settings
-  /** Write the current settings through the one settings.json write queue. Default: a queue of the manager's own. */
+  /** Write the current settings through the one settings write queue. Default: a queue of the manager's own. */
   saveSettings?(): Promise<void>
   saveCache(c: Settings['cache']): Promise<void>
   /** How to run `claude`. In production this wraps `resolveClaude(settings().claudePath)` and throws its error text. */
@@ -117,7 +119,7 @@ export class SessionManager {
   constructor(deps: SessionManagerDeps) {
     this.deps = deps
     this.start = deps.start ?? startClaude
-    this.saveSettings = deps.saveSettings ?? settingsWriter(deps.home, deps.settings)
+    this.saveSettings = deps.saveSettings ?? settingsWriter(deps.db, deps.settings)
   }
 
   /** Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted. */

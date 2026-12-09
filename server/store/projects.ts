@@ -5,7 +5,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ProjectInfo } from '../../shared/types.ts';
 import { samePath } from '../paths.ts';
-import { readJson, writeJsonAtomic } from './json-file.ts';
+import { transaction } from '../db/db.ts';
+import type { Db } from '../db/db.ts';
 
 const run = promisify(execFile);
 const GIT_TIMEOUT_MS = 5_000;
@@ -32,18 +33,27 @@ async function gitInfo(dir: string): Promise<{ gitRoot?: string; branch?: string
   return { gitRoot: path.normalize(root), ...(branch ? { branch } : {}) };
 }
 
+/** Replace every project row, in order. */
+export function writeProjectRows(db: Db, projects: ProjectInfo[]): void {
+  transaction(db, () => {
+    db.exec('DELETE FROM projects');
+    const insert = db.prepare('INSERT INTO projects (id, position, doc) VALUES (?, ?, ?)');
+    projects.forEach((p, i) => insert.run(p.id, i, JSON.stringify(p)));
+  });
+}
+
 export class ProjectStore {
-  private readonly file: string;
+  private readonly db: Db;
   private projects: ProjectInfo[];
 
-  private constructor(file: string, projects: ProjectInfo[]) {
-    this.file = file;
+  private constructor(db: Db, projects: ProjectInfo[]) {
+    this.db = db;
     this.projects = projects;
   }
 
-  static async load(home: string): Promise<ProjectStore> {
-    const file = path.join(home, 'projects.json');
-    return new ProjectStore(file, await readJson<ProjectInfo[]>(file, []));
+  static load(db: Db): ProjectStore {
+    const rows = db.prepare('SELECT doc FROM projects ORDER BY position').all() as { doc: string }[];
+    return new ProjectStore(db, rows.map((r) => JSON.parse(r.doc) as ProjectInfo));
   }
 
   list(): ProjectInfo[] {
@@ -104,7 +114,7 @@ export class ProjectStore {
     return result.length ? result : [{ path: project.path }];
   }
 
-  private save(): Promise<void> {
-    return writeJsonAtomic(this.file, this.projects);
+  private async save(): Promise<void> {
+    writeProjectRows(this.db, this.projects);
   }
 }
