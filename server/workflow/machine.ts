@@ -1,11 +1,12 @@
 import type { ToolResult } from '../claude/connection.ts'
 import {
   ROLE_OF, type Feature, type FeatureAction, type NeedsYou, type NeedsYouReason, type ReviewIssue, type ReviewRecord,
-  type ReviewSummary, type SessionKind, type Task, type WorkflowGates, type WorkflowRole, type WorktreeInfo,
+  type ReviewSummary, type SessionKind, type Task, type WorkflowGates, type WorkflowRole, pushPending,
+  type CloneInfo,
 } from '../../shared/workflow.ts'
 
 export type MachineState = { feature: Feature; tasks: Task[] }
-/** Read by the runner just before the event is applied. `head` and `clean` are set once the feature has a worktree. */
+/** Read by the runner just before the event is applied. `head` and `clean` are set once the feature has a clone. */
 export type Ctx = { now: string; gates: WorkflowGates; head?: string; clean?: boolean }
 export type MachineAction = Exclude<FeatureAction, { type: 'set_tasks' }>
 export type MachineEvent =
@@ -17,7 +18,8 @@ export type MachineEvent =
   | { type: 'tasks_saved'; sessionId: string; tasks: Task[] }
   | { type: 'task_finished'; sessionId: string; summary: string }
   | { type: 'review_reported'; sessionId: string; result: 'clean' | 'issues'; issues: ReviewIssue[] }
-  | { type: 'worktree_ready'; worktree: WorktreeInfo; setupCommand?: string }
+  | { type: 'clone_ready'; clone: CloneInfo; setupCommand?: string }
+  | { type: 'push_finished'; commit: string; ok: boolean; error?: string }
   | { type: 'setup_finished'; ok: boolean; output: string }
   | { type: 'prepare_failed'; error: string }
   | { type: 'restarted' }
@@ -26,12 +28,14 @@ export type Effect =
   | { kind: 'start_session'; session: SessionKind; taskId?: string; review?: ReviewRecord }
   | { kind: 'send'; sessionId: string; text: string }
   | { kind: 'interrupt'; sessionId: string }
-  | { kind: 'prepare' } // create the worktree (or reuse feature.worktree), copy includes, then setup
+  | { kind: 'prepare' } // create the clone (or reuse feature.clone), copy includes, then setup
   | { kind: 'run_setup' }
   | { kind: 'write_review'; taskId: string; review: ReviewRecord }
+  | { kind: 'push' } // push feature.push.target to the checkout, whatever it is when the push runs
 /** `error`: the action is refused (nothing changed). `reply`: what a tool call returns to Claude. */
 export type StepResult = { state: MachineState; effects: Effect[]; reply?: ToolResult; error?: string }
 
+export const WORKTREE_DETAIL = 'This feature was started in a worktree, which Sennit no longer runs. Finish it with your own tools in that folder, or delete it.'
 export const RESUME_TEXT = 'Sennit paused you; carry on with the task.'
 export const NOT_LIVE = 'This session is no longer the active one for this step in Sennit. Stop here.'
 export const STOPPED_DETAIL = 'Claude stopped without finishing'
@@ -78,7 +82,8 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'tasks_saved': return onTasksSaved(st, e.sessionId, e.tasks)
     case 'task_finished': return onTaskFinished(st, e.sessionId, e.summary)
     case 'review_reported': return onReviewReported(st, e.sessionId, e.result, e.issues)
-    case 'worktree_ready': return onWorktreeReady(st, e.worktree, e.setupCommand)
+    case 'clone_ready': return onCloneReady(st, e.clone, e.setupCommand)
+    case 'push_finished': return onPushFinished(st, e.commit, e.ok, e.error)
     case 'setup_finished': return onSetupFinished(st, e.ok, e.output)
     case 'prepare_failed': return onPrepareFailed(st, e.error)
     case 'restarted': return onRestarted(st)
@@ -99,6 +104,7 @@ function onAction(st: Step, a: MachineAction): string | undefined {
     case 'approve': return approveAction(st, a.taskId)
     case 'request_changes': return requestChanges(st, a.taskId, a.note)
     case 'skip': return skip(st, a.taskId)
+    case 'push': return pushAction(st)
   }
 }
 
@@ -152,6 +158,7 @@ function next(st: Step): void {
   const t = [...st.s.tasks].sort((a, b) => a.order - b.order).find((x) => x.status === 'waiting')
   if (!t) {
     st.s.feature.phase = 'done'
+    movePushTarget(st, st.ctx.head)
     endLive(st)
     st.s.feature.paused = undefined // nothing left to resume
     return
@@ -186,7 +193,17 @@ function approveTask(st: Step, t: Task): void {
   if (st.ctx.head !== undefined) t.endCommit = st.ctx.head
   t.needsYou = undefined
   endLive(st)
+  movePushTarget(st, t.endCommit)
   next(st)
+}
+
+/** Points the push at `commit` (an approved task's end commit, or HEAD at done) and pushes it when the gate is auto. */
+function movePushTarget(st: Step, commit: string | undefined): void {
+  if (commit === undefined) return
+  const f = st.s.feature
+  const { error: _error, ...rest } = f.push ?? {}
+  f.push = { ...rest, target: commit }
+  if (commit !== f.push.pushed && st.ctx.gates.pushBack === 'auto' && !st.effects.some((e) => e.kind === 'push')) st.effects.push({ kind: 'push' })
 }
 
 /**
@@ -367,10 +384,10 @@ function onTurnEnded(st: Step, sessionId: string): undefined {
 
 // ---- preparing events ----
 
-function onWorktreeReady(st: Step, worktree: WorktreeInfo, setupCommand: string | undefined): undefined {
+function onCloneReady(st: Step, clone: CloneInfo, setupCommand: string | undefined): undefined {
   const f = st.s.feature
   if (f.phase !== 'preparing') return
-  f.worktree = structuredClone(worktree)
+  f.clone = structuredClone(clone)
   if (setupCommand) {
     f.setup = { status: 'running', command: setupCommand, output: '' }
     st.effects.push({ kind: 'run_setup' })
@@ -378,6 +395,17 @@ function onWorktreeReady(st: Step, worktree: WorktreeInfo, setupCommand: string 
     f.phase = 'running'
     next(st)
   }
+}
+
+function onPushFinished(st: Step, commit: string, ok: boolean, error: string | undefined): undefined {
+  const f = st.s.feature
+  if (!ok) {
+    f.push = { ...f.push, error: error ?? 'The push failed.' }
+    return
+  }
+  const { error: _error, ...rest } = f.push ?? {}
+  f.push = { ...rest, pushed: commit }
+  if (f.push.target !== f.push.pushed && st.ctx.gates.pushBack === 'auto') st.effects.push({ kind: 'push' })
 }
 
 function onSetupFinished(st: Step, ok: boolean, output: string): undefined {
@@ -402,6 +430,10 @@ function onPrepareFailed(st: Step, error: string): undefined {
 
 function onRestarted(st: Step): undefined {
   const f = st.s.feature
+  if (f.worktree && !f.clone && (f.phase === 'preparing' || f.phase === 'running')) {
+    f.blocked = { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' }
+    return
+  }
   if (f.phase === 'planning' || f.phase === 'running') {
     const live = f.live
     if (f.paused || !live) return
@@ -413,7 +445,7 @@ function onRestarted(st: Step): undefined {
     }
   } else if (f.phase === 'preparing') {
     if (f.setup?.status === 'running') f.setup.status = 'failed'
-    f.blocked ??= { reason: 'setup_failed', detail: 'Sennit restarted while preparing the worktree.', retry: 'prepare' }
+    f.blocked ??= { reason: 'setup_failed', detail: 'Sennit restarted while preparing the clone.', retry: 'prepare' }
   }
 }
 
@@ -496,7 +528,7 @@ function retry(st: Step, taskId: string | undefined): string | undefined {
       if (f.setup) f.setup = { status: 'running', command: f.setup.command, output: '' }
       st.effects.push({ kind: 'run_setup' })
     } else {
-      st.effects.push({ kind: 'prepare' }) // the following worktree_ready resets setup
+      st.effects.push({ kind: 'prepare' }) // the following clone_ready resets setup
     }
     return
   }
@@ -514,6 +546,13 @@ function continueAnyway(st: Step): string | undefined {
   f.blocked = undefined
   f.phase = 'running'
   next(st)
+}
+
+function pushAction(st: Step): string | undefined {
+  const f = st.s.feature
+  if (!pushPending(f)) return 'Nothing to push.'
+  delete f.push!.error
+  st.effects.push({ kind: 'push' })
 }
 
 function nudge(st: Step): string | undefined {
@@ -536,7 +575,7 @@ function taskIn(st: Step, action: MachineAction['type'], taskId: string, statuse
 function approveAction(st: Step, taskId: string): string | undefined {
   const t = taskIn(st, 'approve', taskId, ['your_review', 'needs_you'])
   if (typeof t === 'string') return t
-  interruptTask(st, t.id) // never leave it working while the next task starts in the same worktree
+  interruptTask(st, t.id) // never leave it working while the next task starts in the same clone
   approveTask(st, t)
 }
 

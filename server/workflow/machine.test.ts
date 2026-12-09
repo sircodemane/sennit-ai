@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Feature, LiveSession, Task } from '../../shared/workflow.ts'
 import {
   DIRTY, FINISHED_REPLY, HANDED_TO_PERSON, NOT_LIVE, NO_COMMITS, RESUME_TEXT, REVIEW_REPLY, REVIEW_ROUND_LIMIT, STOPPED_DETAIL,
-  nudgeText, step, type Ctx, type MachineState,
+  WORKTREE_DETAIL, nudgeText, step, type Ctx, type MachineState,
 } from './machine.ts'
 
 const T0 = '2026-12-08T00:00:00.000Z'
@@ -12,7 +12,7 @@ const feat = (over: Partial<Feature> = {}): Feature => ({
   id: 'f1', projectId: 'p1', title: 'F', slug: 'f', createdAt: T0, updatedAt: T0,
   phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [], ...over,
 })
-const ctx = (over: Partial<Ctx> = {}): Ctx => ({ now: NOW, gates: { planReview: 'ask', taskReview: 'agent_then_human' }, ...over })
+const ctx = (over: Partial<Ctx> = {}): Ctx => ({ now: NOW, gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }, ...over })
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
   status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over,
@@ -46,7 +46,7 @@ describe('brief cases', () => {
   })
   it('auto plan review goes straight to preparing', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }) })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto' } }))
     expect(r.state.feature.phase).toBe('preparing')
     expect(r.effects).toEqual([{ kind: 'prepare' }])
   })
@@ -73,7 +73,7 @@ describe('brief cases', () => {
     expect(step(p.state, { type: 'turn_ended', sessionId: 's1' }, ctx()).state).toEqual(p.state)
     expect(step(p.state, act({ type: 'resume' }), ctx()).effects).toEqual([{ kind: 'send', sessionId: 's1', text: RESUME_TEXT }])
   })
-  it('restart pauses agent work and blocks a half-made worktree (Review Focus 2)', () => {
+  it('restart pauses agent work and blocks a half-made clone (Review Focus 2)', () => {
     expect(step(running('s1'), { type: 'restarted' }, ctx()).state.feature.paused).toEqual({ resume: { kind: 'message', sessionId: 's1' } })
     const prep = step(state({ phase: 'preparing', setup: { status: 'running', command: 'npm i', output: '' } }), { type: 'restarted' }, ctx())
     expect(prep.state.feature.blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
@@ -329,16 +329,16 @@ describe('table rows', () => {
   })
 
   const wt = { branch: 'sennit/f', path: '/w', sessionCwd: '/w', baseCommit: 'b0' }
-  describe('worktree_ready', () => {
+  describe('clone_ready', () => {
     it('row 11: with a setup command, runs it', () => {
-      const r = step(state({ phase: 'preparing' }, [task()]), { type: 'worktree_ready', worktree: wt, setupCommand: 'npm i' }, ctx())
-      expect(r.state.feature.worktree).toEqual(wt)
+      const r = step(state({ phase: 'preparing' }, [task()]), { type: 'clone_ready', clone: wt, setupCommand: 'npm i' }, ctx())
+      expect(r.state.feature.clone).toEqual(wt)
       expect(r.state.feature.setup).toEqual({ status: 'running', command: 'npm i', output: '' })
       expect(r.state.feature.phase).toBe('preparing')
       expect(r.effects).toEqual([{ kind: 'run_setup' }])
     })
     it('row 11: without one, starts the first task', () => {
-      const r = step(state({ phase: 'preparing' }, [task()]), { type: 'worktree_ready', worktree: wt }, ctx({ head: 'b0' }))
+      const r = step(state({ phase: 'preparing' }, [task()]), { type: 'clone_ready', clone: wt }, ctx({ head: 'b0' }))
       expect(r.state.feature.phase).toBe('running')
       expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', startCommit: 'b0' })
       expect(r.state.feature.live).toMatchObject({ kind: 'implementer', taskId: 't1', startHead: 'b0' })
@@ -347,7 +347,7 @@ describe('table rows', () => {
   })
 
   describe('setup_finished', () => {
-    const prep = () => state({ phase: 'preparing', worktree: wt, setup: { status: 'running', command: 'npm i', output: '' } }, [task()])
+    const prep = () => state({ phase: 'preparing', clone: wt, setup: { status: 'running', command: 'npm i', output: '' } }, [task()])
     it('row 12: ok stores the output and starts the run', () => {
       const r = step(prep(), { type: 'setup_finished', ok: true, output: 'done' }, ctx())
       expect(r.state.feature.setup).toEqual({ status: 'ok', command: 'npm i', output: 'done' })
@@ -499,7 +499,7 @@ describe('table rows', () => {
     it('row 21: marks a running setup failed and blocks', () => {
       const r = step(state({ phase: 'preparing', setup: { status: 'running', command: 'npm i', output: 'x' } }), { type: 'restarted' }, ctx())
       expect(r.state.feature.setup?.status).toBe('failed')
-      expect(r.state.feature.blocked).toEqual({ reason: 'setup_failed', detail: 'Sennit restarted while preparing the worktree.', retry: 'prepare' })
+      expect(r.state.feature.blocked).toEqual({ reason: 'setup_failed', detail: 'Sennit restarted while preparing the clone.', retry: 'prepare' })
     })
     it('row 21: keeps an existing block', () => {
       const s = state({ phase: 'preparing', blocked: { reason: 'setup_failed', detail: 'old', retry: 'setup' } })
@@ -552,7 +552,7 @@ describe('table rows', () => {
 // ---- Task 7: the task runner ----
 
 type TaskReview = Ctx['gates']['taskReview']
-const gates = (taskReview: TaskReview): Ctx['gates'] => ({ planReview: 'ask', taskReview })
+const gates = (taskReview: TaskReview): Ctx['gates'] => ({ planReview: 'ask', taskReview, pushBack: 'auto' })
 /** Task t1 implementing (or the given tasks), its implementer (or fixer) live as `sessionId` since `head`. */
 const runningAfterStart = (sessionId: string, o: { head: string; kind?: 'implementer' | 'fixer' }, tasks?: Task[]): MachineState =>
   state(
@@ -639,14 +639,14 @@ describe('task runner: brief cases', () => {
     const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c5' }))
     expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c5' })
     expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c5' })
-    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+    expect(r.effects).toEqual([{ kind: 'push' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
   })
   it('the last approval finishes the feature', () => {
     const s = state({ phase: 'running' }, [task({ status: 'approved' }), task({ id: 't2', order: 2, status: 'your_review' })])
     const r = step(s, act({ type: 'approve', taskId: 't2' }), ctx({ head: 'c9' }))
     expect(r.state.feature.phase).toBe('done')
     expect(r.state.feature.live).toBeUndefined()
-    expect(r.effects).toEqual([])
+    expect(r.effects).toEqual([{ kind: 'push' }])
   })
   it('follows a gate change made mid-run (Review Focus 5)', () => {
     const r = step(reviewing('rv1', 1, [t2()]), report('rv1'), ctx({ head: 'c1', gates: gates('off') }))
@@ -660,7 +660,7 @@ describe('task runner: brief cases', () => {
     expect(r.reply).toEqual({ ok: true, text: FINISHED_REPLY })
     expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c1', round: 0 })
     expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'c1' })
-    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+    expect(r.effects).toEqual([{ kind: 'push' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
   })
   it('skip moves on and keeps the commits', () => {
     const s = state({ phase: 'running' }, [task({ status: 'needs_you', needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } }), t2()])
@@ -797,12 +797,12 @@ describe('task runner: table rows', () => {
       expect(r.state.tasks[0]).toMatchObject({ status: 'approved', endCommit: 'c7' })
       expect(r.state.tasks[0].needsYou).toBeUndefined()
       expect(r.state.feature.live).toMatchObject({ kind: 'implementer', taskId: 't2' })
-      expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+      expect(r.effects).toEqual([{ kind: 'push' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
     })
     it('row T3: while paused, the next task is queued to start on resume', () => {
       const s = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, [task({ status: 'your_review' }), t2()])
       const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c1' }))
-      expect(r.effects).toEqual([])
+      expect(r.effects).toEqual([{ kind: 'push' }])
       expect(r.state.feature.paused).toEqual({ resume: { kind: 'start', session: 'implementer', taskId: 't2' } })
       expect(r.state.tasks[1].status).toBe('implementing')
     })
@@ -836,7 +836,7 @@ describe('task runner: table rows', () => {
     it('row T5: interrupts as above, and the last skip finishes the feature', () => {
       const s = runningAfterStart('s1', { head: 'c0' }, [task({ status: 'needs_you', needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } })])
       const r = step(s, act({ type: 'skip', taskId: 't1' }), ctx({ head: 'c0' }))
-      expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }])
+      expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'push' }])
       expect(r.state.tasks[0]).toMatchObject({ status: 'skipped', endCommit: 'c0' })
       expect(r.state.feature.phase).toBe('done')
       expect(r.state.feature.live).toBeUndefined()
@@ -912,7 +912,7 @@ describe('task 6 review rulings', () => {
   })
   it('fix 2: tasks_saved while paused waits at plan review and unpauses, even with auto plan review', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto' } }))
     expect(r.state.feature.phase).toBe('plan_review')
     expect(r.state.feature.paused).toBeUndefined()
     expect(r.effects).toEqual([])
@@ -929,9 +929,9 @@ describe('task 6 review rulings', () => {
     expect(a.state.tasks).not.toBe(tasks)
     expect(a.state.tasks[0]).not.toBe(tasks[0])
     const worktree = { branch: 'sennit/f', path: '/w', sessionCwd: '/w', baseCommit: 'b0' }
-    const b = step(state({ phase: 'preparing' }, [task()]), { type: 'worktree_ready', worktree, setupCommand: 'npm i' }, ctx())
-    expect(b.state.feature.worktree).toEqual(worktree)
-    expect(b.state.feature.worktree).not.toBe(worktree)
+    const b = step(state({ phase: 'preparing' }, [task()]), { type: 'clone_ready', clone: worktree, setupCommand: 'npm i' }, ctx())
+    expect(b.state.feature.clone).toEqual(worktree)
+    expect(b.state.feature.clone).not.toBe(worktree)
   })
   it('fix 5: an accepted tool call always sets the task status, never leaving needs_you without needsYou', () => {
     const stuck = (kind: 'implementer' | 'reviewer'): MachineState => {
@@ -956,7 +956,7 @@ describe('task 7 review rulings', () => {
     const s = runningAfterStart('s1', { head: 'c0' },
       [task({ status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'implementer' } }), t2()])
     const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'c1' }))
-    expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
+    expect(r.effects).toEqual([{ kind: 'interrupt', sessionId: 's1' }, { kind: 'push' }, { kind: 'start_session', session: 'implementer', taskId: 't2' }])
   })
   it('ruling 4: finishing the feature clears paused', () => {
     const s = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, [task({ status: 'your_review' })])
@@ -974,5 +974,108 @@ describe('task 7 review rulings', () => {
         expect(step(s, act(a), ctx())).toMatchObject({ state: s, effects: [], error: `${a.type} isn't possible while the feature is ${phase}.` })
       }
     }
+  })
+})
+
+describe('push back', () => {
+  const pushGates = (pushBack: Ctx['gates']['pushBack']): Ctx['gates'] => ({ planReview: 'ask', taskReview: 'human', pushBack })
+  const yourReview = (over: Partial<Feature> = {}): MachineState =>
+    state({ phase: 'running', ...over }, [task({ status: 'your_review' }), t2()])
+  const approve = (s: MachineState, head: string, g: Ctx['gates']) => step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head, gates: g }))
+  const pushEffects = (effects: { kind: string }[]) => effects.filter((e) => e.kind === 'push')
+
+  it('auto: approving a task sets the target to its end commit and pushes', () => {
+    const r = approve(yourReview(), 'h2', pushGates('auto'))
+    expect(r.state.feature.push).toEqual({ target: 'h2' })
+    expect(r.state.tasks[0].endCommit).toBe('h2')
+    expect(r.effects).toContainEqual({ kind: 'push' })
+  })
+  it('ask: sets the target without a push effect', () => {
+    const r = approve(yourReview(), 'h2', pushGates('ask'))
+    expect(r.state.feature.push).toEqual({ target: 'h2' })
+    expect(pushEffects(r.effects)).toEqual([])
+  })
+  it('off: sets the target without a push effect', () => {
+    const r = approve(yourReview(), 'h2', pushGates('off'))
+    expect(r.state.feature.push).toEqual({ target: 'h2' })
+    expect(pushEffects(r.effects)).toEqual([])
+  })
+  it('approving moves the target before the next task starts, and drops an old error', () => {
+    const r = approve(yourReview({ push: { target: 'h1', pushed: 'h1', error: 'old' } }), 'h2', pushGates('auto'))
+    expect(r.state.feature.push).toEqual({ target: 'h2', pushed: 'h1' })
+    expect(r.effects.map((e) => e.kind)).toEqual(['push', 'start_session'])
+  })
+  it('a late push result leaves the newer target pending and pushes again', () => {
+    let r = approve(yourReview(), 'h1', pushGates('auto'))
+    expect(r.state.feature.push).toEqual({ target: 'h1' })
+    const s2 = { feature: r.state.feature, tasks: r.state.tasks.map((t) => (t.id === 't2' ? { ...t, status: 'your_review' as const } : t)) }
+    r = step(s2, act({ type: 'approve', taskId: 't2' }), ctx({ head: 'h3', gates: pushGates('auto') }))
+    expect(r.state.feature.push).toEqual({ target: 'h3' })
+    r = step(r.state, { type: 'push_finished', commit: 'h1', ok: true }, ctx({ head: 'h3', gates: pushGates('auto') }))
+    expect(r.state.feature.push).toEqual({ target: 'h3', pushed: 'h1' })
+    expect(r.effects).toEqual([{ kind: 'push' }])
+  })
+  it('skipping the last task finishes the feature with the target at HEAD', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
+    const r = step(s, act({ type: 'skip', taskId: 't1' }), ctx({ head: 'h9', gates: pushGates('auto') }))
+    expect(r.state.feature.phase).toBe('done')
+    expect(r.state.feature.push).toEqual({ target: 'h9' })
+    expect(r.effects).toContainEqual({ kind: 'push' })
+  })
+  it('approving the last task moves the target once, to HEAD', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
+    const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'h9', gates: pushGates('auto') }))
+    expect(r.state.feature.phase).toBe('done')
+    expect(r.state.feature.push).toEqual({ target: 'h9' })
+  })
+  it('no head, no target', () => {
+    const r = step(yourReview(), act({ type: 'approve', taskId: 't1' }), ctx({ gates: pushGates('auto') }))
+    expect(r.state.feature.push).toBeUndefined()
+  })
+  it('push_finished ok sets pushed and clears the error', () => {
+    const s = state({ phase: 'running', push: { target: 'h2', error: 'boom' } })
+    const r = step(s, { type: 'push_finished', commit: 'h2', ok: true }, ctx({ gates: pushGates('auto') }))
+    expect(r.state.feature.push).toEqual({ target: 'h2', pushed: 'h2' })
+    expect(r.effects).toEqual([])
+  })
+  it('push_finished failure sets the error; the push action clears it and pushes again', () => {
+    const s = state({ phase: 'done', push: { target: 'h2' } })
+    const a = step(s, { type: 'push_finished', commit: 'h2', ok: false, error: 'rejected' }, ctx({ gates: pushGates('auto') }))
+    expect(a.state.feature.push).toEqual({ target: 'h2', error: 'rejected' })
+    expect(a.effects).toEqual([])
+    const b = step(a.state, act({ type: 'push' }), ctx({ gates: pushGates('auto') }))
+    expect(b.state.feature.push).toEqual({ target: 'h2' })
+    expect(b.effects).toEqual([{ kind: 'push' }])
+  })
+  it('the push action is refused when nothing is pending', () => {
+    for (const push of [undefined, { target: 'h1', pushed: 'h1' }]) {
+      const s = state({ phase: 'running', ...(push ? { push } : {}) })
+      const r = step(s, act({ type: 'push' }), ctx({ gates: pushGates('ask') }))
+      expect(r.error).toBe('Nothing to push.')
+      expect(r.state).toEqual(s)
+    }
+  })
+  it('the push action works under the ask and off gates', () => {
+    for (const g of ['ask', 'off'] as const) {
+      const r = step(state({ phase: 'running', push: { target: 'h1' } }), act({ type: 'push' }), ctx({ gates: pushGates(g) }))
+      expect(r.effects).toEqual([{ kind: 'push' }])
+    }
+  })
+  it('restarted on a feature started in a worktree blocks it', () => {
+    const wtInfo = { branch: 'b', path: '/w', sessionCwd: '/w', baseCommit: 'b0' }
+    for (const s of [running('s1'), state({ phase: 'preparing' })]) {
+      s.feature.worktree = wtInfo
+      const r = step(s, { type: 'restarted' }, ctx())
+      expect(r.state.feature.blocked).toEqual({ reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' })
+      expect(r.state.feature.paused).toBeUndefined()
+    }
+    const withClone = running('s1')
+    withClone.feature.worktree = wtInfo
+    withClone.feature.clone = wtInfo
+    expect(step(withClone, { type: 'restarted' }, ctx()).state.feature.blocked).toBeUndefined()
+  })
+  it('retry refuses a started_in_worktree block', () => {
+    const s = state({ phase: 'running', blocked: { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' } })
+    expect(step(s, act({ type: 'retry' }), ctx()).error).toBeTruthy()
   })
 })

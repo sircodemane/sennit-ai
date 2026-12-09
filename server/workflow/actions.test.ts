@@ -12,6 +12,7 @@ describe('parseFeatureAction', () => {
 
   it('takes the optional fields of each type', () => {
     expect(parseFeatureAction({ type: 'plan_it' })).toEqual({ type: 'plan_it' })
+    expect(parseFeatureAction({ type: 'push' })).toEqual({ type: 'push' })
     expect(parseFeatureAction({ type: 'replan', confirmReplace: true })).toEqual({ type: 'replan', confirmReplace: true })
     expect(parseFeatureAction({ type: 'replan' })).toEqual({ type: 'replan' })
     expect(parseFeatureAction({ type: 'retry' })).toEqual({ type: 'retry' })

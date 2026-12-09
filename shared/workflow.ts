@@ -73,7 +73,7 @@ export type TaskEdit = { id?: string; title: string; now: string; want: string; 
 export type FeatureAction =
   | { type: 'plan_it' } | { type: 'replan'; confirmReplace?: boolean } | { type: 'back_to_requirements' } | { type: 'start' }
   | { type: 'pause' } | { type: 'resume' } | { type: 'retry'; taskId?: string } | { type: 'continue_anyway' } | { type: 'nudge' }
-  | { type: 'approve'; taskId: string } | { type: 'request_changes'; taskId: string; note: string } | { type: 'skip'; taskId: string }
+  | { type: 'approve'; taskId: string } | { type: 'request_changes'; taskId: string; note: string } | { type: 'skip'; taskId: string } | { type: 'push' }
   | { type: 'set_tasks'; tasks: TaskEdit[] }
 export type Attention = { kind: 'plan_review' | 'task_review' | 'needs_you' | 'push'; taskId?: string; reason?: NeedsYouReason }
 
