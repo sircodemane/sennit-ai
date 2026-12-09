@@ -4,12 +4,12 @@ import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { worktreeDir } from '../paths.ts'
+import { cloneDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
-  ROLE_OF, setupCommandFor, workflowGatesFor,
-  type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
-  type WorkflowRole, type WorktreeInfo,
+  ROLE_OF, pushPending, setupCommandFor, workflowGatesFor,
+  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
+  type WorkflowRole,
 } from '../../shared/workflow.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
@@ -54,10 +54,15 @@ type Entry = {
   removed: boolean
   /** Settles once every review write started so far is done; a fixer that was not handed its review reads it after. */
   reviewWrites: Promise<void>
+  /** Each push effect runs after the one before, so a late result for an older commit never lands after a newer one. Never rejects. */
+  pushChain: Promise<void>
 }
 
 function newEntry(feature: Feature, tasks: Task[]): Entry {
-  return { feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false, reviewWrites: Promise.resolve() }
+  return {
+    feature, tasks, queue: Promise.resolve(), startSeq: 0, inflight: new Set(), stopping: false, removed: false,
+    reviewWrites: Promise.resolve(), pushChain: Promise.resolve(),
+  }
 }
 
 async function pathExists(p: string): Promise<boolean> {
@@ -136,9 +141,17 @@ export class WorkflowRunner {
     const e = this.must(featureId)
     const t = e.tasks.find((x) => x.id === taskId)
     if (!t) throw new Error(`Unknown task ${taskId}.`)
-    const wt = e.feature.worktree
-    if (!wt || t.startCommit === undefined) return []
-    return parseDiff(await this.git.diff(wt.sessionCwd, t.startCommit, t.endCommit ?? 'HEAD'))
+    const clone = e.feature.clone
+    if (!clone || t.startCommit === undefined) return []
+    return parseDiff(await this.git.diff(clone.sessionCwd, t.startCommit, t.endCommit ?? 'HEAD'))
+  }
+
+  /** How many commits in the clone are not yet in the person's checkout: 0 with no clone. */
+  async unpushed(featureId: string): Promise<number> {
+    const f = this.must(featureId).feature
+    const clone = f.clone
+    if (!clone) return 0
+    return this.git.countCommits(clone.sessionCwd, f.push?.pushed ?? clone.baseCommit, 'HEAD')
   }
 
   async reviews(featureId: string, taskId: string): Promise<ReviewRecord[]> {
@@ -207,14 +220,12 @@ export class WorkflowRunner {
     return this.view(e)
   }
 
-  async remove(featureId: string, o: { removeWorktree: boolean }): Promise<{ worktreeError?: string }> {
+  /** A legacy feature started in a worktree has no clone: nothing is removed from disk for it. */
+  async remove(featureId: string, o: { removeClone: boolean }): Promise<{ cloneError?: string }> {
     const e = this.must(featureId)
     if (e.stopping) throw new Error('Sennit is already removing this feature.')
-    // A prepare or session start still running must land first, so its worktree and session are known here.
+    // A prepare or session start still running must land first, so its clone and session are known here.
     await this.drain(e)
-    const wt = e.feature.worktree
-    const gitRoot = this.deps.projects.get(e.feature.projectId)?.gitRoot
-    if (o.removeWorktree && wt && !gitRoot) throw new Error("Sennit can't find this feature's project to remove its worktree.")
     // From here no new effect starts; what is already running is applied, then the feature is gone.
     e.stopping = true
     const setup = e.setup
@@ -223,34 +234,38 @@ export class WorkflowRunner {
       setup.cancel()
       await setup.done
     }
+    // A push already running finishes before its clone goes; queued ones see `stopping` and never start.
+    await e.pushChain
     await this.drain(e)
     e.removed = true
     this.features.delete(featureId)
-    // Stop Claude before the worktree goes: Windows won't delete a folder a running process has as its cwd.
+    const clone = e.feature.clone
+    // Stop Claude before the clone goes: Windows won't delete a folder a running process has as its cwd.
     for (const id of this.sessionIdsOf(e)) await this.deps.sessions.remove(id).catch(() => {})
-    let worktreeError: unknown
-    if (o.removeWorktree && wt && gitRoot) {
+    let cloneError: unknown
+    if (o.removeClone && clone) {
       try {
-        await this.git.removeWorktree(gitRoot, wt.path)
+        await this.git.removeClone(clone.path)
       } catch (err) {
-        worktreeError = err
+        cloneError = err
       }
     }
     // A review write still running would recreate the folder the store is about to delete.
     await e.reviewWrites
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
-    if (worktreeError !== undefined) {
+    if (cloneError !== undefined) {
       return {
-        worktreeError: `Sennit deleted the feature but couldn't remove its worktree at ${wt!.path}. Delete that folder yourself once you've kept what you need; the branch ${wt!.branch} is kept. (${errorText(worktreeError)})`,
+        cloneError: `Sennit deleted the feature but couldn't remove its clone at ${clone!.path}. Delete that folder yourself; the branch ${clone!.branch} in your project folder is kept. (${errorText(cloneError)})`,
       }
     }
     return {}
   }
 
   /**
-   * Stops taking input and starting effects, cancels setups, then lets running prepares and session starts finish and
-   * be saved: a worktree made during shutdown is recorded, so the restart reuses it.
+   * Stops taking input and starting effects, cancels setups, then lets running prepares, session starts and pushes
+   * finish and be saved: a clone made during shutdown is recorded, so the restart reuses it, and a push that landed in
+   * the checkout is recorded as pushed. Pushes still queued don't start.
    */
   async shutdown(): Promise<void> {
     this.closing = true
@@ -259,7 +274,10 @@ export class WorkflowRunner {
       e.setup?.cancel()
       e.setup = undefined
     }
-    await Promise.all([...this.features.values()].map((e) => this.drain(e)))
+    await Promise.all([...this.features.values()].map(async (e) => {
+      await e.pushChain
+      await this.drain(e)
+    }))
   }
 
   // ---- session events and tools ----
@@ -352,9 +370,9 @@ export class WorkflowRunner {
       if (event.type === 'session_started') this.removeOrphan(event.sessionId)
       return { state: before, effects: [], reply: { ok: false, error: 'Sennit no longer has this feature. Stop here.' } }
     }
-    // worktree_ready brings the worktree the first task starts in, so its HEAD is read there.
-    const worktree = event.type === 'worktree_ready' ? event.worktree : e.feature.worktree
-    const ctx = await this.ctx(e, event.type === 'restarted' ? undefined : worktree)
+    // clone_ready brings the clone the first task starts in, so its HEAD is read there.
+    const clone = event.type === 'clone_ready' ? event.clone : e.feature.clone
+    const ctx = await this.ctx(e, event.type === 'restarted' ? undefined : clone)
     const r = step(before, event, ctx)
     if (JSON.stringify(r.state) !== JSON.stringify(before)) {
       await this.store.save(r.state.feature, r.state.tasks)
@@ -366,11 +384,11 @@ export class WorkflowRunner {
     return r
   }
 
-  /** Read inside the job: the time, the live gates and, once there is a worktree, its HEAD and cleanliness. */
-  private async ctx(e: Entry, wt: WorktreeInfo | undefined): Promise<Ctx> {
+  /** Read inside the job: the time, the live gates and, once there is a clone, its HEAD and cleanliness. */
+  private async ctx(e: Entry, clone: CloneInfo | undefined): Promise<Ctx> {
     const ctx: Ctx = { now: this.now(), gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId) }
-    if (wt) {
-      const [head, clean] = await Promise.all([this.git.head(wt.sessionCwd), this.git.isClean(wt.sessionCwd)])
+    if (clone) {
+      const [head, clean] = await Promise.all([this.git.head(clone.sessionCwd), this.git.isClean(clone.sessionCwd)])
       ctx.head = head
       ctx.clean = clean
     }
@@ -411,6 +429,11 @@ export class WorkflowRunner {
       case 'run_setup':
         this.runSetup(e, feature)
         return
+      case 'push':
+        e.pushChain = e.pushChain.then(() => this.push(e)).catch((err) => {
+          console.error(`Sennit could not push feature ${e.feature.id}: ${errorText(err)}`)
+        })
+        return
       case 'write_review': {
         const write = this.store.writeReview(feature, effect.taskId, effect.review).then(() => {}, (err) => {
           console.error(`Sennit could not save a review for feature ${feature.id}: ${errorText(err)}`)
@@ -431,8 +454,8 @@ export class WorkflowRunner {
       if (!project) throw new Error(`Unknown project: ${f.projectId}`)
       const task = taskId === undefined ? undefined : tasks.find((t) => t.id === taskId)
       if (taskId !== undefined && !task) throw new Error(`Unknown task ${taskId}.`)
-      const cwd = task ? f.worktree?.sessionCwd : project.path
-      if (!cwd) throw new Error('The feature has no worktree yet.')
+      const cwd = task ? f.clone?.sessionCwd : project.path
+      if (!cwd) throw new Error('The feature has no clone yet.')
       const prompt = firstMessage(kind, await this.messageInput(e, f, tasks, kind, task, review))
       const s = await this.deps.sessions.create({
         ...this.sessionDefaults(f.projectId), projectId: f.projectId, cwd, title: sessionTitle(f, kind, task),
@@ -455,7 +478,7 @@ export class WorkflowRunner {
   }
 
   /**
-   * What the first message needs, read from the store and the worktree. A fixer answers `review` when the machine handed
+   * What the first message needs, read from the store and the clone. A fixer answers `review` when the machine handed
    * it over; a fixer started later (Retry, Resume) reads the task's latest review once every pending write is done.
    */
   private async messageInput(
@@ -473,9 +496,9 @@ export class WorkflowRunner {
     input.earlier = ordered.filter((t) => t.order < task.order && (t.status === 'approved' || t.status === 'skipped'))
     if (kind === 'fixer') input.review = review ?? await this.latestReview(e, f, task)
     if (kind === 'reviewer' || (kind === 'implementer' && task.pass > 1)) {
-      const wt = f.worktree
-      if (wt && task.startCommit !== undefined) {
-        input.diff = { command: `git diff ${task.startCommit}..HEAD`, text: await this.git.diff(wt.sessionCwd, task.startCommit, 'HEAD') }
+      const clone = f.clone
+      if (clone && task.startCommit !== undefined) {
+        input.diff = { command: `git diff ${task.startCommit}..HEAD`, text: await this.git.diff(clone.sessionCwd, task.startCommit, 'HEAD') }
       }
     }
     return input
@@ -510,17 +533,17 @@ export class WorkflowRunner {
   private async prepare(e: Entry, f: Feature): Promise<void> {
     let event: MachineEvent
     try {
-      let worktree = f.worktree
-      if (!worktree) {
+      let clone = f.clone
+      if (!clone) {
         const project = this.deps.projects.get(f.projectId)
         if (!project?.gitRoot) throw new Error('Features need a git project.')
-        worktree = await this.git.createWorktree({
-          projectPath: project.path, gitRoot: project.gitRoot, worktreePath: worktreeDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
+        clone = await this.git.createClone({
+          projectPath: project.path, gitRoot: project.gitRoot, clonePath: cloneDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
         })
-        await this.copyIncludesOrUndo(project.path, project.gitRoot, worktree)
+        await this.copyIncludesOrUndo(project.gitRoot, clone)
       }
       const setupCommand = setupCommandFor(this.deps.settings().workflow, f.projectId)
-      event = { type: 'worktree_ready', worktree, ...(setupCommand !== undefined ? { setupCommand } : {}) }
+      event = { type: 'clone_ready', clone, ...(setupCommand !== undefined ? { setupCommand } : {}) }
     } catch (err) {
       event = { type: 'prepare_failed', error: errorText(err) }
     }
@@ -528,29 +551,51 @@ export class WorkflowRunner {
   }
 
   /**
-   * Copies the included files into a worktree this prepare just made. On failure it removes that worktree and its
-   * branch (Sennit's own, with no commits beyond the base), so Retry starts clean, and throws naming the copy failure.
+   * Copies the included files into a clone this prepare just made. On failure it deletes that clone (its branch was
+   * never pushed, so the checkout has nothing to undo), so Retry starts clean, and throws naming the copy failure.
    */
-  private async copyIncludesOrUndo(projectPath: string, gitRoot: string, worktree: WorktreeInfo): Promise<void> {
+  private async copyIncludesOrUndo(gitRoot: string, clone: CloneInfo): Promise<void> {
     try {
-      await this.git.copyIncludes(gitRoot, worktree.path)
+      await this.git.copyIncludes(gitRoot, clone.path)
     } catch (err) {
       let message = `Sennit could not copy the .worktreeinclude files: ${errorText(err)}`
       try {
-        await this.git.removeWorktree(projectPath, worktree.path, { force: true })
-        await this.git.deleteBranch(gitRoot, worktree.branch)
+        await this.git.removeClone(clone.path)
       } catch (cleanup) {
-        message += ` (Sennit could not remove the new worktree: ${errorText(cleanup)})`
+        message += ` (Sennit could not remove the new clone: ${errorText(cleanup)})`
       }
       throw new Error(message)
     }
   }
 
+  /**
+   * Pushes the feature's push target, as it is now, to its branch in the checkout. Runs on `pushChain`, one at a time;
+   * nothing starts once the feature is stopping. The result is applied even while stopping, so a push that landed in
+   * the checkout is never forgotten.
+   */
+  private async push(e: Entry): Promise<void> {
+    const f = e.feature
+    const commit = f.push?.target
+    if (e.stopping || commit === undefined || !pushPending(f)) return
+    let event: MachineEvent
+    try {
+      const gitRoot = this.deps.projects.get(f.projectId)?.gitRoot
+      if (!gitRoot) throw new Error("Sennit can't find this feature's project.")
+      const clone = f.clone
+      if (!clone) throw new Error('The feature has no clone yet.')
+      await this.git.pushBack({ clonePath: clone.path, gitRoot, commit, branch: clone.branch })
+      event = { type: 'push_finished', commit, ok: true }
+    } catch (err) {
+      event = { type: 'push_finished', commit, ok: false, error: errorText(err) }
+    }
+    return this.post(e, event, { landing: true })
+  }
+
   private runSetup(e: Entry, f: Feature): void {
     const command = f.setup?.command
-    const cwd = f.worktree?.sessionCwd
+    const cwd = f.clone?.sessionCwd
     if (!command || !cwd) {
-      this.post(e, { type: 'setup_finished', ok: false, output: 'Sennit has no setup command or worktree to run it in.' })
+      this.post(e, { type: 'setup_finished', ok: false, output: 'Sennit has no setup command or clone to run it in.' })
       return
     }
     e.setup?.cancel()
@@ -638,15 +683,15 @@ export class WorkflowRunner {
   }
 
   /**
-   * The first of `base`, `base-2`, ... that no feature here uses and whose branch and worktree folder don't exist:
-   * removing a feature keeps its branch (and maybe its folder), and Start refuses to reuse either.
+   * The first of `base`, `base-2`, ... that no feature here uses and whose branch (in the checkout) and clone folder
+   * don't exist: removing a feature keeps its pushed branch (and maybe its folder), and Start refuses to reuse either.
    */
   private async uniqueSlug(projectId: string, gitRoot: string, base: string): Promise<string> {
     for (let n = 1; ; n++) {
       const slug = n === 1 ? base : `${base}-${n}`
       if (this.slugTaken(projectId, slug)) continue
       if (await this.git.branchExists(gitRoot, `sennit/${slug}`)) continue
-      if (await pathExists(worktreeDir(this.deps.home, projectId, slug))) continue
+      if (await pathExists(cloneDir(this.deps.home, projectId, slug))) continue
       return slug
     }
   }

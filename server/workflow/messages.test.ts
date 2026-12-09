@@ -8,7 +8,7 @@ import { allowedToolsFor } from './tools.ts'
 const feature: Feature = {
   id: 'f1', projectId: 'p1', title: 'Dark mode', slug: 'dark-mode', createdAt: '2026-12-08T00:00:00Z', updatedAt: '2026-12-08T00:00:00Z',
   phase: 'running', specVersion: 1, tasksEdited: false, planningSessionIds: [],
-  worktree: { branch: 'sennit/dark-mode', path: '/w', sessionCwd: '/w', baseCommit: 'abc' },
+  clone: { branch: 'sennit/dark-mode', path: '/w', sessionCwd: '/w', baseCommit: 'abc' },
 }
 const task: Task = {
   id: 't2', order: 2, title: 'Theme toggle', now: 'No toggle exists.', want: 'A toggle in the header.', doneWhen: 'Clicking it flips the theme.',

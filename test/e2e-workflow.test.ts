@@ -83,7 +83,7 @@ async function startFeature(scenarios: string[], taskReview: TaskReviewGate) {
 
   const settings: Settings = snapshot.snapshot.settings as Settings
   await ok('POST', '/api/settings', {
-    ...settings, workflow: { ...settings.workflow, gates: { planReview: 'auto', taskReview } },
+    ...settings, workflow: { ...settings.workflow, gates: { planReview: 'auto', taskReview, pushBack: 'auto' } },
   })
 
   const project = await ok<ProjectInfo>('POST', '/api/projects', { path: projectDir })
@@ -99,10 +99,12 @@ async function startFeature(scenarios: string[], taskReview: TaskReviewGate) {
   expect(spec.version).toBe(1)
   expect(spec.markdown).toContain('a.txt')
 
-  /** The work lives on Sennit's branch; the project folder is as it was. */
+  /** The work was pushed to Sennit's branch in the project folder; the folder's own branch and files are as they were. */
   const expectProjectUntouched = async (lastCommit: string) => {
-    expect(await git(projectDir, 'branch', '--list', 'sennit/*')).toContain('sennit/add-a')
-    expect(await git(projectDir, 'log', '-1', '--format=%s', 'sennit/add-a')).toBe(lastCommit)
+    await waitFor(async () => {
+      const subject = await git(projectDir, 'log', '-1', '--format=%s', 'refs/heads/sennit/add-a').catch(() => '')
+      return subject === lastCommit
+    }, `sennit/add-a pushed at "${lastCommit}"`)
     expect(await git(projectDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main')
     expect(await git(projectDir, 'rev-parse', 'HEAD')).toBe(headBefore)
     expect(await git(projectDir, 'status', '--porcelain')).toBe('')
@@ -114,10 +116,10 @@ async function startFeature(scenarios: string[], taskReview: TaskReviewGate) {
 
 describe('end to end: a feature', () => {
   it('goes from requirements to a finished task with the fake Claude, and leaves the project folder alone', async () => {
-    const { sennit, projectDir, id, ok, reader, queue, expectProjectUntouched } =
+    const { sennit, id, ok, reader, queue, expectProjectUntouched } =
       await startFeature(['wf-requirements.json', 'wf-planning.json', 'wf-implementer.json'], 'human')
 
-    // Plan it: the planner saves one task, the plan review gate is auto, so the worktree is made and t1 runs.
+    // Plan it: the planner saves one task, the plan review gate is auto, so the clone is made and t1 runs.
     await ok('POST', `/api/features/${id}/act`, { type: 'plan_it' })
     await reader.next(featureUpdate(id, (f) => f.phase === 'running'), 'phase running')
     const review = await reader.next(
@@ -126,12 +128,12 @@ describe('end to end: a feature', () => {
     )
     const t1 = review.feature.tasks.find((t) => t.id === 't1')!
     expect(t1.summary).toBe('Added a.txt and committed it.')
-    const worktree = review.feature.worktree!
-    expect(worktree.branch).toBe('sennit/add-a')
+    const clone = review.feature.clone!
+    expect(clone.branch).toBe('sennit/add-a')
 
     const diff = await ok<DiffFile[]>('GET', `/api/features/${id}/tasks/t1/diff`)
     expect(JSON.stringify(diff)).toContain('a.txt')
-    expect(await fs.readFile(path.join(worktree.sessionCwd, 'a.txt'), 'utf8')).toBe('a')
+    expect(await fs.readFile(path.join(clone.sessionCwd, 'a.txt'), 'utf8')).toBe('a')
 
     await ok('POST', `/api/features/${id}/act`, { type: 'approve', taskId: 't1' })
     const done = await reader.next(featureUpdate(id, (f) => f.phase === 'done'), 'phase done')
@@ -140,11 +142,10 @@ describe('end to end: a feature', () => {
     await expectProjectUntouched('add a')
 
     await sennit.shutdown()
-    await git(projectDir, 'worktree', 'remove', '--force', worktree.path)
   }, 60_000)
 
   it('runs an agent review that finds an issue, a fixer, then a clean re-review', async () => {
-    const { sennit, projectDir, id, ok, reader, queue, transcripts, expectProjectUntouched } = await startFeature([
+    const { sennit, id, ok, reader, queue, transcripts, expectProjectUntouched } = await startFeature([
       'wf-requirements.json', 'wf-planning.json', 'wf-implementer.json', 'wf-reviewer-issues.json', 'wf-fixer.json', 'wf-reviewer-clean.json',
     ], 'agent')
 
@@ -163,11 +164,10 @@ describe('end to end: a feature', () => {
 
     const reviews = await ok<{ round: number; result: string }[]>('GET', `/api/features/${id}/tasks/t1/reviews`)
     expect(reviews.map((r) => [r.round, r.result])).toEqual([[1, 'issues'], [2, 'clean']])
-    const worktree = done.feature.worktree!
-    expect(await fs.readFile(path.join(worktree.sessionCwd, 'a.txt'), 'utf8')).toBe('a fixed')
+    const clone = done.feature.clone!
+    expect(await fs.readFile(path.join(clone.sessionCwd, 'a.txt'), 'utf8')).toBe('a fixed')
     await expectProjectUntouched('fix a')
 
     await sennit.shutdown()
-    await git(projectDir, 'worktree', 'remove', '--force', worktree.path)
   }, 60_000)
 })

@@ -51,7 +51,7 @@ function taskSections(task: Task): string[] {
 }
 
 function workLine(feature: Feature): string {
-  const branch = feature.worktree?.branch
+  const branch = feature.clone?.branch
   return branch ? `Work in this folder on branch ${branch}.` : 'Work in this folder on the current branch.'
 }
 

@@ -152,22 +152,45 @@ function gate() {
   const promise = new Promise<void>((r) => (open = r))
   return { promise, open }
 }
-/** A GitOps whose createWorktree waits for the returned gate once `started` is set. */
-function heldWorktree() {
+/** A GitOps whose createClone waits for the returned gate once `started` is set. */
+function heldClone() {
   const g = gate()
   let started = false
   let creates = 0
   const ops: GitOps = {
     ...git,
-    async createWorktree(o) {
+    async createClone(o) {
       creates += 1
       started = true
       await g.promise
-      return git.createWorktree(o)
+      return git.createClone(o)
     },
   }
   return { ops, open: g.open, started: () => started, creates: () => creates }
 }
+/** A GitOps whose pushBack calls each wait for their own gate, logging when each starts and ends. */
+function heldPush() {
+  const opens: (() => void)[] = []
+  const log: string[] = []
+  const ops: GitOps = {
+    ...git,
+    async pushBack(o) {
+      log.push(`start ${o.commit}`)
+      const g = gate()
+      opens.push(g.open)
+      await g.promise
+      try {
+        await git.pushBack(o)
+      } finally {
+        log.push(`end ${o.commit}`)
+      }
+    },
+  }
+  return { ops, log, calls: () => opens.length, open: (i: number) => opens[i]() }
+}
+/** The commit `refs/heads/<branch>` is at in `dir`, or undefined. */
+const refIn = (dir: string, branch: string) =>
+  run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: dir }).then((r) => r.stdout.trim(), () => undefined)
 const branchListed = async (branch: string) => (await run('git', ['branch', '--list', branch], { cwd: repo })).stdout.includes(branch)
 const exists = (p: string) => fs.access(p).then(() => true, () => false)
 const planned = (key: string) => ({ key, title: `Task ${key}`, now: 'nothing', want: `${key} exists`, doneWhen: `${key}.txt is committed` })
@@ -190,12 +213,20 @@ async function toImplementer() {
   const f = await toPlanReview()
   await runner.act(f.id, { type: 'start' })
   await waitLive(f.id, 's3')
-  return { f, wt: view(f.id).worktree! }
+  return { f, clone: view(f.id).clone! }
+}
+/** Commits `file` in the clone and has `sessionId` finish its task; returns that commit (the end commit once approved). */
+async function finishTask(featureId: string, sessionId: string, file: string): Promise<string> {
+  const cwd = view(featureId).clone!.sessionCwd
+  await commitIn(cwd, file)
+  const commit = (await run('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim()
+  expect(await tool(sessionId, 'finish_task', { summary: `did ${file}` })).toEqual({ ok: true, text: FINISHED_REPLY })
+  return commit
 }
 
 describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('runs a feature from requirements to done', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }
     const f = await runner.create(project.id, 'CSV export', 'Export rows as CSV')
     expect(f.phase).toBe('requirements')
     expect(fake.created[0]).toMatchObject({
@@ -214,13 +245,16 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(featureAttention(view(f.id))).toEqual({ kind: 'plan_review' })
 
     await runner.act(f.id, { type: 'start' })
-    const wt = await waitFor(() => view(f.id).worktree, 'worktree')
-    expect(wt.branch).toBe('sennit/csv-export')
+    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    expect(clone.branch).toBe('sennit/csv-export')
+    expect(clone.path).toBe(path.join(home, 'clones', project.id, 'csv-export'))
+    expect(await currentBranch(clone.path)).toBe('sennit/csv-export')
     await waitLive(f.id, 's3')
-    expect(fake.created[2]).toMatchObject({ cwd: wt.sessionCwd, title: 'CSV export · task 1 · implementer', workflow: { taskId: 't1', role: 'implementer', kind: 'implementer' } })
-    // The first task starts from the new worktree's HEAD.
-    expect(view(f.id).tasks[0]).toMatchObject({ startCommit: wt.baseCommit, sessions: [{ sessionId: 's3', startHead: wt.baseCommit }] })
-    await commitIn(wt.sessionCwd, 'a.txt')
+    expect(fake.created[2]).toMatchObject({ cwd: clone.sessionCwd, title: 'CSV export · task 1 · implementer', workflow: { taskId: 't1', role: 'implementer', kind: 'implementer' } })
+    expect(path.relative(clone.path, fake.created[2].cwd).startsWith('..')).toBe(false)
+    // The first task starts from the new clone's HEAD.
+    expect(view(f.id).tasks[0]).toMatchObject({ startCommit: clone.baseCommit, sessions: [{ sessionId: 's3', startHead: clone.baseCommit }] })
+    await commitIn(clone.sessionCwd, 'a.txt')
     expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
     await waitLive(f.id, 's4')
     expect(fake.created[3]).toMatchObject({ title: 'CSV export · task 1 · reviewer', workflow: { role: 'reviewer', kind: 'reviewer' }, prompt: expect.stringContaining('a.txt') })
@@ -234,14 +268,19 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
 
     await waitLive(f.id, 's5')
     expect(fake.created[4].prompt).toContain('Task a: did a') // earlier tasks
-    await commitIn(wt.sessionCwd, 'b.txt')
+    await commitIn(clone.sessionCwd, 'b.txt')
     expect(await tool('s5', 'finish_task', { summary: 'did b' })).toEqual({ ok: true, text: FINISHED_REPLY })
     await waitLive(f.id, 's6')
     expect(await tool('s6', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
     await runner.act(f.id, { type: 'approve', taskId: 't2' })
     expect(view(f.id).phase).toBe('done')
     expect((await runner.diff(f.id, 't2')).map((d) => d.path)).toEqual(['b.txt'])
+    // The finished work is in the person's checkout on Sennit's branch; their own branch is untouched.
+    const tip = (await run('git', ['rev-parse', 'HEAD'], { cwd: clone.path })).stdout.trim()
+    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === tip, 'the final push')
+    await waitFor(() => view(f.id).push?.pushed === tip, 'the push recorded')
     expect(await currentBranch(project.path)).toBe('main')
+    expect(await exists(path.join(repo, 'a.txt'))).toBe(false)
     expect(events.some((e) => e.type === 'feature.updated' && e.feature.phase === 'done')).toBe(true)
 
     // A fresh runner sees the same state on disk.
@@ -260,8 +299,8 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     }
     await runner.shutdown()
     runner = await load(slowGit)
-    const { f, wt } = await toImplementer()
-    await commitIn(wt.sessionCwd, 'a.txt')
+    const { f, clone } = await toImplementer()
+    await commitIn(clone.sessionCwd, 'a.txt')
     slow = true
     const reply = tool('s3', 'finish_task', { summary: 'did a' })
     runner.observe(turnDone('s3'))
@@ -273,9 +312,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('an agent review with important issues starts a fixer with that review, two rounds, then your review', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human' }
-    const { f, wt } = await toImplementer()
-    await commitIn(wt.sessionCwd, 'a.txt')
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    await commitIn(clone.sessionCwd, 'a.txt')
     expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
     await waitLive(f.id, 's4')
     const issue = (problem: string) => ({ file: 'a.txt', problem, severity: 'important' })
@@ -283,7 +322,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await waitLive(f.id, 's5')
     expect(view(f.id).tasks[0]).toMatchObject({ status: 'fixing', round: 1 })
     expect(fake.created[4]).toMatchObject({ workflow: { kind: 'fixer' }, prompt: expect.stringContaining('round one bug') })
-    await commitIn(wt.sessionCwd, 'fix1.txt')
+    await commitIn(clone.sessionCwd, 'fix1.txt')
     expect(await tool('s5', 'finish_task', { summary: 'fixed one' })).toEqual({ ok: true, text: FINISHED_REPLY })
     await waitLive(f.id, 's6')
     expect(await tool('s6', 'report_review', { result: 'issues', issues: [issue('round two bug')] })).toMatchObject({ ok: true })
@@ -291,7 +330,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     // The second fixer answers the second review, never the first one again.
     expect(fake.created[6].prompt).toContain('round two bug')
     expect(fake.created[6].prompt).not.toContain('round one bug')
-    await commitIn(wt.sessionCwd, 'fix2.txt')
+    await commitIn(clone.sessionCwd, 'fix2.txt')
     expect(await tool('s7', 'finish_task', { summary: 'fixed two' })).toEqual({ ok: true, text: FINISHED_REPLY })
     await waitLive(f.id, 's8')
     expect(await tool('s8', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
@@ -301,8 +340,8 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a retried fixer answers the latest review', async () => {
-    const { f, wt } = await toImplementer()
-    await commitIn(wt.sessionCwd, 'a.txt')
+    const { f, clone } = await toImplementer()
+    await commitIn(clone.sessionCwd, 'a.txt')
     await tool('s3', 'finish_task', { summary: 'did a' })
     await waitLive(f.id, 's4')
     await tool('s4', 'report_review', { result: 'issues', issues: [{ file: 'a.txt', problem: 'the bug', severity: 'important' }] })
@@ -398,9 +437,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
     expect(blocked.detail).toContain('sennit/csv-export')
-    expect(view(f.id).worktree).toBeUndefined()
+    expect(view(f.id).clone).toBeUndefined()
     expect(view(f.id).phase).toBe('preparing')
-    expect(await exists(path.join(home, 'worktrees', project.id, 'csv-export'))).toBe(false)
+    expect(await exists(path.join(home, 'clones', project.id, 'csv-export'))).toBe(false)
     expect(featureAttention(view(f.id))).toEqual({ kind: 'needs_you', reason: 'setup_failed' })
   })
 
@@ -414,15 +453,15 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id, again).paused).toBeUndefined()
   })
 
-  it('a restart during setup needs you, and retry reuses the recorded worktree (Review Focus 2)', async () => {
+  it('a restart during setup needs you, and retry reuses the recorded clone (Review Focus 2)', async () => {
     let creates = 0
-    const counting: GitOps = { ...git, createWorktree: (o) => { creates += 1; return git.createWorktree(o) } }
+    const counting: GitOps = { ...git, createClone: (o) => { creates += 1; return git.createClone(o) } }
     await runner.shutdown()
     runner = await load(counting)
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "setTimeout(() => {}, 60000)"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const wt = await waitFor(() => view(f.id).worktree, 'worktree')
+    const clone = await waitFor(() => view(f.id).clone, 'clone')
     expect(view(f.id).setup?.status).toBe('running')
     await runner.shutdown()
 
@@ -431,17 +470,17 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "0"' }
     await again.act(f.id, { type: 'retry' })
     await waitLive(f.id, 's3', again)
-    expect(view(f.id, again)).toMatchObject({ phase: 'running', worktree: wt, setup: { status: 'ok' } })
+    expect(view(f.id, again)).toMatchObject({ phase: 'running', clone, setup: { status: 'ok' } })
     expect(creates).toBe(1)
   })
 
-  it('a failed include copy undoes the new worktree and branch; retry starts clean', async () => {
+  it('a failed include copy undoes the new clone; retry starts clean', async () => {
     let failCopy = true
     const failing: GitOps = {
       ...git,
-      async copyIncludes(gitRoot, worktreeRoot) {
+      async copyIncludes(gitRoot, cloneRoot) {
         if (failCopy) throw new Error('disk full')
-        return git.copyIncludes(gitRoot, worktreeRoot)
+        return git.copyIncludes(gitRoot, cloneRoot)
       },
     }
     await runner.shutdown()
@@ -452,29 +491,29 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
     expect(blocked.detail).toContain('disk full')
     expect(blocked.detail).not.toContain('could not remove')
-    expect(view(f.id).worktree).toBeUndefined()
-    expect(await exists(path.join(home, 'worktrees', project.id, 'csv-export'))).toBe(false)
+    expect(view(f.id).clone).toBeUndefined()
+    expect(await exists(path.join(home, 'clones', project.id, 'csv-export'))).toBe(false)
     expect((await run('git', ['branch', '--list', 'sennit/csv-export'], { cwd: repo })).stdout.trim()).toBe('')
 
     failCopy = false
     await runner.act(f.id, { type: 'retry' })
     await waitLive(f.id, 's3')
-    expect(view(f.id)).toMatchObject({ phase: 'running', worktree: { branch: 'sennit/csv-export' } })
+    expect(view(f.id)).toMatchObject({ phase: 'running', clone: { branch: 'sennit/csv-export' } })
   })
 
   it('names a failed cleanup after a failed include copy', async () => {
     const failing: GitOps = {
       ...git,
       async copyIncludes() { throw new Error('disk full') },
-      async deleteBranch() { throw new Error('branch locked') },
+      async removeClone() { throw new Error('folder locked') },
     }
     await runner.shutdown()
     runner = await load(failing)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
     const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
-    expect(blocked.detail).toContain('disk full')
-    expect(blocked.detail).toContain('(Sennit could not remove the new worktree: branch locked)')
+    expect(blocked.detail).toBe('Sennit could not copy the .worktreeinclude files: disk full (Sennit could not remove the new clone: folder locked)')
+    await git.removeClone(path.join(home, 'clones', project.id, 'csv-export'))
   })
 
   it('runs the setup command and copies included files', async () => {
@@ -484,10 +523,10 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
     await waitLive(f.id, 's3')
-    const wt = view(f.id).worktree!
+    const clone = view(f.id).clone!
     expect(view(f.id).setup).toMatchObject({ status: 'ok', command: settings.workflow.projects[project.id].setupCommand })
-    expect(await fs.readFile(path.join(wt.sessionCwd, 'setup.txt'), 'utf8')).toBe('1')
-    expect(await fs.readFile(path.join(wt.path, 'x.env'), 'utf8')).toBe('SECRET=1\n')
+    expect(await fs.readFile(path.join(clone.sessionCwd, 'setup.txt'), 'utf8')).toBe('1')
+    expect(await fs.readFile(path.join(clone.path, 'x.env'), 'utf8')).toBe('SECRET=1\n')
   })
 
   it('a failed setup needs you; continue anyway starts the first task', async () => {
@@ -542,24 +581,28 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a new feature with a deleted one\'s title gets a fresh slug, since the old branch is kept', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
     const { f } = await toImplementer()
-    await runner.remove(f.id, { removeWorktree: true })
+    await finishTask(f.id, 's3', 'a.txt')
+    await waitLive(f.id, 's4')
+    await waitFor(() => branchListed('sennit/csv-export'), 'the push')
+    await runner.remove(f.id, { removeClone: true })
     expect(await branchListed('sennit/csv-export')).toBe(true)
     const again = await runner.create(project.id, 'CSV export')
     expect(again.slug).toBe('csv-export-2')
-    await tool('s4', 'save_spec', { markdown: '# Spec' })
+    await tool('s5', 'save_spec', { markdown: '# Spec' })
     await runner.act(again.id, { type: 'plan_it' })
-    await waitLive(again.id, 's5')
-    await tool('s5', 'save_tasks', { tasks: [planned('a')] })
+    await waitLive(again.id, 's6')
+    await tool('s6', 'save_tasks', { tasks: [planned('a')] })
     await runner.act(again.id, { type: 'start' })
     const live = await waitFor(() => view(again.id).live?.sessionId, 'implementer live')
-    expect(view(again.id)).toMatchObject({ phase: 'running', worktree: { branch: 'sennit/csv-export-2' } })
+    expect(view(again.id)).toMatchObject({ phase: 'running', clone: { branch: 'sennit/csv-export-2' } })
     expect(view(again.id).blocked).toBeUndefined()
     expect(fake.get(live)?.workflow?.kind).toBe('implementer')
   })
 
-  it('a slug whose worktree folder is still there is skipped', async () => {
-    await fs.mkdir(path.join(home, 'worktrees', project.id, 'csv-export'), { recursive: true })
+  it('a slug whose clone folder is still there is skipped', async () => {
+    await fs.mkdir(path.join(home, 'clones', project.id, 'csv-export'), { recursive: true })
     expect((await runner.create(project.id, 'CSV export')).slug).toBe('csv-export-2')
   })
 
@@ -597,40 +640,40 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id).specVersion).toBe(0)
   })
 
-  it('shutdown during prepare records the worktree, so the restart reuses it', async () => {
-    const held = heldWorktree()
+  it('shutdown during prepare records the clone, so the restart reuses it', async () => {
+    const held = heldClone()
     await runner.shutdown()
     runner = await load(held.ops)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitFor(() => held.started(), 'createWorktree called')
+    await waitFor(() => held.started(), 'createClone called')
     const down = runner.shutdown()
     held.open()
     await down
 
     const again = await load(held.ops)
-    const wt = view(f.id, again).worktree
-    expect(wt?.branch).toBe('sennit/csv-export')
+    const clone = view(f.id, again).clone
+    expect(clone?.branch).toBe('sennit/csv-export')
     expect(view(f.id, again)).toMatchObject({ phase: 'running', paused: { resume: { kind: 'start', session: 'implementer', taskId: 't1' } } })
     expect(fake.created).toHaveLength(2) // no implementer started while closing
     await again.act(f.id, { type: 'resume' })
     await waitLive(f.id, 's3', again)
-    expect(fake.created[2].cwd).toBe(wt!.sessionCwd)
+    expect(fake.created[2].cwd).toBe(clone!.sessionCwd)
     expect(held.creates()).toBe(1)
   })
 
-  it('remove during prepare waits for it and removes the worktree it made', async () => {
-    const held = heldWorktree()
+  it('remove during prepare waits for it and removes the clone it made', async () => {
+    const held = heldClone()
     await runner.shutdown()
     runner = await load(held.ops)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitFor(() => held.started(), 'createWorktree called')
-    const removing = runner.remove(f.id, { removeWorktree: true })
+    await waitFor(() => held.started(), 'createClone called')
+    const removing = runner.remove(f.id, { removeClone: true })
     held.open()
     await removing
-    expect(await exists(path.join(home, 'worktrees', project.id, 'csv-export'))).toBe(false)
-    expect(await branchListed('sennit/csv-export')).toBe(true) // the branch is kept
+    expect(await exists(path.join(home, 'clones', project.id, 'csv-export'))).toBe(false)
+    expect(await branchListed('sennit/csv-export')).toBe(false) // never pushed, so the checkout never had it
     expect(fake.created.length).toBe(fake.removed.length) // every session it started is gone
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
   })
@@ -642,7 +685,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     fake.hold = g.promise
     await runner.act(f.id, { type: 'plan_it' })
     await waitFor(() => fake.created.length === 2, 'planner create called')
-    const removing = runner.remove(f.id, { removeWorktree: false })
+    const removing = runner.remove(f.id, { removeClone: false })
     fake.hold = undefined
     g.open()
     await removing
@@ -650,10 +693,10 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(fake.get('s2')).toBeUndefined()
   })
 
-  it('remove stops the sessions before removing the worktree they run in', async () => {
-    const { f, wt } = await toImplementer()
-    // Stands in for Claude: a process whose cwd is the worktree, which Windows won't let git delete.
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: wt.sessionCwd, stdio: 'ignore' })
+  it('remove stops the sessions before removing the clone they run in', async () => {
+    const { f, clone } = await toImplementer()
+    // Stands in for Claude: a process whose cwd is in the clone, which Windows won't let Sennit delete.
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: clone.sessionCwd, stdio: 'ignore' })
     const exited = new Promise<void>((r) => child.once('exit', () => r()))
     cleanups.push(async () => { child.kill(); await exited })
     const removeSession = fake.remove.bind(fake)
@@ -664,26 +707,26 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
       }
       return removeSession(id)
     }
-    await runner.remove(f.id, { removeWorktree: true })
-    expect(await exists(wt.path)).toBe(false)
+    await runner.remove(f.id, { removeClone: true })
+    expect(await exists(clone.path)).toBe(false)
     expect(runner.get(f.id)).toBeUndefined()
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
   })
 
-  it('remove during setup stops the setup before removing the worktree', async () => {
+  it('remove during setup stops the setup before removing the clone', async () => {
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "setTimeout(() => {}, 60000)"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const wt = await waitFor(() => view(f.id).worktree, 'worktree')
+    const clone = await waitFor(() => view(f.id).clone, 'clone')
     expect(view(f.id).setup?.status).toBe('running')
-    await runner.remove(f.id, { removeWorktree: true })
-    expect(await exists(wt.path)).toBe(false)
+    await runner.remove(f.id, { removeClone: true })
+    expect(await exists(clone.path)).toBe(false)
     expect(runner.get(f.id)).toBeUndefined()
   })
 
   it('waits for a pending review write before deleting the feature folder', async () => {
-    const { f, wt } = await toImplementer()
-    await commitIn(wt.sessionCwd, 'a.txt')
+    const { f, clone } = await toImplementer()
+    await commitIn(clone.sessionCwd, 'a.txt')
     await tool('s3', 'finish_task', { summary: 'did a' })
     await waitLive(f.id, 's4')
     const g = gate()
@@ -698,7 +741,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
       await tool('s4', 'report_review', { result: 'clean', issues: [] })
       await waitFor(() => started, 'review write started')
       let done = false
-      const removing = runner.remove(f.id, { removeWorktree: false }).then(() => { done = true })
+      const removing = runner.remove(f.id, { removeClone: false }).then(() => { done = true })
       await new Promise((r) => setTimeout(r, 50))
       expect(done).toBe(false)
       g.open()
@@ -710,34 +753,201 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
   })
 
-  it('deletes the feature and reports a worktree it could not remove', async () => {
-    const gitText = "contains modified or untracked files, use --force to delete it"
-    const failing: GitOps = { ...git, async removeWorktree() { throw new Error(gitText) } }
+  it('deletes the feature and reports a clone it could not remove', async () => {
+    const osText = 'EBUSY: resource busy or locked'
+    const failing: GitOps = { ...git, async removeClone() { throw new Error(osText) } }
     await runner.shutdown()
     runner = await load(failing)
-    const { f, wt } = await toImplementer()
-    const result = await runner.remove(f.id, { removeWorktree: true })
-    expect(result.worktreeError).toContain(wt.path)
-    expect(result.worktreeError).toContain(gitText)
-    expect(result.worktreeError).toContain(`the branch ${wt.branch} is kept`)
+    const { f, clone } = await toImplementer()
+    const result = await runner.remove(f.id, { removeClone: true })
+    expect(result.cloneError).toBe(
+      `Sennit deleted the feature but couldn't remove its clone at ${clone.path}. Delete that folder yourself; the branch ${clone.branch} in your project folder is kept. (${osText})`,
+    )
     expect(runner.get(f.id)).toBeUndefined()
     expect(runner.list().some((x) => x.id === f.id)).toBe(false)
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
     expect(fake.removed.sort()).toEqual(['s1', 's2', 's3'])
     expect(events).toContainEqual({ type: 'feature.removed', featureId: f.id })
-    await git.removeWorktree(repo, wt.path, { force: true })
+    await git.removeClone(clone.path)
   })
 
-  it('remove deletes the store folder and the worktree, keeps the branch', async () => {
-    const { f, wt } = await toImplementer()
+  it('remove deletes the store folder and the clone, keeps the branch in the project folder', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
     const meta = metaOf('s1')
-    await runner.remove(f.id, { removeWorktree: true })
-    expect(await exists(wt.path)).toBe(false)
+    expect(await runner.remove(f.id, { removeClone: true })).toEqual({})
+    expect(await exists(clone.path)).toBe(false)
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
-    expect((await run('git', ['branch', '--list', 'sennit/csv-export'], { cwd: repo })).stdout).toContain('sennit/csv-export')
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
     expect(events).toContainEqual({ type: 'feature.removed', featureId: f.id })
-    expect(fake.removed.sort()).toEqual(['s1', 's2', 's3'])
+    expect(fake.removed.sort()).toEqual(['s1', 's2', 's3', 's4'])
     expect(runner.get(f.id)).toBeUndefined()
     expect(runner.launchFor(meta)).toBeUndefined()
+  })
+
+  it('remove with removeClone false keeps the clone folder', async () => {
+    const { f, clone } = await toImplementer()
+    expect(await runner.remove(f.id, { removeClone: false })).toEqual({})
+    expect(await exists(clone.path)).toBe(true)
+    expect((await runner.create(project.id, 'CSV export')).slug).toBe('csv-export-2')
+  })
+
+  // ---- pushing back to the checkout ----
+
+  it('with task review off, a finished task is pushed to the project folder at its end commit', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    expect(await runner.unpushed(f.id)).toBe(0)
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await waitLive(f.id, 's4')
+    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
+    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    expect(view(f.id).push).toEqual({ target: end, pushed: end })
+    expect(await runner.unpushed(f.id)).toBe(0)
+    await commitIn(clone.sessionCwd, 'b.txt')
+    expect(await runner.unpushed(f.id)).toBe(1)
+    expect(await currentBranch(repo)).toBe('main')
+  })
+
+  it('pushes the approved task, not the next task\'s commits made before the push ran (Review Focus 2)', async () => {
+    const held = heldPush()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await runner.act(f.id, { type: 'approve', taskId: 't1' })
+    expect(view(f.id).tasks[0].endCommit).toBe(end)
+    await waitFor(() => held.calls() === 1, 'the push started')
+    await waitLive(f.id, 's4')
+    await commitIn(clone.sessionCwd, 'b.txt') // the next implementer's work, not yet reviewed
+    held.open(0)
+    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
+    expect(await runner.unpushed(f.id)).toBe(1)
+  })
+
+  it('a push refused because the branch is checked out keeps the run going; Retry push lands it (Review Focus 1)', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto' }
+    const { f } = await toImplementer()
+    // The person checks out Sennit's branch in their project folder (made after the clone, so Start didn't refuse).
+    await run('git', ['checkout', '-q', '-b', 'sennit/csv-export'], { cwd: repo })
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await runner.act(f.id, { type: 'approve', taskId: 't1' })
+    const error = await waitFor(() => view(f.id).push?.error, 'the push error')
+    expect(error).toContain('checked out')
+    expect(view(f.id)).toMatchObject({ phase: 'running', push: { target: end } })
+    expect(view(f.id).push?.pushed).toBeUndefined()
+    await waitLive(f.id, 's4')
+    expect(view(f.id).tasks[1].status).toBe('implementing')
+    expect(featureAttention(view(f.id))).toEqual({ kind: 'push' })
+
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    await runner.act(f.id, { type: 'push' })
+    await waitFor(() => view(f.id).push?.pushed === end, 'the retried push recorded')
+    expect(view(f.id).push).toEqual({ target: end, pushed: end })
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
+    expect(featureAttention(view(f.id))).toBeUndefined()
+  })
+
+  it('a missing project fails the push in plain words', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto' }
+    const { f } = await toImplementer()
+    await finishTask(f.id, 's3', 'a.txt')
+    const real = project
+    project = { ...project, id: 'gone' }
+    try {
+      await runner.act(f.id, { type: 'approve', taskId: 't1' })
+      expect(await waitFor(() => view(f.id).push?.error, 'the push error')).toBe("Sennit can't find this feature's project.")
+    } finally {
+      project = real
+    }
+  })
+
+  it('runs one push at a time per feature, in order, each pushing the target when it runs', async () => {
+    const held = heldPush()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f } = await toImplementer()
+    const end1 = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(() => held.calls() === 1, 'the first push started')
+    await waitLive(f.id, 's4')
+    await finishTask(f.id, 's4', 'b.txt') // the last task: done, and the target moves to HEAD
+    await waitFor(() => view(f.id).phase === 'done', 'done')
+    const tip = view(f.id).push!.target!
+    await new Promise((r) => setTimeout(r, 50))
+    expect(held.calls()).toBe(1) // the second push waits for the first
+    held.open(0)
+    await waitFor(() => held.calls() === 2, 'the second push started')
+    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`, `start ${tip}`])
+    held.open(1)
+    await waitFor(() => view(f.id).push?.pushed === tip, 'the last push recorded')
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(tip)
+    expect(held.calls()).toBe(2)
+  })
+
+  it('remove waits for a running push before deleting the clone, and starts no queued one', async () => {
+    const held = heldPush()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    const end1 = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(() => held.calls() === 1, 'the first push started')
+    await waitLive(f.id, 's4')
+    await finishTask(f.id, 's4', 'b.txt') // queues a second push behind the first
+    let done = false
+    const removing = runner.remove(f.id, { removeClone: true }).then((r) => { done = true; return r })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(done).toBe(false)
+    expect(await exists(clone.path)).toBe(true)
+    held.open(0)
+    expect(await removing).toEqual({})
+    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`])
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(end1)
+    expect(await exists(clone.path)).toBe(false)
+  })
+
+  it('shutdown lets a running push finish and records it', async () => {
+    const held = heldPush()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f } = await toImplementer()
+    const end1 = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(() => held.calls() === 1, 'the push started')
+    let down = false
+    const closing = runner.shutdown().then(() => { down = true })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(down).toBe(false)
+    held.open(0)
+    await closing
+    const again = await load()
+    expect(view(f.id, again).push).toEqual({ target: end1, pushed: end1 })
+  })
+
+  it('a feature stored mid-run with a worktree and no clone loads blocked, and remove leaves its folder alone', async () => {
+    const worktreePath = path.join(home, 'worktrees', project.id, 'old')
+    await fs.mkdir(worktreePath, { recursive: true })
+    const now = '2026-12-08T00:00:00Z'
+    const feature = {
+      id: 'legacy', projectId: project.id, title: 'Old', slug: 'old', createdAt: now, updatedAt: now,
+      phase: 'running' as const, specVersion: 1, tasksEdited: false, planningSessionIds: [],
+      worktree: { branch: 'sennit/old', path: worktreePath, sessionCwd: worktreePath, baseCommit: 'abc' },
+    }
+    const store = new FeatureStore(db)
+    await store.create(feature, '')
+    await store.save(feature, [])
+    const again = await load()
+    const v = view('legacy', again)
+    expect(featureAttention(v)).toEqual({ kind: 'needs_you', reason: 'started_in_worktree' })
+    expect(v.clone).toBeUndefined()
+    expect(fake.created).toHaveLength(0)
+    expect(await again.unpushed('legacy')).toBe(0)
+    expect(await again.remove('legacy', { removeClone: true })).toEqual({})
+    expect(await exists(worktreePath)).toBe(true)
   })
 })
