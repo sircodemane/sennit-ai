@@ -10,6 +10,7 @@ import styles from './StreamList.module.css'
 export function StreamList() {
   const projects = useSennit((s) => s.projects)
   const sessions = useSennit((s) => s.sessions)
+  const features = useSennit((s) => s.features)
   return (
     <aside className={styles.rail} aria-label="Streams">
       <div className={styles.brand}>
@@ -18,7 +19,12 @@ export function StreamList() {
       </div>
       {projects.length === 0 && <p className={styles.empty}>No projects yet.</p>}
       {projects.map((p) => (
-        <ProjectGroup key={p.id} project={p} sessions={Object.values(sessions).filter((s) => s.projectId === p.id)} />
+        <ProjectGroup
+          key={p.id}
+          project={p}
+          sessions={Object.values(sessions).filter((s) => s.projectId === p.id && !s.workflow)}
+          features={Object.values(features).filter((f) => f.projectId === p.id)}
+        />
       ))}
       <div className={styles.bottom}>
         <AddProject />

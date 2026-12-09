@@ -5,11 +5,15 @@ import { errorMessage, post } from '../api.ts'
 import { displayPath } from '../format.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
+import type { FeatureView } from '../../../shared/workflow.ts'
+import { FeatureRow } from './feature/FeatureRow.tsx'
+import { NewFeatureForm } from './feature/NewFeatureForm.tsx'
 import { NewSessionForm } from './NewSessionForm.tsx'
 import { SessionRow } from './SessionRow.tsx'
 import styles from './StreamList.module.css'
 
 const newestFirst = (a: SessionSummary, b: SessionSummary) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)
+const featuresNewestFirst = (a: FeatureView, b: FeatureView) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
 
 /** What deleting a project takes with it, as the confirmation says it. */
 export function deleteQuestion(name: string, sessions: number): string {
@@ -73,22 +77,31 @@ function ProjectHeader({ project, sessions }: { project: ProjectInfo; sessions: 
   )
 }
 
-export function ProjectGroup({ project, sessions }: { project: ProjectInfo; sessions: SessionSummary[] }) {
-  const [creating, setCreating] = useState(false)
+export function ProjectGroup({ project, sessions, features }: { project: ProjectInfo; sessions: SessionSummary[]; features: FeatureView[] }) {
+  const [creating, setCreating] = useState<'session' | 'feature' | null>(null)
+  const done = () => setCreating(null)
   return (
     <section className={styles.project} role="group" aria-label={project.name}>
       <ProjectHeader project={project} sessions={sessions.length} />
       <ul className={styles.sessions}>
+        {[...features].sort(featuresNewestFirst).map((f) => (
+          <FeatureRow key={f.id} feature={f} />
+        ))}
         {[...sessions].sort(newestFirst).map((s) => (
           <SessionRow key={s.id} session={s} />
         ))}
       </ul>
-      {creating ? (
-        <NewSessionForm project={project} onDone={() => setCreating(false)} />
-      ) : (
-        <Button variant="outline" className={styles.newSession} onClick={() => setCreating(true)}>
-          <span aria-hidden="true">+ </span>New session
-        </Button>
+      {creating === 'session' && <NewSessionForm project={project} onDone={done} />}
+      {creating === 'feature' && <NewFeatureForm project={project} onDone={done} />}
+      {creating === null && (
+        <>
+          <Button variant="outline" className={styles.newSession} onClick={() => setCreating('session')}>
+            <span aria-hidden="true">+ </span>New session
+          </Button>
+          <Button variant="outline" className={styles.newSession} onClick={() => setCreating('feature')}>
+            <span aria-hidden="true">+ </span>New feature
+          </Button>
+        </>
       )}
     </section>
   )

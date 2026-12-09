@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionState, SessionSummary } from '../../../shared/types.ts'
 import { ApiError, get, post } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
+import { featureView, task } from '../test/features.ts'
 import { StreamList } from './StreamList.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
@@ -220,6 +221,29 @@ describe('StreamList', () => {
     render(<StreamList />)
     await userEvent.click(screen.getByRole('button', { name: 'Quit' }))
     expect(screen.getByText('1 sessions are working. Stop them and quit?')).toBeTruthy()
+  })
+
+  it('hides the sessions a feature runs', () => {
+    useSennit.setState({
+      projects: [project('p1', 'alpha')],
+      sessions: {
+        a: session('a'),
+        w: session('w', { workflow: { featureId: 'f1', role: 'requirements', kind: 'requirements' } }),
+      },
+    })
+    render(<StreamList />)
+    expect(screen.getByRole('button', { name: 'Title a' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Title w' })).toBeNull()
+  })
+
+  it('lists a feature under its project with its line', () => {
+    const f = featureView({ tasks: [task({ id: 't1', order: 1, status: 'approved' }), task({ id: 't2', order: 2, status: 'agent_review' }), task({ id: 't3', order: 3 }), task({ id: 't4', order: 4 })] })
+    useSennit.setState({ projects: [project('p1', 'alpha'), project('p2', 'beta')], features: { f1: f } })
+    render(<StreamList />)
+    const group = screen.getByRole('group', { name: 'alpha' })
+    expect(within(group).getByText('Export CSV')).toBeTruthy()
+    expect(within(group).getByText('task 2/4 · agent review')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'beta' })).queryByText('Export CSV')).toBeNull()
   })
 
   it('Quit with nothing working just quits', async () => {
