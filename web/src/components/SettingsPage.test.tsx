@@ -164,6 +164,15 @@ describe('SettingsPage', () => {
     expect(within(project).getByText('overrides your personal rule')).toBeTruthy()
   })
 
+  it('saves the workflow gates with the rest', async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+    render(<SettingsPage />)
+    await userEvent.selectOptions(screen.getByLabelText('Plan review'), 'Go straight on')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const body = (post.mock.calls[0] as unknown as [string, Settings])[1]
+    expect(body.workflow).toEqual({ gates: { planReview: 'auto', taskReview: 'agent_then_human' }, projects: {} })
+  })
+
   it('saves the whole edited settings and shows Saved', async () => {
     const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
     render(<SettingsPage />)
@@ -413,8 +422,9 @@ describe('SettingsPage', () => {
       ],
     })
     render(<SettingsPage />)
-    expect(screen.getByRole('option', { name: 'app (~/work/app)' })).toBeTruthy()
-    expect(screen.getByRole('option', { name: 'app (/srv/app)' })).toBeTruthy()
+    const picker = within(screen.getByLabelText('Project'))
+    expect(picker.getByRole('option', { name: 'app (~/work/app)' })).toBeTruthy()
+    expect(picker.getByRole('option', { name: 'app (/srv/app)' })).toBeTruthy()
     await userEvent.selectOptions(screen.getByLabelText('Project'), 'a')
     expect(screen.getByRole('region', { name: 'Rules for app (~/work/app)' })).toBeTruthy()
   })

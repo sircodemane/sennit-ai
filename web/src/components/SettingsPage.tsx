@@ -9,6 +9,7 @@ import { AppearancePicker } from './AppearancePicker.tsx'
 import styles from './SettingsPage.module.css'
 import { cleanRules, GateRulesEditor } from './GateRulesEditor.tsx'
 import { useHealthCheck } from './HealthStrip.tsx'
+import { WorkflowSettingsEditor } from './WorkflowSettings.tsx'
 
 const TOOL_SUGGESTIONS = ['files', 'shell', 'Bash', 'PowerShell', 'WebFetch', 'Edit', 'Write']
 
@@ -191,6 +192,11 @@ export function SettingsPage() {
           overrides={draft.gates.personal}
         />
       )}
+      </section>
+
+      <section className={styles.section}>
+      <h2>Features</h2>
+      <WorkflowSettingsEditor value={draft.workflow} projects={projects} onChange={(workflow) => edit({ ...draft, workflow })} />
       </section>
 
       <section className={styles.section}>
