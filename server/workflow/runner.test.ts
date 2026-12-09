@@ -760,8 +760,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load(failing)
     const { f, clone } = await toImplementer()
     const result = await runner.remove(f.id, { removeClone: true })
+    // Nothing was ever pushed, so no branch in the project folder is promised.
     expect(result.cloneError).toBe(
-      `Sennit deleted the feature but couldn't remove its clone at ${clone.path}. Delete that folder yourself; the branch ${clone.branch} in your project folder is kept. (${osText})`,
+      `Sennit deleted the feature but couldn't remove its clone at ${clone.path}. Delete that folder yourself; nothing from it was pushed to your project folder. (${osText})`,
     )
     expect(runner.get(f.id)).toBeUndefined()
     expect(runner.list().some((x) => x.id === f.id)).toBe(false)
@@ -769,6 +770,40 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(fake.removed.sort()).toEqual(['s1', 's2', 's3'])
     expect(events).toContainEqual({ type: 'feature.removed', featureId: f.id })
     await git.removeClone(clone.path)
+  })
+
+  it('a clone it could not remove after a push names the branch kept in the project folder', async () => {
+    const osText = 'EBUSY: resource busy or locked'
+    const failing: GitOps = { ...git, async removeClone() { throw new Error(osText) } }
+    await runner.shutdown()
+    runner = await load(failing)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f, clone } = await toImplementer()
+    const end = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    const result = await runner.remove(f.id, { removeClone: true })
+    expect(result.cloneError).toBe(
+      `Sennit deleted the feature but couldn't remove its clone at ${clone.path}. Delete that folder yourself; the branch ${clone.branch} in your project folder is kept. (${osText})`,
+    )
+    await git.removeClone(clone.path)
+  })
+
+  it('a stored feature whose push target was never pushed is pushed when Sennit loads it', async () => {
+    const clonePath = path.join(home, 'clones', project.id, 'old')
+    const clone = await git.createClone({ projectPath: repo, gitRoot: repo, clonePath, branch: 'sennit/old' })
+    await commitIn(clone.sessionCwd, 'a.txt')
+    const target = (await run('git', ['rev-parse', 'HEAD'], { cwd: clonePath })).stdout.trim()
+    const now = '2026-12-08T00:00:00Z'
+    const feature = {
+      id: 'stored', projectId: project.id, title: 'Old', slug: 'old', createdAt: now, updatedAt: now,
+      phase: 'done' as const, specVersion: 1, tasksEdited: false, planningSessionIds: [], clone, push: { target },
+    }
+    const store = new FeatureStore(db)
+    await store.create(feature, '')
+    await store.save(feature, [])
+    const again = await load()
+    await waitFor(async () => (await refIn(repo, 'sennit/old')) === target, 'the push on load')
+    await waitFor(() => view('stored', again).push?.pushed === target, 'the push recorded')
   })
 
   it('remove deletes the store folder and the clone, keeps the branch in the project folder', async () => {

@@ -255,8 +255,12 @@ export class WorkflowRunner {
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
     if (cloneError !== undefined) {
+      // With no successful push, the project folder never had the branch: don't promise it.
+      const kept = e.feature.push?.pushed !== undefined
+        ? `the branch ${clone!.branch} in your project folder is kept`
+        : 'nothing from it was pushed to your project folder'
       return {
-        cloneError: `Sennit deleted the feature but couldn't remove its clone at ${clone!.path}. Delete that folder yourself; the branch ${clone!.branch} in your project folder is kept. (${errorText(cloneError)})`,
+        cloneError: `Sennit deleted the feature but couldn't remove its clone at ${clone!.path}. Delete that folder yourself; ${kept}. (${errorText(cloneError)})`,
       }
     }
     return {}

@@ -1055,6 +1055,25 @@ describe('push back', () => {
       expect(r.state).toEqual(s)
     }
   })
+  it('restarted pushes a pending target under auto, in any phase, unless the last push failed', () => {
+    const pushes = (over: Parameters<typeof state>[0], g: Ctx['gates']['pushBack'] = 'auto') =>
+      step(state(over), { type: 'restarted' }, ctx({ gates: pushGates(g) })).effects.filter((x) => x.kind === 'push').length
+    expect(pushes({ phase: 'done', push: { target: 'h2', pushed: 'h1' } })).toBe(1)
+    expect(pushes({ phase: 'done', push: { target: 'h2' } })).toBe(1)
+    expect(pushes({ phase: 'running', paused: { resume: { kind: 'none' } }, push: { target: 'h2' } })).toBe(1)
+    expect(pushes({ phase: 'preparing', setup: { status: 'running', command: 'x', output: '' }, push: { target: 'h2' } })).toBe(1)
+    expect(pushes({ phase: 'done', push: { target: 'h2', pushed: 'h2' } })).toBe(0)
+    expect(pushes({ phase: 'done', push: { target: 'h2', error: 'refused' } })).toBe(0)
+    expect(pushes({ phase: 'done', push: { target: 'h2' } }, 'ask')).toBe(0)
+    expect(pushes({ phase: 'done', push: { target: 'h2' } }, 'off')).toBe(0)
+    expect(pushes({ phase: 'done' })).toBe(0)
+    // The rest of the restart is unchanged.
+    const s = running('s1')
+    s.feature.push = { target: 'h2' }
+    const r = step(s, { type: 'restarted' }, ctx())
+    expect(r.state.feature.paused).toEqual({ resume: { kind: 'message', sessionId: 's1' } })
+    expect(r.effects).toEqual([{ kind: 'push' }])
+  })
   it('the push action works under the ask and off gates', () => {
     for (const g of ['ask', 'off'] as const) {
       const r = step(state({ phase: 'running', push: { target: 'h1' } }), act({ type: 'push' }), ctx({ gates: pushGates(g) }))

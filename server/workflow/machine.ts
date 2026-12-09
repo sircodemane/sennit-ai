@@ -434,6 +434,8 @@ function onRestarted(st: Step): undefined {
     f.blocked = { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' }
     return
   }
+  // A push queued or never run before the restart goes out now, whatever the phase; a failed one waits for Retry push.
+  if (pushPending(f) && f.push?.error === undefined && st.ctx.gates.pushBack === 'auto') st.effects.push({ kind: 'push' })
   if (f.phase === 'planning' || f.phase === 'running') {
     const live = f.live
     if (f.paused || !live) return
