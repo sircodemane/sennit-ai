@@ -53,6 +53,17 @@ describe('FeatureScreen', () => {
     expect(screen.getByText('Task 2 · Export endpoint · implementer')).toBeTruthy()
   })
 
+  it('says a picked session is gone, with a way back to following the feature', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'post').mockResolvedValue(undefined)
+    open({ kind: 'session', sessionId: 'gone' })
+    render(<FeatureScreen />)
+    expect(screen.getByText('This session is gone.')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Follow the feature' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+    expect(useSennit.getState().selectedSessionId).toBe('s1')
+  })
+
   it('says Starting… while the requirements session has not started', () => {
     open({ kind: 'live' }, featureView({ phase: 'requirements' }))
     render(<FeatureScreen />)

@@ -49,6 +49,14 @@ describe('DeleteFeature', () => {
     expect(post).toHaveBeenLastCalledWith('/api/features/f1/delete', { removeWorktree: false })
   })
 
+  it('encodes the feature id in the path', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({})
+    show(featureView({ id: 'a/b' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete feature…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/a%2Fb/delete', { removeWorktree: false })
+  })
+
   it('keeps the confirm closed after Cancel', async () => {
     show(featureView())
     await userEvent.click(screen.getByRole('button', { name: 'Delete feature…' }))

@@ -115,6 +115,14 @@ describe('selecting', () => {
     expect(api.post).toHaveBeenCalledWith('/api/sessions/req/viewed', {})
   })
 
+  it('showFeature closes the narrow panel when the feature changes, and keeps it on the same feature', () => {
+    useSennit.setState({ features: { f1: featureView(), f2: featureView({ id: 'f2' }) }, selectedFeatureId: 'f1', panelOpen: true })
+    showFeature('f1', { kind: 'plan' })
+    expect(useSennit.getState().panelOpen).toBe(true)
+    showFeature('f2', { kind: 'plan' })
+    expect(useSennit.getState().panelOpen).toBe(false)
+  })
+
   it('showFeature with a pane that has no chat clears the chat', () => {
     useSennit.setState({ selectedSessionId: 'x', features: { f1: featureView({ requirementsSessionId: 'req' }) } })
     showFeature('f1', { kind: 'spec' })
@@ -156,7 +164,67 @@ describe('watchFeatureLive', () => {
     expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't2', tab: 'diff' })
   })
 
-  it.each<FeaturePane>([{ kind: 'spec' }, { kind: 'plan' }, { kind: 'task', taskId: 't0', tab: 'review' }])(
+  it('returns to live after a review and opens the next task review', () => {
+    const t1 = task({ id: 't1', status: 'implementing', sessions: [run('i1', 'implementer')] })
+    const t2 = task({ id: 't2', order: 2 })
+    useSennit.setState({ features: { f1: featureView({ live: live('i1'), tasks: [t1, t2] }) } })
+    showFeature('f1')
+    expect(useSennit.getState().selectedSessionId).toBe('i1')
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ tasks: [{ ...t1, status: 'your_review' }, t2] }) })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't1', tab: 'diff' })
+    // Approved (here or in another tab): back to following, on t2's implementer.
+    const t2Running = { ...t2, status: 'implementing' as const, sessions: [run('i2', 'implementer')] }
+    handleServerEvent({
+      type: 'feature.updated',
+      feature: featureView({ live: { ...live('i2'), taskId: 't2' }, tasks: [{ ...t1, status: 'approved' }, t2Running] }),
+    })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+    expect(useSennit.getState().selectedSessionId).toBe('i2')
+    expect(api.post).toHaveBeenCalledWith('/api/sessions/i2/viewed', {})
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ tasks: [{ ...t1, status: 'approved' }, { ...t2Running, status: 'your_review' }] }) })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't2', tab: 'diff' })
+  })
+
+  it('returns to live after Request changes and follows the new implementer', () => {
+    const t1 = task({ id: 't1', status: 'your_review', sessions: [run('i1', 'implementer')] })
+    useSennit.setState({ features: { f1: featureView({ tasks: [t1] }) } })
+    showFeature('f1', { kind: 'task', taskId: 't1', tab: 'diff' })
+    const pass2 = { ...run('i1b', 'implementer'), pass: 2 }
+    handleServerEvent({
+      type: 'feature.updated',
+      feature: featureView({ live: live('i1b'), tasks: [{ ...t1, status: 'implementing', pass: 2, sessions: [...t1.sessions, pass2] }] }),
+    })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+    expect(useSennit.getState().selectedSessionId).toBe('i1b')
+  })
+
+  it('returns to live when a stuck task is dealt with', () => {
+    const t1 = task({ id: 't1', status: 'needs_you', sessions: [run('i1', 'implementer')] })
+    useSennit.setState({ features: { f1: featureView({ tasks: [t1] }) } })
+    showFeature('f1', { kind: 'task', taskId: 't1', tab: 'implementer' })
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ tasks: [{ ...t1, status: 'skipped' }] }) })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+  })
+
+  it('leaves a task pane alone while its task stays out of review', () => {
+    const t0 = task({ id: 't0', status: 'approved', startCommit: 'abc' })
+    const t1 = task({ id: 't1', order: 2, status: 'implementing' })
+    useSennit.setState({ features: { f1: featureView({ live: live('a'), tasks: [t0, t1] }) } })
+    showFeature('f1', { kind: 'task', taskId: 't0', tab: 'diff' })
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ live: live('b'), tasks: [t0, { ...t1, status: 'agent_review' }] }) })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't0', tab: 'diff' })
+    expect(useSennit.getState().selectedSessionId).toBeNull()
+  })
+
+  it('leaves a task pane alone while its task stays in review', () => {
+    const t1 = task({ id: 't1', status: 'your_review' })
+    useSennit.setState({ features: { f1: featureView({ live: live('a'), tasks: [t1] }) } })
+    showFeature('f1', { kind: 'task', taskId: 't1', tab: 'review' })
+    handleServerEvent({ type: 'feature.updated', feature: featureView({ live: live('b'), tasks: [t1], title: 'Renamed' }) })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't1', tab: 'review' })
+  })
+
+  it.each<FeaturePane>([{ kind: 'spec' },{ kind: 'plan' }, { kind: 'task', taskId: 't0', tab: 'review' }])(
     'leaves a $kind pane alone when a review opens',
     (pane) => {
       const tasks = [task({ status: 'agent_review' })]

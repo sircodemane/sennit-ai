@@ -117,6 +117,14 @@ describe('applyServerEvent', () => {
     expect(patch.features?.f2).toBe(s.features.f2)
   })
 
+  it('ignores a feature.updated older than the stored view, and applies an equal one', () => {
+    const s = state({ features: { f1: featureView({ title: 'Now', updatedAt: '2026-01-02T00:00:00Z' }) } })
+    const older = applyServerEvent(s, { type: 'feature.updated', feature: featureView({ title: 'Old', updatedAt: '2026-01-01T00:00:00Z' }) })
+    expect(older).toEqual({})
+    const same = applyServerEvent(s, { type: 'feature.updated', feature: featureView({ title: 'Same', updatedAt: '2026-01-02T00:00:00Z' }) })
+    expect(same.features?.f1?.title).toBe('Same')
+  })
+
   it('clears the selection and chat when the selected feature is removed', () => {
     const s = state({ features: { f1: featureView() }, selectedFeatureId: 'f1', selectedSessionId: 'a', featurePane: { kind: 'plan' } })
     const patch = applyServerEvent(s, { type: 'feature.removed', featureId: 'f1' })

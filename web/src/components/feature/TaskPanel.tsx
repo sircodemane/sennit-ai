@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
-import { showFeature, useFeatureAct } from '../../featureActions.ts'
+import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
 import { REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
 import { displayPath } from '../../format.ts'
 import { useSennit } from '../../store.ts'
@@ -43,10 +43,10 @@ function TopLinks({ feature }: { feature: FeatureView }) {
   return (
     <div className={styles.links}>
       {feature.specVersion > 0 && (
-        <button type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'spec' })}>Spec</button>
+        <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'spec' })}>Spec</button>
       )}
       {feature.tasks.length > 0 && (
-        <button type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'plan' })}>Plan</button>
+        <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'plan' })}>Plan</button>
       )}
       {feature.worktree && <Chip mono>{feature.worktree.branch}</Chip>}
       <span className={styles.muted}>{`Review: ${TASK_REVIEW_LABEL[feature.gates.taskReview]}`}</span>
@@ -184,7 +184,7 @@ function TaskList({ feature }: { feature: FeatureView }) {
 function ChatLinks({ feature }: { feature: FeatureView }) {
   const planner = feature.planningSessionIds[feature.planningSessionIds.length - 1]
   if (!feature.requirementsSessionId && !planner) return null
-  const open = (sessionId: string) => showFeature(feature.id, { kind: 'session', sessionId })
+  const open = (sessionId: string) => openFromPanel(feature.id, { kind: 'session', sessionId })
   return (
     <div className={styles.links}>
       {feature.requirementsSessionId && (

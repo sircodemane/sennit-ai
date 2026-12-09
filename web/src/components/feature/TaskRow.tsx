@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import type { FeatureView, Task, TaskStatus } from '../../../../shared/workflow.ts'
 import type { SessionState } from '../../../../shared/types.ts'
-import { showFeature, useFeatureAct } from '../../featureActions.ts'
+import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
 import { currentTask, REASON_LABEL, reviewLine, sessionLinkLabel, TASK_STATUS_LABEL } from '../../featureLabels.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Chip } from '../../ui/Chip.tsx'
@@ -56,12 +56,12 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
       {(task.sessions.length > 0 || task.startCommit !== undefined) && (
         <div className={styles.links}>
           {task.sessions.map((s) => (
-            <button key={s.sessionId} type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'session', sessionId: s.sessionId })}>
+            <button key={s.sessionId} type="button" className={styles.link} onClick={() => openFromPanel(feature.id, s.sessionId === liveId ? { kind: 'live' } : { kind: 'session', sessionId: s.sessionId })}>
               {sessionLinkLabel(s)}{s.sessionId === liveId ? ' ●' : ''}
             </button>
           ))}
           {task.startCommit !== undefined && (
-            <button type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'task', taskId: task.id, tab: 'diff' })}>
+            <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'task', taskId: task.id, tab: 'diff' })}>
               Diff
             </button>
           )}

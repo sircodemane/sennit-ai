@@ -15,11 +15,10 @@ function kindLabel(a: Attention): string {
 export function FeatureCard({ feature, attention }: { feature: FeatureView; attention: Attention }) {
   const task = feature.tasks.find((t) => t.id === attention.taskId)
   const open = () => {
-    const pane = attention.kind === 'task_review' && attention.taskId !== undefined
-      ? ({ kind: 'task', taskId: attention.taskId, tab: 'diff' } as const)
-      : ({ kind: 'live' } as const)
-    showFeature(feature.id, pane)
-    useSennit.setState({ panelOpen: true })
+    // A task review opens on its diff, with the narrow panel closed so the diff shows; the rest are answered in the panel.
+    const review = attention.kind === 'task_review' && attention.taskId !== undefined
+    showFeature(feature.id, review ? { kind: 'task', taskId: attention.taskId!, tab: 'diff' } : { kind: 'live' })
+    useSennit.setState({ panelOpen: !review })
   }
   return (
     <div className={styles.card} data-feature-card={feature.id} data-kind={attention.kind}>

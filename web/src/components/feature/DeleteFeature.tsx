@@ -26,7 +26,7 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
     setBusy(true)
     setError(null)
     try {
-      const res = await api.post<{ worktreeError?: string } | undefined>(`/api/features/${feature.id}/delete`, {
+      const res = await api.post<{ worktreeError?: string } | undefined>(`/api/features/${encodeURIComponent(feature.id)}/delete`, {
         removeWorktree: worktree !== undefined && removeWorktree,
       })
       // The feature is gone (its removal event clears the selection); only the leftover worktree needs saying.

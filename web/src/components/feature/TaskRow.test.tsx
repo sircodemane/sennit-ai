@@ -55,8 +55,19 @@ describe('TaskRow', () => {
     expect(screen.getByRole('button', { name: 'implementer' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'review 1' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'fixer 1' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'review 1' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'b' })
+    // The live one goes back to following the feature.
     await userEvent.click(screen.getByRole('button', { name: 'review 2 ●' }))
-    expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'd' })
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+    expect(useSennit.getState().selectedSessionId).toBe('d')
+  })
+
+  it('closes the narrow overlay when a link changes the pane', async () => {
+    show(task({ id: 't1', status: 'implementing', startCommit: 'abc' }))
+    useSennit.setState({ panelOpen: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Diff' }))
+    expect(useSennit.getState().panelOpen).toBe(false)
   })
 
   it('shows the agent review line', () => {

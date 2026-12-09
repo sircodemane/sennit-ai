@@ -58,10 +58,19 @@ export function FeatureLeft({ feature }: { feature: FeatureView }) {
   const pane = useSennit((s) => s.featurePane)
   const chat = chatSessionFor(feature, pane)
   const tag = useSennit((s) => (chat ? s.sessions[chat]?.workflow : undefined))
+  const gone = useSennit((s) => pane.kind === 'session' && !(pane.sessionId in s.sessions))
 
   switch (pane.kind) {
     case 'live':
     case 'session':
+      if (gone) {
+        return (
+          <div className={styles.status}>
+            <p>This session is gone.</p>
+            <Button onClick={() => showFeature(feature.id)}>Follow the feature</Button>
+          </div>
+        )
+      }
       if (chat === undefined) return <div className={styles.status}>Starting…</div>
       return (
         <Conversation heading={sessionHeading(feature, tag, chat === feature.live?.sessionId)}>

@@ -83,8 +83,12 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         ...(featureGone ? { selectedFeatureId: null, featurePane: { kind: 'live' } } : {}),
       }
     }
-    case 'feature.updated':
+    case 'feature.updated': {
+      // A late reply to an action can arrive after newer state from the stream: never step back in time.
+      const stored = state.features[e.feature.id]
+      if (stored && Date.parse(e.feature.updatedAt) < Date.parse(stored.updatedAt)) return {}
       return { features: { ...state.features, [e.feature.id]: e.feature } }
+    }
     case 'feature.removed':
       return {
         features: without(state.features, e.featureId),

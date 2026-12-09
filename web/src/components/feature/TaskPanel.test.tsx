@@ -239,4 +239,15 @@ describe('TaskPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Planning chat' }))
     expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'p2' })
   })
+
+  it('closes the narrow overlay when a link changes the pane', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'post').mockResolvedValue(undefined)
+    show(featureView({ tasks: [task()], requirementsSessionId: 'r1' }))
+    for (const name of ['Spec', 'Plan', 'Requirements chat']) {
+      useSennit.setState({ panelOpen: true })
+      await userEvent.click(screen.getByRole('button', { name }))
+      expect(useSennit.getState().panelOpen).toBe(false)
+    }
+  })
 })

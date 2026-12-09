@@ -37,6 +37,14 @@ describe('FeatureCard', () => {
     expect(screen.getByText('2 · Export endpoint')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't2', tab: 'diff' })
+    // The diff comes first: the narrow overlay stays closed.
+    expect(useSennit.getState().panelOpen).toBe(false)
+  })
+
+  it('opens the panel for a task that needs you', async () => {
+    show(featureView({ tasks: [task({ status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'x' } as never })] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(useSennit.getState().panelOpen).toBe(true)
   })
 
   it('shows the reason a feature needs you', () => {
