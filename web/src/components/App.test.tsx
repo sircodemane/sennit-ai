@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App.tsx'
 import * as api from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
+import { featureView } from '../test/features.ts'
 import type { Health } from '../../../shared/types.ts'
 
 const okHealth: Health = { claude: { status: 'ok', message: 'fine' }, account: null, store: { path: 'p', writable: true } }
@@ -90,6 +91,14 @@ describe('App', () => {
     expect(screen.getByRole('complementary', { name: 'Streams' })).toBeTruthy()
     expect(screen.queryByRole('main', { name: 'Conversation' })).toBeNull()
     expect(screen.queryByRole('complementary', { name: 'Needs you' })).toBeNull()
+  })
+
+  it('shows the feature view when a feature is selected', () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    useSennit.setState({ features: { f1: featureView({ phase: 'requirements', requirementsSessionId: 's1' }) }, selectedFeatureId: 'f1', selectedSessionId: 's1' })
+    render(<App />)
+    const feature = screen.getByRole('region', { name: 'Feature' })
+    expect(within(feature).getByRole('main', { name: 'Conversation' })).toBeTruthy()
   })
 
   it('shows a read-only store warning', () => {

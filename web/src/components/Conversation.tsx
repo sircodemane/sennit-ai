@@ -106,7 +106,7 @@ function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem
 }
 
 /** The middle region: header, the virtualised timeline, and a slot (children) under it for the composer. */
-export function Conversation({ children }: { children?: ReactNode }) {
+export function Conversation({ children, heading }: { children?: ReactNode; heading?: string }) {
   const id = useSennit((s) => s.selectedSessionId)
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
   const models = useSennit((s) => s.settings?.cache.models ?? null)
@@ -127,7 +127,7 @@ export function Conversation({ children }: { children?: ReactNode }) {
   return (
     <main className={styles.conversation} aria-label="Conversation">
       <div className={styles.header}>
-        <div className={styles.title}>{session.title}</div>
+        <div className={styles.title}>{heading ?? session.title}</div>
         <div className={styles.chips}>
           <Chip>{modelLabel(session.model, models)}</Chip>
           <Chip>{effortLabel(session.effort)}</Chip>

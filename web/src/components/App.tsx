@@ -6,6 +6,7 @@ import { Logo } from '../ui/Logo.tsx'
 import styles from './App.module.css'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
+import { FeatureScreen } from './feature/FeatureScreen.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
@@ -26,6 +27,7 @@ export function App() {
   const connection = useSennit((s) => s.connection)
   const stopped = useSennit((s) => s.stopped)
   const view = useSennit((s) => s.view)
+  const selectedFeatureId = useSennit((s) => s.selectedFeatureId)
   useAttention()
   useAppearance()
 
@@ -45,9 +47,16 @@ export function App() {
           <SettingsPage />
         ) : (
           <>
-            <Conversation>
-              <Composer />
-            </Conversation>
+            <div className={styles.middle}>
+              {/* The notice strip goes here. */}
+              {selectedFeatureId !== null ? (
+                <FeatureScreen />
+              ) : (
+                <Conversation>
+                  <Composer />
+                </Conversation>
+              )}
+            </div>
             <Inbox />
           </>
         )}

@@ -1,0 +1,106 @@
+/* The container the narrow rule measures: the middle column, not the window. */
+.feature {
+  container-type: inline-size;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  height: 100%;
+}
+
+.left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.panel {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--space-4);
+  background: var(--surface);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--muted);
+}
+
+.errorText {
+  color: var(--need);
+  margin: 0;
+}
+
+/* The spec and the plan: a document in the same centred column as the chat. */
+.doc {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  max-width: var(--column-max);
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-5);
+  box-sizing: border-box;
+}
+
+.docTitle {
+  margin: 0 0 var(--space-3);
+  font-size: 16.5px;
+  font-weight: 650;
+}
+
+/* Wide: the panel is always beside the chat, so there is nothing to open. */
+@container (min-width: 1040px) {
+  .bar {
+    display: none;
+  }
+}
+
+@container (max-width: 1039px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel {
+    display: none;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(380px, 100%);
+    z-index: 2;
+    box-shadow: 0 0 16px rgb(0 0 0 / 0.25);
+  }
+  .panel[data-open='true'] {
+    display: block;
+  }
+}
