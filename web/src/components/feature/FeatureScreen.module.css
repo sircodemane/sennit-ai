@@ -1,15 +1,20 @@
 /* The container the narrow rule measures: the middle column, not the window. */
 .feature {
   container-type: inline-size;
-  position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
+  background: var(--bg);
 }
 
+/* The narrow overlay is placed against the split, so it starts below the Tasks bar. */
 .split {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 380px;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
 }
 
 .left {

@@ -11,13 +11,14 @@ export function FeatureScreen() {
   if (!feature) return null
   return (
     <section className={styles.feature} aria-label="Feature">
+      {/* Above the split, so the narrow overlay opens below it and Tasks can always close it again. */}
+      <div className={styles.bar}>
+        <Button aria-expanded={panelOpen} onClick={() => useSennit.setState({ panelOpen: !panelOpen })}>
+          Tasks
+        </Button>
+      </div>
       <div className={styles.split}>
         <div className={styles.left}>
-          <div className={styles.bar}>
-            <Button aria-expanded={panelOpen} onClick={() => useSennit.setState({ panelOpen: !panelOpen })}>
-              Tasks
-            </Button>
-          </div>
           <FeatureLeft key={feature.id} feature={feature} />
         </div>
         {/* Keyed so a draft, an open editor or a pending question never carries over to another feature. */}
