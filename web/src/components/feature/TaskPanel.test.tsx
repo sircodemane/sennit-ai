@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../api.ts'
 import { initialState, useSennit } from '../../store.ts'
 import { featureView, task } from '../../test/features.ts'
+import { DEFAULT_WORKFLOW_GATES } from '../../../../shared/workflow.ts'
 import type { FeatureView } from '../../../../shared/workflow.ts'
 import { TaskPanel } from './TaskPanel.tsx'
 
@@ -170,6 +171,44 @@ describe('TaskPanel', () => {
     }))
     expect(screen.getByText('Branch sennit/export-csv has all 3 tasks approved.')).toBeTruthy()
     expect(screen.getByText('/w/export-csv')).toBeTruthy()
+  })
+
+  const clone = { branch: 'sennit/export-csv', path: '/w/export-csv', sessionCwd: '/w/export-csv', baseCommit: 'abc' }
+
+  it('says the work is in the project folder when nothing is pending', () => {
+    show(featureView({ clone, push: { target: 'c1', pushed: 'c1' } }))
+    expect(screen.getByText('In your project folder')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Push to project folder' })).toBeNull()
+  })
+
+  it('offers the push button when a push is pending under ask, and posts push', async () => {
+    const post = posted()
+    show(featureView({ clone, gates: { ...DEFAULT_WORKFLOW_GATES, pushBack: 'ask' }, push: { target: 'c2', pushed: 'c1' } }))
+    expect(screen.getByText('Not in your project folder yet')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Push to project folder' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'push' })
+  })
+
+  it('shows pushing under auto, and the error with the button after a failure', () => {
+    show(featureView({ clone, push: { target: 'c2' } }))
+    expect(screen.getByText('Pushing to your project folder…')).toBeTruthy()
+    cleanup()
+    show(featureView({ clone, push: { target: 'c2', error: 'Checkout is busy.' } }))
+    expect(screen.getByText('Not in your project folder yet')).toBeTruthy()
+    expect(screen.getByText('Checkout is busy.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Push to project folder' })).toBeTruthy()
+  })
+
+  it('warns when done with a push still pending', () => {
+    show(featureView({ phase: 'done', clone, push: { target: 'c2' }, tasks: [task({ status: 'approved' })] }))
+    expect(screen.getByText('Branch sennit/export-csv has all 1 tasks approved.')).toBeTruthy()
+    expect(screen.getByText("The latest approved work is only in Sennit's clone so far.")).toBeTruthy()
+  })
+
+  it('offers no Retry for a feature started in a worktree', () => {
+    show(featureView({ phase: 'preparing', blocked: { reason: 'started_in_worktree', detail: 'x', retry: 'setup' } }))
+    expect(screen.getByText('Needs you: started in a worktree')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
   it('lists the tasks by order', () => {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ProjectInfo } from '../../../shared/types.ts'
-import type { PlanReviewGate, ProjectWorkflowSettings, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
-import { PLAN_REVIEW_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
+import type { PlanReviewGate, ProjectWorkflowSettings, PushBackGate, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
+import { PLAN_REVIEW_LABEL, PUSH_BACK_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
 import { displayPath } from '../format.ts'
 import { useSennit } from '../store.ts'
 import styles from './SettingsPage.module.css'
@@ -57,6 +57,14 @@ export function WorkflowSettingsEditor({ value, projects, onChange }: {
           ))}
         </select>
       </label>
+      <label className={styles.field}>
+        Push approved work to your project folder
+        <select value={value.gates.pushBack} onChange={(e) => setGate('pushBack', e.target.value as PushBackGate)}>
+          {(Object.keys(PUSH_BACK_LABEL) as PushBackGate[]).map((g) => (
+            <option key={g} value={g}>{PUSH_BACK_LABEL[g]}</option>
+          ))}
+        </select>
+      </label>
       <p className={styles.muted}>Changes apply to running features from their next step.</p>
       <h3>Per project</h3>
       <label className={styles.field}>
@@ -95,6 +103,18 @@ export function WorkflowSettingsEditor({ value, projects, onChange }: {
             </select>
           </label>
           <label className={styles.field}>
+            {`Push approved work to your project folder for ${project.name}`}
+            <select
+              value={entry?.gates?.pushBack ?? USE_MINE}
+              onChange={(e) => setProjectGate(project.id, 'pushBack', e.target.value === USE_MINE ? undefined : (e.target.value as PushBackGate))}
+            >
+              <option value={USE_MINE}>Use my setting ({PUSH_BACK_LABEL[mine.pushBack]})</option>
+              {(Object.keys(PUSH_BACK_LABEL) as PushBackGate[]).map((g) => (
+                <option key={g} value={g}>{PUSH_BACK_LABEL[g]}</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
             Setup command
             <input
               value={entry?.setupCommand ?? ''}
@@ -102,7 +122,7 @@ export function WorkflowSettingsEditor({ value, projects, onChange }: {
               onChange={(e) => setProject(project.id, { ...entry, setupCommand: e.target.value === '' ? undefined : e.target.value })}
             />
           </label>
-          <p className={styles.muted}>Runs once in each new feature worktree.</p>
+          <p className={styles.muted}>Runs once in each new feature clone.</p>
         </>
       )}
     </>

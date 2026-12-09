@@ -9,7 +9,7 @@ import { initialState, useSennit } from '../store.ts'
 import { WorkflowSettingsEditor } from './WorkflowSettings.tsx'
 
 const projects: ProjectInfo[] = [{ id: 'p1', name: 'Alpha', path: '/a' }]
-const base = (): WorkflowSettings => ({ gates: { planReview: 'ask', taskReview: 'agent_then_human' }, projects: {} })
+const base = (): WorkflowSettings => ({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }, projects: {} })
 
 beforeEach(() => useSennit.setState({ ...initialState }))
 afterEach(() => {
@@ -38,7 +38,19 @@ describe('WorkflowSettingsEditor', () => {
     const spy = vi.fn()
     render(<Harness initial={base()} spy={spy} />)
     await userEvent.selectOptions(screen.getByLabelText('Task review'), 'Agent only')
-    expect(last(spy).gates).toEqual({ planReview: 'ask', taskReview: 'agent' })
+    expect(last(spy).gates).toEqual({ planReview: 'ask', taskReview: 'agent', pushBack: 'auto' })
+  })
+
+  it('sets the push-back gate, globally and per project', async () => {
+    const spy = vi.fn()
+    render(<Harness initial={base()} spy={spy} />)
+    await userEvent.selectOptions(screen.getByLabelText('Push approved work to your project folder'), 'Ask me first')
+    expect(last(spy).gates.pushBack).toBe('ask')
+    await userEvent.selectOptions(screen.getByLabelText('Project for features'), 'p1')
+    expect(screen.getByRole('option', { name: 'Use my setting (Ask me first)' })).toBeTruthy()
+    await userEvent.selectOptions(screen.getByLabelText('Push approved work to your project folder for Alpha'), 'Never')
+    expect(last(spy).projects.p1.gates?.pushBack).toBe('off')
+    expect(screen.getByText('Runs once in each new feature clone.')).toBeTruthy()
   })
 
   it('sets a project plan review and removes the key and the empty entry again', async () => {

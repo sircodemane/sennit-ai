@@ -18,7 +18,7 @@ describe('label tables', () => {
     })
     expect(REASON_LABEL).toEqual({
       review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
-      stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
+      stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', started_in_worktree: 'started in a worktree',
     })
     expect(TASK_REVIEW_LABEL).toEqual({ off: 'No review', agent: 'Agent only', human: 'You only', agent_then_human: 'Agent, then you' })
     expect(PLAN_REVIEW_LABEL).toEqual({ ask: 'Ask me', auto: 'Go straight on' })
@@ -45,7 +45,7 @@ describe('featureLine', () => {
     expect(featureLine(featureView({ phase: 'requirements' }))).toBe('requirements')
     expect(featureLine(featureView({ phase: 'planning' }))).toBe('planning')
     expect(featureLine(featureView({ phase: 'plan_review' }))).toBe('plan review')
-    expect(featureLine(featureView({ phase: 'preparing' }))).toBe('preparing worktree')
+    expect(featureLine(featureView({ phase: 'preparing' }))).toBe('preparing clone')
     expect(featureLine(featureView({ phase: 'preparing', setup: { status: 'running', command: 'x', output: '' } }))).toBe('running setup')
   })
   it('shows the current task while running', () => {

@@ -1,6 +1,6 @@
 import { featureAttention } from '../../shared/workflow.ts'
 import type {
-  Attention, FeaturePhase, FeatureView, NeedsYouReason, PlanReviewGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
+  Attention, FeaturePhase, FeatureView, NeedsYouReason, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
 
@@ -12,12 +12,15 @@ export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
 export const REASON_LABEL: Record<NeedsYouReason, string> = {
   review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
   stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
+  started_in_worktree: 'started in a worktree',
 }
 
 export const TASK_REVIEW_LABEL: Record<TaskReviewGate, string> = {
   off: 'No review', agent: 'Agent only', human: 'You only', agent_then_human: 'Agent, then you',
 }
 export const PLAN_REVIEW_LABEL: Record<PlanReviewGate, string> = { ask: 'Ask me', auto: 'Go straight on' }
+
+export const PUSH_BACK_LABEL: Record<PushBackGate, string> = { auto: 'Automatically', ask: 'Ask me first', off: 'Never' }
 
 export const STAGES = ['Requirements', 'Planning', 'Running', 'Testing', 'Finalize']
 
@@ -41,7 +44,7 @@ function phaseLine(f: FeatureView): string {
     case 'requirements': return 'requirements'
     case 'planning': return 'planning'
     case 'plan_review': return 'plan review'
-    case 'preparing': return f.setup?.status === 'running' ? 'running setup' : 'preparing worktree'
+    case 'preparing': return f.setup?.status === 'running' ? 'running setup' : 'preparing clone'
     case 'running': {
       const t = currentTask(f)
       return t ? `task ${taskNumber(f, t.id)}/${f.tasks.length} · ${TASK_STATUS_LABEL[t.status]}` : 'running'

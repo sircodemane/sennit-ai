@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { featureAttention } from '../../../../shared/workflow.ts'
+import { DEFAULT_WORKFLOW_GATES, featureAttention } from '../../../../shared/workflow.ts'
 import type { FeatureView } from '../../../../shared/workflow.ts'
 import { initialState, useSennit } from '../../store.ts'
 import { featureView, task } from '../../test/features.ts'
@@ -45,6 +45,20 @@ describe('FeatureCard', () => {
     show(featureView({ tasks: [task({ status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'x' } as never })] }))
     await userEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(useSennit.getState().panelOpen).toBe(true)
+  })
+
+  it('shows a failed push with its error and opens the feature', async () => {
+    show(featureView({ push: { target: 'c2', pushed: 'c1', error: 'Your checkout has changes.' }, clone: { branch: 'sennit/export-csv', path: '/c', sessionCwd: '/c', baseCommit: 'a' } }))
+    expect(screen.getByText('push failed')).toBeTruthy()
+    expect(screen.getByText('Your checkout has changes.')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'live' })
+  })
+
+  it('shows work ready to push under the ask gate', () => {
+    show(featureView({ gates: { ...DEFAULT_WORKFLOW_GATES, pushBack: 'ask' }, push: { target: 'c2' }, clone: { branch: 'sennit/export-csv', path: '/c', sessionCwd: '/c', baseCommit: 'a' } }))
+    expect(screen.getByText('ready to push')).toBeTruthy()
+    expect(screen.getByText('Approved work for sennit/export-csv is waiting to go to your project folder.')).toBeTruthy()
   })
 
   it('shows the reason a feature needs you', () => {

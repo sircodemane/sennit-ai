@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { pushPending } from '../../../../shared/workflow.ts'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
 import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
 import { REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
@@ -48,8 +49,27 @@ function TopLinks({ feature }: { feature: FeatureView }) {
       {feature.tasks.length > 0 && (
         <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'plan' })}>Plan</button>
       )}
-      {feature.worktree && <Chip mono>{feature.worktree.branch}</Chip>}
+      {(feature.clone ?? feature.worktree) && <Chip mono>{(feature.clone ?? feature.worktree)!.branch}</Chip>}
       <span className={styles.muted}>{`Review: ${TASK_REVIEW_LABEL[feature.gates.taskReview]}`}</span>
+    </div>
+  )
+}
+
+/** Whether the approved work has reached the person's project folder, with a way to push it when it hasn't. */
+function PushStatus({ feature }: { feature: FeatureView }) {
+  const { act, busy, error } = useFeatureAct(feature.id)
+  if (!feature.clone) return null
+  if (!pushPending(feature)) return <p className={styles.muted}>In your project folder</p>
+  const pushFailure = feature.push?.error
+  if (feature.gates.pushBack === 'auto' && pushFailure === undefined) return <p className={styles.line}>Pushing to your project folder…</p>
+  return (
+    <div className={styles.section}>
+      <p className={styles.line}>Not in your project folder yet</p>
+      {pushFailure !== undefined && <p className={styles.detail}>{pushFailure}</p>}
+      <div className={styles.actions}>
+        <Button variant="primary" disabled={busy} onClick={() => void act({ type: 'push' })}>Push to project folder</Button>
+      </div>
+      {error && <p className={styles.error} role="alert">{error}</p>}
     </div>
   )
 }
@@ -105,10 +125,10 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
       <Button key="pause" disabled={busy} onClick={() => void act({ type: 'pause' })}>Pause</Button>
     ),
     paused && <Button key="resume" variant="primary" disabled={busy} onClick={() => void act({ type: 'resume' })}>Resume</Button>,
-    blocked && (phase === 'preparing' || phase === 'planning') && (
+    blocked && blocked.reason !== 'started_in_worktree' && (phase === 'preparing' || phase === 'planning') && (
       <Button key="retry" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry</Button>
     ),
-    blocked && phase === 'preparing' && blocked.retry === 'setup' && (
+    blocked && blocked.reason !== 'started_in_worktree' && phase === 'preparing' && blocked.retry === 'setup' && (
       <Button key="continue" disabled={busy} onClick={() => void act({ type: 'continue_anyway' })}>Continue anyway</Button>
     ),
     blocked?.reason === 'stopped_without_finishing' && (
@@ -116,6 +136,7 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
     ),
   ].filter(Boolean)
 
+  const location = feature.clone ?? feature.worktree
   const done = phase === 'done' ? feature.tasks : undefined
   const skipped = done?.filter((t) => t.status === 'skipped').length ?? 0
 
@@ -129,14 +150,15 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
         </div>
       )}
       {feature.setup && <Setup setup={feature.setup} />}
-      {done && feature.worktree && (
+      {done && location && (
         <div>
           <p className={styles.line}>
             {skipped === 0
-              ? `Branch ${feature.worktree.branch} has all ${done.length} tasks approved.`
-              : `Branch ${feature.worktree.branch} has all ${done.length} tasks done (${skipped} skipped).`}
+              ? `Branch ${location.branch} has all ${done.length} tasks approved.`
+              : `Branch ${location.branch} has all ${done.length} tasks done (${skipped} skipped).`}
           </p>
-          <p className={`${styles.muted} ${styles.mono}`} title={feature.worktree.path}>{displayPath(feature.worktree.path, homeDir)}</p>
+          <p className={`${styles.muted} ${styles.mono}`} title={location.path}>{displayPath(location.path, homeDir)}</p>
+          {pushPending(feature) && <p className={styles.muted}>The latest approved work is only in Sennit&apos;s clone so far.</p>}
         </div>
       )}
       {asking && (
@@ -204,6 +226,7 @@ export function TaskPanel({ feature }: { feature: FeatureView }) {
         <h2 className={screenStyles.panelTitle}>{feature.title}</h2>
         <Stages feature={feature} />
         <TopLinks feature={feature} />
+        <PushStatus feature={feature} />
         <FeatureActions feature={feature} />
         <TaskList feature={feature} />
         <ChatLinks feature={feature} />

@@ -5,7 +5,8 @@ import { useSennit } from '../../store.ts'
 import { Button } from '../../ui/Button.tsx'
 import styles from '../DecisionCard.module.css'
 
-function kindLabel(a: Attention): string {
+function kindLabel(f: FeatureView, a: Attention): string {
+  if (a.kind === 'push') return f.push?.error !== undefined ? 'push failed' : 'ready to push'
   if (a.kind === 'plan_review') return 'Plan review'
   if (a.kind === 'task_review') return 'Task review'
   return a.reason ? `Needs you: ${REASON_LABEL[a.reason]}` : 'Needs you'
@@ -22,9 +23,14 @@ export function FeatureCard({ feature, attention }: { feature: FeatureView; atte
   }
   return (
     <div className={styles.card} data-feature-card={feature.id} data-kind={attention.kind}>
-      <div className={styles.kind}>{kindLabel(attention)}</div>
+      <div className={styles.kind}>{kindLabel(feature, attention)}</div>
       <div className={styles.head}>{feature.title}</div>
       {task && <div className={styles.note}>{`${taskNumber(feature, task.id)} · ${task.title}`}</div>}
+      {attention.kind === 'push' && (
+        <div className={styles.note}>
+          {feature.push?.error ?? `Approved work for ${feature.clone?.branch ?? feature.worktree?.branch ?? feature.title} is waiting to go to your project folder.`}
+        </div>
+      )}
       <div className={styles.btns}>
         <Button variant="primary" onClick={open}>
           Open
