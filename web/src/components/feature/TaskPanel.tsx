@@ -1,0 +1,193 @@
+import { useState } from 'react'
+import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
+import { showFeature, useFeatureAct } from '../../featureActions.ts'
+import { REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
+import { displayPath } from '../../format.ts'
+import { useSennit } from '../../store.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Chip } from '../../ui/Chip.tsx'
+import screenStyles from './FeatureScreen.module.css'
+import styles from './TaskPanel.module.css'
+import { TaskRow } from './TaskRow.tsx'
+
+/** The stages that exist today; the rest are shown greyed. */
+const BUILT_STAGES = 3
+
+function Stages({ feature }: { feature: FeatureView }) {
+  const now = feature.phase === 'done' ? BUILT_STAGES : stageIndex(feature.phase)
+  return (
+    <ol className={styles.stages} aria-label="Stages">
+      {STAGES.map((name, i) => {
+        const later = i >= BUILT_STAGES
+        const state = later ? 'later' : i < now ? 'done' : i === now ? 'now' : 'later'
+        return (
+          <li
+            key={name}
+            className={styles.stage}
+            data-state={state}
+            data-coming={later || undefined}
+            aria-current={state === 'now' ? 'step' : undefined}
+            title={later ? 'Coming later' : undefined}
+          >
+            {name}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function TopLinks({ feature }: { feature: FeatureView }) {
+  return (
+    <div className={styles.links}>
+      {feature.specVersion > 0 && (
+        <button type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'spec' })}>Spec</button>
+      )}
+      {feature.tasks.length > 0 && (
+        <button type="button" className={styles.link} onClick={() => showFeature(feature.id, { kind: 'plan' })}>Plan</button>
+      )}
+      {feature.worktree && <Chip mono>{feature.worktree.branch}</Chip>}
+      <span className={styles.muted}>{`Review: ${TASK_REVIEW_LABEL[feature.gates.taskReview]}`}</span>
+    </div>
+  )
+}
+
+const SETUP_STATUS: Record<SetupRecord['status'], string> = { running: 'running…', ok: 'done', failed: 'failed' }
+
+function Setup({ setup }: { setup: SetupRecord }) {
+  return (
+    <div className={styles.setup}>
+      <p className={styles.line}>
+        <span className={styles.mono}>{`Setup: ${setup.command}`}</span> <Chip>{SETUP_STATUS[setup.status]}</Chip>
+      </p>
+      {setup.output !== '' && (
+        <details>
+          <summary className={styles.muted}>Output</summary>
+          <pre className={styles.output}>{setup.output}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** What you can do with the feature as a whole now. Only offers what the server accepts in this state. */
+function FeatureActions({ feature }: { feature: FeatureView }) {
+  const { act, busy, error } = useFeatureAct(feature.id)
+  const homeDir = useSennit((s) => s.homeDir)
+  const [confirmReplan, setConfirmReplan] = useState(false)
+  const { phase, blocked, paused } = feature
+  const planningOrReview = phase === 'planning' || phase === 'plan_review'
+
+  const replan = () => {
+    if (feature.tasksEdited) setConfirmReplan(true)
+    else void act({ type: 'replan' })
+  }
+  const replace = async () => {
+    if (await act({ type: 'replan', confirmReplace: true })) setConfirmReplan(false)
+  }
+
+  const buttons = [
+    phase === 'requirements' && (
+      <Button key="plan" variant="primary" disabled={busy || feature.specVersion === 0} onClick={() => void act({ type: 'plan_it' })}>
+        Plan it
+      </Button>
+    ),
+    planningOrReview && !confirmReplan && <Button key="replan" disabled={busy} onClick={replan}>Re-plan</Button>,
+    planningOrReview && (
+      <Button key="back" disabled={busy} onClick={() => void act({ type: 'back_to_requirements' })}>Back to requirements</Button>
+    ),
+    (phase === 'planning' || phase === 'running') && !paused && (
+      <Button key="pause" disabled={busy} onClick={() => void act({ type: 'pause' })}>Pause</Button>
+    ),
+    paused && <Button key="resume" variant="primary" disabled={busy} onClick={() => void act({ type: 'resume' })}>Resume</Button>,
+    blocked && (phase === 'preparing' || phase === 'planning') && (
+      <Button key="retry" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry</Button>
+    ),
+    blocked && phase === 'preparing' && blocked.retry === 'setup' && (
+      <Button key="continue" disabled={busy} onClick={() => void act({ type: 'continue_anyway' })}>Continue anyway</Button>
+    ),
+    blocked?.reason === 'stopped_without_finishing' && (
+      <Button key="nudge" disabled={busy} onClick={() => void act({ type: 'nudge' })}>Nudge</Button>
+    ),
+  ].filter(Boolean)
+
+  const done = phase === 'done' ? feature.tasks : undefined
+  const skipped = done?.filter((t) => t.status === 'skipped').length ?? 0
+
+  return (
+    <div className={styles.section}>
+      {paused && <p className={styles.line}>Paused</p>}
+      {blocked && (
+        <div className={styles.need}>
+          <p className={styles.line}>{`Needs you: ${REASON_LABEL[blocked.reason]}`}</p>
+          {blocked.detail && <p className={styles.detail}>{blocked.detail}</p>}
+        </div>
+      )}
+      {feature.setup && <Setup setup={feature.setup} />}
+      {done && feature.worktree && (
+        <div>
+          <p className={styles.line}>
+            {skipped === 0
+              ? `Branch ${feature.worktree.branch} has all ${done.length} tasks approved.`
+              : `Branch ${feature.worktree.branch} has all ${done.length} tasks done (${skipped} skipped).`}
+          </p>
+          <p className={`${styles.muted} ${styles.mono}`} title={feature.worktree.path}>{displayPath(feature.worktree.path, homeDir)}</p>
+        </div>
+      )}
+      {confirmReplan && (
+        <div className={styles.confirm}>
+          <p className={styles.line}>You've edited the tasks. Replace them with a new plan?</p>
+          <div className={styles.actions}>
+            <Button variant="primary" disabled={busy} onClick={() => void replace()}>Replace</Button>
+            <Button disabled={busy} onClick={() => setConfirmReplan(false)}>Keep mine</Button>
+          </div>
+        </div>
+      )}
+      {buttons.length > 0 && <div className={styles.actions}>{buttons}</div>}
+      {phase === 'requirements' && feature.specVersion === 0 && <p className={styles.muted}>Claude saves a spec first</p>}
+      {error && <p className={styles.error} role="alert">{error}</p>}
+    </div>
+  )
+}
+
+/** One row per task, by order. (Task 7 shows the task editor in its place while reviewing the plan.) */
+function TaskList({ feature }: { feature: FeatureView }) {
+  const tasks = [...feature.tasks].sort((a, b) => a.order - b.order)
+  if (tasks.length === 0) return null
+  return (
+    <ul className={styles.tasks} aria-label="Task list">
+      {tasks.map((t, i) => <TaskRow key={t.id} feature={feature} task={t} index={i + 1} />)}
+    </ul>
+  )
+}
+
+function ChatLinks({ feature }: { feature: FeatureView }) {
+  const planner = feature.planningSessionIds[feature.planningSessionIds.length - 1]
+  if (!feature.requirementsSessionId && !planner) return null
+  const open = (sessionId: string) => showFeature(feature.id, { kind: 'session', sessionId })
+  return (
+    <div className={styles.links}>
+      {feature.requirementsSessionId && (
+        <button type="button" className={styles.link} onClick={() => open(feature.requirementsSessionId!)}>Requirements chat</button>
+      )}
+      {planner && <button type="button" className={styles.link} onClick={() => open(planner)}>Planning chat</button>}
+    </div>
+  )
+}
+
+/** The right of the feature view: where the feature is, what you can do with it, and its tasks. */
+export function TaskPanel({ feature }: { feature: FeatureView }) {
+  const panelOpen = useSennit((s) => s.panelOpen)
+  return (
+    <aside className={screenStyles.panel} aria-label="Tasks" data-open={panelOpen}>
+      <div className={styles.body}>
+        <h2 className={screenStyles.panelTitle}>{feature.title}</h2>
+        <Stages feature={feature} />
+        <TopLinks feature={feature} />
+        <FeatureActions feature={feature} />
+        <TaskList feature={feature} />
+        <ChatLinks feature={feature} />
+      </div>
+    </aside>
+  )
+}

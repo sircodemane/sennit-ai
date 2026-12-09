@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../api.ts'
+import { initialState, useSennit } from '../../store.ts'
+import { featureView, task } from '../../test/features.ts'
+import type { FeatureView } from '../../../../shared/workflow.ts'
+import { TaskPanel } from './TaskPanel.tsx'
+
+const show = (f: FeatureView) => {
+  useSennit.setState({ features: { [f.id]: f }, selectedFeatureId: f.id })
+  render(<TaskPanel feature={f} />)
+}
+
+const posted = () => vi.spyOn(api, 'post').mockImplementation(async (_path, body) => ({ ...featureView(), ...(body as object) }))
+
+beforeEach(() => useSennit.setState({ ...initialState }))
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('TaskPanel', () => {
+  it('shows the title in a heading inside the Tasks aside', () => {
+    show(featureView())
+    const panel = screen.getByRole('complementary', { name: 'Tasks' })
+    expect(within(panel).getByRole('heading', { name: 'Export CSV' })).toBeTruthy()
+  })
+
+  it('marks the current stage and greys the stages still to come', () => {
+    show(featureView({ phase: 'plan_review', tasks: [task()] }))
+    const stages = screen.getByRole('list', { name: 'Stages' })
+    expect(within(stages).getByText('Planning').closest('li')!.getAttribute('aria-current')).toBe('step')
+    expect(within(stages).getByText('Requirements').closest('li')!.getAttribute('data-state')).toBe('done')
+    expect(within(stages).getByText('Running').closest('li')!.getAttribute('data-state')).toBe('later')
+    expect(within(stages).getByText('Testing').closest('li')!.getAttribute('title')).toBe('Coming later')
+    expect(within(stages).getByText('Finalize').closest('li')!.getAttribute('title')).toBe('Coming later')
+  })
+
+  it('marks Running done once the feature is done', () => {
+    show(featureView({ phase: 'done', tasks: [task({ status: 'approved' })] }))
+    const stages = screen.getByRole('list', { name: 'Stages' })
+    expect(within(stages).getByText('Running').closest('li')!.getAttribute('data-state')).toBe('done')
+    expect(within(stages).queryByText('Running')!.closest('li')!.getAttribute('aria-current')).toBeNull()
+  })
+
+  it('links the spec, the plan, the branch and the review setting', async () => {
+    show(featureView({
+      tasks: [task()],
+      worktree: { branch: 'sennit/export-csv', path: '/w', sessionCwd: '/w', baseCommit: 'abc' },
+    }))
+    expect(screen.getByText('sennit/export-csv')).toBeTruthy()
+    expect(screen.getByText('Review: Agent, then you')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Spec' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'spec' })
+    await userEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'plan' })
+  })
+
+  it('has no Spec link before a spec and no Plan link before tasks', () => {
+    show(featureView({ phase: 'requirements', specVersion: 0 }))
+    expect(screen.queryByRole('button', { name: 'Spec' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Plan' })).toBeNull()
+  })
+
+  it('disables Plan it until Claude saves a spec', () => {
+    const post = posted()
+    show(featureView({ phase: 'requirements', specVersion: 0 }))
+    expect((screen.getByRole('button', { name: 'Plan it' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Claude saves a spec first')).toBeTruthy()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('posts plan_it once there is a spec', async () => {
+    const post = posted()
+    show(featureView({ phase: 'requirements', specVersion: 1 }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plan it' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'plan_it' })
+  })
+
+  it('offers Re-plan and Back to requirements in plan review', async () => {
+    const post = posted()
+    show(featureView({ phase: 'plan_review', tasks: [task()] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Back to requirements' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'back_to_requirements' })
+    await userEvent.click(screen.getByRole('button', { name: 'Re-plan' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'replan' })
+  })
+
+  it('asks before re-planning over edited tasks; Replace confirms', async () => {
+    const post = posted()
+    show(featureView({ phase: 'plan_review', tasksEdited: true, tasks: [task()] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Re-plan' }))
+    expect(screen.getByText("You've edited the tasks. Replace them with a new plan?")).toBeTruthy()
+    expect(post).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'replan', confirmReplace: true })
+  })
+
+  it('Keep mine posts nothing and closes the question', async () => {
+    const post = posted()
+    show(featureView({ phase: 'plan_review', tasksEdited: true, tasks: [task()] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Re-plan' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Keep mine' }))
+    expect(post).not.toHaveBeenCalled()
+    expect(screen.queryByText("You've edited the tasks. Replace them with a new plan?")).toBeNull()
+  })
+
+  it("shows the server's refusal under the actions", async () => {
+    vi.spyOn(api, 'post').mockRejectedValue(new api.ApiError(400, 'Sennit is starting a session; try again in a moment.'))
+    show(featureView({ phase: 'running', tasks: [task({ status: 'implementing' })] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Sennit is starting a session; try again in a moment.')
+  })
+
+  it('offers Resume with the line Paused when paused', async () => {
+    const post = posted()
+    show(featureView({ phase: 'running', paused: { resume: { kind: 'none' } }, tasks: [task()] }))
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+    expect(screen.getByText('Paused')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'resume' })
+  })
+
+  it('offers no Pause in plan review or when done', () => {
+    show(featureView({ phase: 'plan_review', tasks: [task()] }))
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+    cleanup()
+    show(featureView({ phase: 'done', tasks: [task({ status: 'approved' })] }))
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+  })
+
+  it('blocked by a failed setup offers Retry and Continue anyway', async () => {
+    const post = posted()
+    show(featureView({
+      phase: 'preparing',
+      blocked: { reason: 'setup_failed', detail: 'npm ERR! missing script', retry: 'setup' },
+      setup: { status: 'failed', command: 'npm install', output: 'npm ERR! missing script' },
+    }))
+    expect(screen.getByText('Needs you: setup failed')).toBeTruthy()
+    expect(screen.getByText('Setup: npm install')).toBeTruthy()
+    expect(screen.getByText('failed')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Nudge' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Continue anyway' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'continue_anyway' })
+  })
+
+  it('blocked in planning offers Retry and Nudge when the planner stopped', async () => {
+    const post = posted()
+    show(featureView({
+      phase: 'planning',
+      planningSessionIds: ['p1'],
+      live: { kind: 'planning', sessionId: 'p1', toolCalled: false, followUpSent: true },
+      blocked: { reason: 'stopped_without_finishing', detail: 'The planner stopped.', retry: 'planning' },
+    }))
+    expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Nudge' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'nudge' })
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'retry' })
+  })
+
+  it('says the branch has every task approved when done', () => {
+    show(featureView({
+      phase: 'done',
+      worktree: { branch: 'sennit/export-csv', path: '/w/export-csv', sessionCwd: '/w/export-csv', baseCommit: 'abc' },
+      tasks: [task({ id: 't1', order: 1, status: 'approved' }), task({ id: 't2', order: 2, status: 'approved' }), task({ id: 't3', order: 3, status: 'approved' })],
+    }))
+    expect(screen.getByText('Branch sennit/export-csv has all 3 tasks approved.')).toBeTruthy()
+    expect(screen.getByText('/w/export-csv')).toBeTruthy()
+  })
+
+  it('lists the tasks by order', () => {
+    show(featureView({ tasks: [task({ id: 't2', order: 2, title: 'Second' }), task({ id: 't1', order: 1, title: 'First' })] }))
+    const rows = within(screen.getByRole('list', { name: 'Task list' })).getAllByRole('listitem')
+    expect(rows.map((r) => r.querySelector('[data-task-title]')!.textContent)).toEqual(['1 · First', '2 · Second'])
+  })
+
+  it('links the requirements chat and the last planning chat', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'post').mockResolvedValue(undefined)
+    show(featureView({ requirementsSessionId: 'r1', planningSessionIds: ['p1', 'p2'] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Requirements chat' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'r1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Planning chat' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'p2' })
+  })
+})

@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../api.ts'
+import { initialState, useSennit } from '../../store.ts'
+import { featureView, task } from '../../test/features.ts'
+import type { FeatureView, Task, TaskSession } from '../../../../shared/workflow.ts'
+import { TaskRow } from './TaskRow.tsx'
+
+const ses = (sessionId: string, kind: TaskSession['kind'], round: number): TaskSession => ({
+  sessionId, kind, round, pass: 1, startHead: 'abc', at: '2026-01-01T00:00:00Z',
+})
+
+const show = (t: Task, over: Partial<FeatureView> = {}, onEdit?: (taskId: string) => void) => {
+  const f = featureView({ tasks: [t], ...over })
+  useSennit.setState({ features: { f1: f }, selectedFeatureId: 'f1' })
+  render(<ul><TaskRow feature={f} task={t} index={1} onEdit={onEdit} /></ul>)
+}
+
+const posted = () => vi.spyOn(api, 'post').mockResolvedValue(featureView())
+
+beforeEach(() => useSennit.setState({ ...initialState }))
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('TaskRow', () => {
+  it('shows the number, title, status and a dot', () => {
+    show(task({ title: 'Add the button', status: 'agent_review' }))
+    expect(screen.getByText('1 · Add the button')).toBeTruthy()
+    expect(screen.getByText('agent review')).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'working' })).toBeTruthy()
+  })
+
+  it('has no Diff link before the task has a start commit', () => {
+    show(task())
+    expect(screen.queryByRole('button', { name: 'Diff' })).toBeNull()
+  })
+
+  it('opens the diff tab from Diff', async () => {
+    show(task({ id: 't1', status: 'implementing', startCommit: 'abc' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Diff' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't1', tab: 'diff' })
+  })
+
+  it('links each session by its kind and marks the live one', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    posted()
+    show(
+      task({ status: 'agent_review', sessions: [ses('a', 'implementer', 0), ses('b', 'reviewer', 1), ses('c', 'fixer', 1), ses('d', 'reviewer', 2)] }),
+      { live: { kind: 'reviewer', taskId: 't1', sessionId: 'd', toolCalled: false, followUpSent: false } },
+    )
+    expect(screen.getByRole('button', { name: 'implementer' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'review 1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'fixer 1' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'review 2 ●' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'd' })
+  })
+
+  it('shows the agent review line', () => {
+    show(task({ status: 'your_review', reviews: [{ pass: 1, round: 1, result: 'clean', important: 0, minor: 2, file: 'r.json' }] }))
+    expect(screen.getByText('Agent review: clean (2 minor noted)')).toBeTruthy()
+  })
+
+  it('Approve posts approve for a task in your review', async () => {
+    const post = posted()
+    show(task({ id: 't1', status: 'your_review' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'approve', taskId: 't1' })
+  })
+
+  it('Request changes needs a note and sends it trimmed', async () => {
+    const post = posted()
+    show(task({ id: 't1', status: 'your_review' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Request changes…' }))
+    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+    expect(send.disabled).toBe(true)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What should change?' }), '   ')
+    expect(send.disabled).toBe(true)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What should change?' }), 'Quote the commas.  ')
+    expect(send.disabled).toBe(false)
+    await userEvent.click(send)
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'request_changes', taskId: 't1', note: 'Quote the commas.' })
+  })
+
+  it('Cancel closes the note without posting', async () => {
+    const post = posted()
+    show(task({ status: 'your_review' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Request changes…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('a stuck task says why and offers its actions, Nudge when it stopped', async () => {
+    const post = posted()
+    show(
+      task({ id: 't1', status: 'needs_you', needsYou: { reason: 'stopped_without_finishing', detail: 'It ended its turn.', retry: 'implementer' } }),
+      { live: { kind: 'implementer', taskId: 't1', sessionId: 's1', toolCalled: false, followUpSent: true } },
+    )
+    expect(screen.getByText('stopped without finishing: It ended its turn.')).toBeTruthy()
+    for (const name of ['Retry', 'Request changes…', 'Approve anyway', 'Skip']) expect(screen.getByRole('button', { name })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit task' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Nudge' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'nudge' })
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'retry', taskId: 't1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Approve anyway' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'approve', taskId: 't1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'skip', taskId: 't1' })
+  })
+
+  it('offers no Nudge for other reasons, and Edit task only when given', async () => {
+    const onEdit = vi.fn()
+    show(task({ id: 't1', status: 'needs_you', needsYou: { reason: 'review_limit', detail: 'Three rounds.', retry: 'reviewer' } }), {}, onEdit)
+    expect(screen.queryByRole('button', { name: 'Nudge' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    expect(onEdit).toHaveBeenCalledWith('t1')
+  })
+
+  it('shows the server refusal for a task action', async () => {
+    vi.spyOn(api, 'post').mockRejectedValue(new api.ApiError(400, 'Task t1 is approved; that isn\'t possible now.'))
+    show(task({ id: 't1', status: 'your_review' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect((await screen.findByRole('alert')).textContent).toBe("Task t1 is approved; that isn't possible now.")
+  })
+
+  it('offers no task actions outside the running phase', () => {
+    show(task({ status: 'your_review' }), { phase: 'done' })
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+})

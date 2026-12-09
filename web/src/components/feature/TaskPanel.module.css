@@ -1,0 +1,186 @@
+/* The task panel's contents; the panel itself (and its narrow overlay) is styled in FeatureScreen.module.css. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stage {
+  padding: 1px var(--space-2);
+  border-radius: var(--r-chip);
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.stage[data-state='done'] {
+  color: var(--text-2);
+  background: var(--chip);
+  border-color: transparent;
+}
+.stage[data-state='now'] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.stage[data-coming] {
+  opacity: 0.5;
+  border-style: dashed;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.link {
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.line {
+  margin: 0;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted);
+}
+
+.mono {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.need {
+  margin: 0;
+  color: var(--need);
+}
+
+.detail {
+  margin: var(--space-1) 0 0;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  margin: 0;
+  color: var(--need);
+}
+
+.setup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.output {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--r-card);
+  background: var(--code);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--r-card);
+  background: var(--warn-bg);
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--bg);
+}
+.task[data-current='true'] {
+  border-color: var(--accent);
+  background: var(--sel);
+}
+
+.taskHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.taskTitle {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.noteLabel {
+  color: var(--text-2);
+}
+
+.noteBox {
+  font: inherit;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
+}
