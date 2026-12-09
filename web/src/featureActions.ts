@@ -35,7 +35,8 @@ export function chatSessionFor(f: FeatureView, pane: FeaturePane): string | unde
 /** Select a feature on a pane (live by default), with the pane's chat loaded and marked seen. */
 export function showFeature(featureId: string, pane: FeaturePane = { kind: 'live' }): void {
   const f = useSennit.getState().features[featureId]
-  const chat = f ? chatSessionFor(f, pane) : undefined
+  // A picked session needs nothing from the feature, which may not have reached the store yet.
+  const chat = pane.kind === 'session' ? pane.sessionId : f ? chatSessionFor(f, pane) : undefined
   useSennit.setState({ view: 'main', selectedFeatureId: featureId, featurePane: pane, selectedSessionId: chat ?? null })
   if (chat !== undefined) showSession(chat)
 }

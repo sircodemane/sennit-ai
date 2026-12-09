@@ -1,5 +1,6 @@
 import type { EventEnvelope } from '../../shared/types.ts'
 import { errorMessage, get, post } from './api.ts'
+import { showFeature } from './featureActions.ts'
 import { useSennit } from './store.ts'
 
 const bySeq = (a: EventEnvelope, b: EventEnvelope) => a.seq - b.seq
@@ -63,16 +64,16 @@ export function showSession(id: string): void {
 
 /**
  * Show a session: select it, load its events if needed, and tell the server it was seen. A feature's own session opens
- * inside its feature, on a pane that stays on it: the same state `showFeature(featureId, { kind: 'session', sessionId })`
- * sets, written here so this module does not import featureActions (which imports this one).
+ * inside its feature, on a pane that stays on it. (featureActions imports this module too; each only calls the other's
+ * functions at call time, so the cycle is harmless at load.)
  */
 export function selectSession(id: string): void {
   const workflow = useSennit.getState().sessions[id]?.workflow
   if (workflow) {
-    useSennit.setState({ view: 'main', selectedFeatureId: workflow.featureId, featurePane: { kind: 'session', sessionId: id }, selectedSessionId: id })
-  } else {
-    useSennit.setState({ selectedSessionId: id, selectedFeatureId: null, view: 'main' })
+    showFeature(workflow.featureId, { kind: 'session', sessionId: id })
+    return
   }
+  useSennit.setState({ selectedSessionId: id, selectedFeatureId: null, view: 'main' })
   showSession(id)
 }
 

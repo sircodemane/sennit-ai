@@ -103,8 +103,10 @@ describe('applyServerEvent', () => {
 
   it('drops the selection when the snapshot no longer has the feature', () => {
     const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })] }
-    const patch = applyServerEvent(state({ selectedFeatureId: 'f1', featurePane: { kind: 'plan' } }), { type: 'snapshot', snapshot })
+    const s = state({ sessions: { a: session('a') }, selectedFeatureId: 'f1', selectedSessionId: 'a', featurePane: { kind: 'plan' } })
+    const patch = applyServerEvent(s, { type: 'snapshot', snapshot: { ...snapshot, sessions: [session('a')] } })
     expect(patch.selectedFeatureId).toBeNull()
+    expect(patch.selectedSessionId).toBeNull()
     expect(patch.featurePane).toEqual({ kind: 'live' })
   })
 

@@ -78,7 +78,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         // Loaded conversations may have missed events while disconnected: they are refetched when shown.
         events: {},
         loading: {},
-        selectedSessionId: state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
+        selectedSessionId: !featureGone && state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
         features,
         ...(featureGone ? { selectedFeatureId: null, featurePane: { kind: 'live' } } : {}),
       }

@@ -7,6 +7,7 @@ import * as api from './api.ts'
 import { chatSessionFor, followedSession, showFeature, useFeatureAct, watchFeatureLive } from './featureActions.ts'
 import { selectSession } from './sessionActions.ts'
 import { handleServerEvent, initialState, useSennit } from './store.ts'
+import type { FeaturePane } from './store.ts'
 import { featureView, task } from './test/features.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
@@ -84,6 +85,15 @@ describe('selecting', () => {
     expect(api.post).toHaveBeenCalledWith('/api/sessions/s1/viewed', {})
   })
 
+  it('opens a workflow session whose feature has not arrived yet', () => {
+    useSennit.setState({ sessions: { s1: session('s1', { workflow: { featureId: 'f9', role: 'planning', kind: 'planning' } }) } })
+    selectSession('s1')
+    const s = useSennit.getState()
+    expect(s.selectedFeatureId).toBe('f9')
+    expect(s.selectedSessionId).toBe('s1')
+    expect(api.get).toHaveBeenCalledWith('/api/sessions/s1/events')
+  })
+
   it('selecting a plain session leaves the feature view', () => {
     useSennit.setState({ features: { f1: featureView() }, sessions: { s1: session('s1') }, selectedFeatureId: 'f1' })
     selectSession('s1')
@@ -146,14 +156,17 @@ describe('watchFeatureLive', () => {
     expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't2', tab: 'diff' })
   })
 
-  it('leaves a spec, plan or task pane alone when a review opens', () => {
-    const tasks = [task({ status: 'agent_review' })]
-    useSennit.setState({ features: { f1: featureView({ live: live('a'), tasks }) } })
-    showFeature('f1', { kind: 'plan' })
-    handleServerEvent({ type: 'feature.updated', feature: featureView({ live: live('b'), tasks: [{ ...tasks[0]!, status: 'your_review' }] }) })
-    expect(useSennit.getState().featurePane).toEqual({ kind: 'plan' })
-    expect(useSennit.getState().selectedSessionId).toBeNull()
-  })
+  it.each<FeaturePane>([{ kind: 'spec' }, { kind: 'plan' }, { kind: 'task', taskId: 't0', tab: 'review' }])(
+    'leaves a $kind pane alone when a review opens',
+    (pane) => {
+      const tasks = [task({ status: 'agent_review' })]
+      useSennit.setState({ features: { f1: featureView({ live: live('a'), tasks }) } })
+      showFeature('f1', pane)
+      handleServerEvent({ type: 'feature.updated', feature: featureView({ live: live('b'), tasks: [{ ...tasks[0]!, status: 'your_review' }] }) })
+      expect(useSennit.getState().featurePane).toEqual(pane)
+      expect(useSennit.getState().selectedSessionId).toBeNull()
+    },
+  )
 })
 
 describe('useFeatureAct', () => {
