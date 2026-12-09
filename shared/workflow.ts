@@ -7,8 +7,9 @@ export type SessionWorkflowTag = { featureId: string; taskId?: string; role: Wor
 
 export type PlanReviewGate = 'ask' | 'auto'
 export type TaskReviewGate = 'off' | 'agent' | 'human' | 'agent_then_human'
-export type WorkflowGates = { planReview: PlanReviewGate; taskReview: TaskReviewGate }
-export const DEFAULT_WORKFLOW_GATES: WorkflowGates = { planReview: 'ask', taskReview: 'agent_then_human' }
+export type PushBackGate = 'auto' | 'ask' | 'off'
+export type WorkflowGates = { planReview: PlanReviewGate; taskReview: TaskReviewGate; pushBack: PushBackGate }
+export const DEFAULT_WORKFLOW_GATES: WorkflowGates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }
 export type ProjectWorkflowSettings = { gates?: Partial<WorkflowGates>; setupCommand?: string }
 export type WorkflowSettings = { gates: WorkflowGates; projects: Record<string, ProjectWorkflowSettings> }
 
@@ -17,6 +18,7 @@ export function workflowGatesFor(s: WorkflowSettings, projectId: string): Workfl
   return {
     planReview: over.planReview ?? s.gates.planReview,
     taskReview: over.taskReview ?? s.gates.taskReview,
+    pushBack: over.pushBack ?? s.gates.pushBack,
   }
 }
 
@@ -27,7 +29,7 @@ export function setupCommandFor(s: WorkflowSettings, projectId: string): string 
 
 export type FeaturePhase = 'requirements' | 'planning' | 'plan_review' | 'preparing' | 'running' | 'done'
 export type TaskStatus = 'waiting' | 'implementing' | 'agent_review' | 'fixing' | 'your_review' | 'approved' | 'skipped' | 'needs_you'
-export type NeedsYouReason = 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed'
+export type NeedsYouReason = 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed' | 'started_in_worktree'
 /** `retry` is what Retry starts: a fresh session of that kind, or the prepare / setup step again. */
 export type NeedsYou = { reason: NeedsYouReason; detail: string; retry: SessionKind | 'prepare' | 'setup' }
 
@@ -53,14 +55,18 @@ export type Task = {
 /** The session the feature is waiting on. `sessionId` is unset between the start effect and `session_started`. */
 export type LiveSession = { kind: SessionKind; taskId?: string; sessionId?: string; startHead?: string; toolCalled: boolean; followUpSent: boolean }
 export type Paused = { resume: { kind: 'message'; sessionId: string } | { kind: 'start'; session: SessionKind; taskId?: string } | { kind: 'none' } }
-export type WorktreeInfo = { branch: string; path: string; sessionCwd: string; baseCommit: string }
+export type CloneInfo = { branch: string; path: string; sessionCwd: string; baseCommit: string }
+/** `target`: the commit that should be in the checkout. `pushed`: the last commit pushed successfully. `error`: the last push failure in plain words, cleared when a push succeeds or is retried. */
+export type PushState = { target?: string; pushed?: string; error?: string }
 export type SetupRecord = { status: 'running' | 'ok' | 'failed'; command: string; output: string }
 export type Feature = {
   id: string; projectId: string; title: string; slug: string; createdAt: string; updatedAt: string
   phase: FeaturePhase; specVersion: number; tasksEdited: boolean
   requirementsSessionId?: string; planningSessionIds: string[]
   live?: LiveSession; paused?: Paused; blocked?: NeedsYou
-  worktree?: WorktreeInfo; setup?: SetupRecord
+  clone?: CloneInfo; push?: PushState; setup?: SetupRecord
+  /** Only on features started before clones; never written. */
+  worktree?: CloneInfo
 }
 export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates }
 export type TaskEdit = { id?: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
@@ -69,7 +75,7 @@ export type FeatureAction =
   | { type: 'pause' } | { type: 'resume' } | { type: 'retry'; taskId?: string } | { type: 'continue_anyway' } | { type: 'nudge' }
   | { type: 'approve'; taskId: string } | { type: 'request_changes'; taskId: string; note: string } | { type: 'skip'; taskId: string }
   | { type: 'set_tasks'; tasks: TaskEdit[] }
-export type Attention = { kind: 'plan_review' | 'task_review' | 'needs_you'; taskId?: string; reason?: NeedsYouReason }
+export type Attention = { kind: 'plan_review' | 'task_review' | 'needs_you' | 'push'; taskId?: string; reason?: NeedsYouReason }
 
 /** What the feature is waiting on you for, if anything. A paused feature still reports it. */
 export function featureAttention(f: FeatureView): Attention | undefined {
@@ -80,7 +86,13 @@ export function featureAttention(f: FeatureView): Attention | undefined {
   if (stuck) return { kind: 'needs_you', taskId: stuck.id, reason: stuck.needsYou?.reason }
   const review = tasks.find((t) => t.status === 'your_review')
   if (review) return { kind: 'task_review', taskId: review.id }
+  if (pushPending(f) && (f.push?.error !== undefined || f.gates.pushBack === 'ask')) return { kind: 'push' }
   return undefined
+}
+
+/** A commit is waiting to go to the person's checkout. */
+export function pushPending(f: Feature): boolean {
+  return f.push?.target !== undefined && f.push.target !== f.push.pushed
 }
 
 export type DiffLine = { kind: '+' | '-' | ' '; text: string }

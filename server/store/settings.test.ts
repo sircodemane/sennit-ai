@@ -198,7 +198,7 @@ describe('loading a file that holds reserved rules', () => {
 
 describe('workflow settings', () => {
   it('default, validate and survive a missing key', async () => {
-    expect(defaultSettings().workflow).toEqual({ gates: { planReview: 'ask', taskReview: 'agent_then_human' }, projects: {} });
+    expect(defaultSettings().workflow).toEqual({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }, projects: {} });
     const s = defaultSettings();
     expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { planReview: 'maybe', taskReview: 'off' } } })).toThrow(/planReview/);
     expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { taskReview: 'robots' } } } } })).toThrow(/taskReview/);
@@ -206,6 +206,7 @@ describe('workflow settings', () => {
     const { workflow: _w, ...old } = s;
     expect(validateSettings(old, { lenient: true }).workflow).toEqual(defaultSettings().workflow);
   });
+it('keeps pushBack globally and per project, and rejects an unknown value', () => {    const s = defaultSettings();    const w = { gates: { ...s.workflow.gates, pushBack: 'ask' }, projects: { p: { gates: { pushBack: 'off' } } } };    const out = validateSettings({ ...s, workflow: w }).workflow;    expect(out.gates.pushBack).toBe('ask');    expect(out.projects.p.gates?.pushBack).toBe('off');    expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { ...s.workflow.gates, pushBack: 'sometimes' } } })).toThrow(/pushBack must be auto, ask or off/);    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { pushBack: 'sometimes' } } } } })).toThrow(/pushBack must be auto, ask or off/);  });  it('fills pushBack for stored settings that lack it', () => {    const s = defaultSettings();    const old = { ...s, workflow: { gates: { planReview: 'auto', taskReview: 'off' }, projects: {} } };    expect(validateSettings(old).workflow.gates).toEqual({ planReview: 'auto', taskReview: 'off', pushBack: 'auto' });  });
   it('drops unknown keys inside workflow', () => {
     const s = defaultSettings();
     const w = { gates: { ...s.workflow.gates, extra: 1 }, extra: 2, projects: { p: { setupCommand: 'npm i', gates: { planReview: 'auto' }, extra: 3 } } };
