@@ -39,6 +39,20 @@ describe('FeatureScreen', () => {
     expect(screen.getByText('Task 2 · Export endpoint · implementer (live)')).toBeTruthy()
   })
 
+  it('marks the heading (live) in a live pane, and not for another session', () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    const tagged = session({ workflow: { featureId: 'f1', taskId: 't2', role: 'implementer', kind: 'implementer' } })
+    open({ kind: 'live' })
+    useSennit.setState({ selectedSessionId: 's1', sessions: { s1: tagged } })
+    render(<FeatureScreen />)
+    expect(screen.getByText('Task 2 · Export endpoint · implementer (live)')).toBeTruthy()
+    cleanup()
+    open({ kind: 'live' }, { ...feature, live: undefined })
+    useSennit.setState({ selectedSessionId: 's1', sessions: { s1: tagged } })
+    render(<FeatureScreen />)
+    expect(screen.getByText('Task 2 · Export endpoint · implementer')).toBeTruthy()
+  })
+
   it('says Starting… while the requirements session has not started', () => {
     open({ kind: 'live' }, featureView({ phase: 'requirements' }))
     render(<FeatureScreen />)

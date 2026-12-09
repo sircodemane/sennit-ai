@@ -21,6 +21,14 @@
   color: var(--text);
 }
 
+/* The chat, spec or plan fills what the Tasks bar leaves, and scrolls inside it. */
+.left > main,
+.left > .doc,
+.left > .status {
+  flex: 1;
+  min-height: 0;
+}
+
 .bar {
   display: flex;
   justify-content: flex-end;
@@ -80,13 +88,13 @@
 }
 
 /* Wide: the panel is always beside the chat, so there is nothing to open. */
-@container (min-width: 1040px) {
+@container (width >= 1040px) {
   .bar {
     display: none;
   }
 }
 
-@container (max-width: 1039px) {
+@container (width < 1040px) {
   .split {
     grid-template-columns: minmax(0, 1fr);
   }
