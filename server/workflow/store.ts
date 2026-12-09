@@ -54,7 +54,11 @@ export class FeatureStore {
 
   async saveSpec(feature: Feature, markdown: string): Promise<number> {
     const version = feature.specVersion + 1
-    insertSpecRow(this.db, feature.id, version, markdown)
+    // Upsert: a row left behind by a failed save of the feature must not block the retry.
+    this.db.prepare(
+      `INSERT INTO specs (feature_id, version, markdown) VALUES (?, ?, ?)
+       ON CONFLICT(feature_id, version) DO UPDATE SET markdown = excluded.markdown`,
+    ).run(feature.id, version, markdown)
     return version
   }
 

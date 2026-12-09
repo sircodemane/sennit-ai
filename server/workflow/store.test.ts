@@ -55,6 +55,13 @@ describe('FeatureStore', () => {
     expect(await store.readSpec(f2, 1)).toBe('one')
     expect(await store.readSpec(f2, 5)).toBeUndefined()
   })
+  it('saveSpec overwrites a leftover row for the next version', async () => {
+    const store = new FeatureStore(db)
+    await store.create(feature, '')
+    db.prepare("INSERT INTO specs (feature_id, version, markdown) VALUES ('f1', 1, 'stale')").run()
+    expect(await store.saveSpec(feature, 'fresh')).toBe(1)
+    expect(await store.readSpec(feature, 1)).toBe('fresh')
+  })
   it('writes and reads reviews in order', async () => {
     const store = new FeatureStore(db)
     await store.create(feature, '')
