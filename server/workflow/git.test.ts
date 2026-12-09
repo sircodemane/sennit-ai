@@ -123,6 +123,22 @@ describe('git', () => {
     expect(await fs.readFile(path.join(wt, 'a.txt'), 'utf8')).toBe('edited in clone\n')
   })
 
+  it('leaves a symlinked include writable at its source', async (ctx) => {
+    await fs.writeFile(path.join(repo, '.worktreeinclude'), '*.env\n')
+    const target = path.join(outside, 'real-secret')
+    await fs.writeFile(target, 'S=1\n')
+    await fs.rm(path.join(repo, 'x.env'))
+    try {
+      await fs.symlink(target, path.join(repo, 'x.env'))
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EPERM') return ctx.skip()
+      throw err
+    }
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+    expect(await git.copyIncludes(repo, wt)).toEqual(['x.env'])
+    await fs.access(target, fs.constants.W_OK)
+  })
+
   it('copies a whole ignored directory the include names', async () => {
     await fs.writeFile(path.join(repo, '.worktreeinclude'), 'node_modules/\n')
     await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })

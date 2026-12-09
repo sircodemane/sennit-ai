@@ -25,6 +25,7 @@ export class PushRefused extends Error {}
 
 /** Set as the clone's push address, so a plain `git push` there goes nowhere. */
 const BLOCKED_PUSH_URL = 'sennit-blocks-pushes-from-this-clone'
+const HOOKS_KEY = 'core.hooksPath'
 /** Settings the clone takes from the checkout's own config, when set there. */
 const COPIED_CONFIG_KEYS = ['user.name', 'user.email', 'user.signingkey', 'commit.gpgsign', 'gpg.format', 'core.autocrlf', 'core.eol', 'core.hooksPath']
 
@@ -49,10 +50,10 @@ export type GitOps = {
 
 type GitError = Error & { code?: number | string; stderr?: string }
 
-async function runGit(cwd: string, args: string[], o: { timeout?: number } = {}): Promise<string> {
+async function runGit(cwd: string, args: string[], o: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   try {
     const { stdout } = await execFileP('git', args, {
-      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true,
+      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: o.env,
     })
     return stdout
   } catch (err) {
@@ -201,12 +202,16 @@ export const git: GitOps = {
     try {
       await runGit(gitRoot, ['clone', '--local', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
       // The checkout's settings go in first: core.autocrlf and core.eol decide how files are written out.
-      for (const key of COPIED_CONFIG_KEYS) {
-        const value = await configValue(gitRoot, key)
-        if (value !== undefined) await runGit(clonePath, ['config', '--local', key, value])
+      const copyConfig = async (keys: string[]) => {
+        for (const key of keys) {
+          const value = await configValue(gitRoot, key)
+          if (value !== undefined) await runGit(clonePath, ['config', '--local', key, value])
+        }
       }
+      await copyConfig(COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
       await runGit(clonePath, ['remote', 'set-url', '--push', 'origin', BLOCKED_PUSH_URL])
       await runGit(clonePath, ['checkout', '-q', '-b', branch, baseCommit], { timeout: CLONE_TIMEOUT_MS })
+      await copyConfig([HOOKS_KEY]) // after the checkout, so its post-checkout hook does not fire
     } catch (err) {
       await removeClone(clonePath).catch(() => {})
       throw err
@@ -235,7 +240,7 @@ export const git: GitOps = {
       const dst = under(cloneRoot, rel)
       await fs.mkdir(path.dirname(dst), { recursive: true })
       await fs.cp(under(gitRoot, rel), dst, { recursive: true, force: false, errorOnExist: false })
-      if (!rel.endsWith('/')) await fs.chmod(dst, 0o444)
+      if (!rel.endsWith('/') && !(await fs.lstat(dst)).isSymbolicLink()) await fs.chmod(dst, 0o444) // a link would lead to the person's own file
     }
     return picked
   },
@@ -250,7 +255,10 @@ export const git: GitOps = {
 
   async pushBack({ clonePath, gitRoot, commit, branch }) {
     try {
-      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], { timeout: CLONE_TIMEOUT_MS })
+      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], {
+        timeout: CLONE_TIMEOUT_MS,
+        env: { ...process.env, LC_ALL: 'C', LANGUAGE: '' }, // English messages, so the refusals below are recognised
+      })
     } catch (err) {
       const text = (err as GitError).stderr ?? (err as Error).message
       if (/refusing to update checked out branch|branch is currently checked out/.test(text)) {
