@@ -1,0 +1,89 @@
+.diff {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4);
+  box-sizing: border-box;
+}
+
+.file {
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  overflow-x: auto;
+}
+
+.summary {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--code);
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.counts {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.note {
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--muted);
+}
+
+.hunkHeader {
+  padding: 2px var(--space-3);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.line {
+  padding: 0 var(--space-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+  min-width: max-content;
+}
+
+.add {
+  background: var(--diff-add);
+}
+
+.del {
+  background: var(--diff-del);
+}
+
+.reviewRound {
+  margin-bottom: var(--space-4);
+}
+
+.reviewHead {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 var(--space-2);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.issue {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.problem {
+  margin: var(--space-1) 0 0;
+  font-family: var(--font);
+  font-size: 14px;
+}

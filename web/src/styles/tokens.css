@@ -24,6 +24,8 @@
   --sel: #E0F1F6;
   /* The keyboard focus ring: the accent, except where the fill is too light for 3:1 (Marigold light). */
   --focus: var(--accent);
+  --diff-add: #E6F4EA;
+  --diff-del: #FBE9EC;
 
   --font: 'Hanken Grotesk', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -96,6 +98,8 @@
   --on-accent: #062730;
   --accent-text: #5CC6E0;
   --sel: #213F49;
+  --diff-add: #1F3A2A;
+  --diff-del: #43252C;
   }
   :root:not([data-theme='light'])[data-accent='iris'] {
   --accent: #A5A6FF;
@@ -134,6 +138,8 @@
   --on-accent: #062730;
   --accent-text: #5CC6E0;
   --sel: #213F49;
+  --diff-add: #1F3A2A;
+  --diff-del: #43252C;
 }
 
 :root[data-theme='dark'][data-accent='lagoon'] {

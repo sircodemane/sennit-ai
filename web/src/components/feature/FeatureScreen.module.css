@@ -87,6 +87,46 @@
   font-weight: 650;
 }
 
+/* A task's review: heading and tabs, then the tab's content filling the rest. */
+.review {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.review > .docTitle {
+  margin: var(--space-3) var(--space-4) var(--space-2);
+}
+
+.review > main,
+.review > .status {
+  flex: 1;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
 /* Wide: the panel is always beside the chat, so there is nothing to open. */
 @container (width >= 1040px) {
   .bar {

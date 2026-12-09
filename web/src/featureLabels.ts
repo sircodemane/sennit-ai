@@ -24,7 +24,7 @@ export const STAGES = ['Requirements', 'Planning', 'Running', 'Testing', 'Finali
 const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
 
 /** A task's 1-based position in the list by order. */
-const taskNumber = (f: FeatureView, taskId: string | undefined): number => byOrder(f.tasks).findIndex((t) => t.id === taskId) + 1
+export const taskNumber = (f: FeatureView, taskId: string | undefined): number => byOrder(f.tasks).findIndex((t) => t.id === taskId) + 1
 
 export function currentTask(f: FeatureView): Task | undefined {
   return byOrder(f.tasks).find((t) => t.status !== 'approved' && t.status !== 'skipped')

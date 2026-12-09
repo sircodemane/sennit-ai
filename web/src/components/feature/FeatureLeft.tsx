@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FeatureView } from '../../../../shared/workflow.ts'
 import { ApiError, errorMessage, get } from '../../api.ts'
-import { chatSessionFor } from '../../featureActions.ts'
-import { planMarkdown, sessionHeading } from '../../featureLabels.ts'
+import { chatSessionFor, showFeature } from '../../featureActions.ts'
+import { planMarkdown, sessionHeading, taskNumber } from '../../featureLabels.ts'
 import { useSennit } from '../../store.ts'
+import type { ReviewTab } from '../../store.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Composer } from '../Composer.tsx'
 import { Conversation } from '../Conversation.tsx'
 import { Markdown } from '../Markdown.tsx'
+import { DiffView } from './DiffView.tsx'
 import styles from './FeatureScreen.module.css'
+import { ReviewList } from './ReviewList.tsx'
 
 type SpecState = { loading: true } | { loading: false; version: number; markdown: string } | { loading: false; missing: true } | { loading: false; error: string }
 
@@ -75,6 +78,50 @@ export function FeatureLeft({ feature }: { feature: FeatureView }) {
         </div>
       )
     case 'task':
-      return <div className={styles.status}>Task review</div>
+      return <TaskReview feature={feature} taskId={pane.taskId} tab={pane.tab} />
   }
+}
+
+const TABS: { tab: ReviewTab; label: string }[] = [
+  { tab: 'diff', label: 'Diff' },
+  { tab: 'implementer', label: 'Implementer' },
+  { tab: 'review', label: 'Agent review' },
+]
+
+/** One task's review: its diff, its implementer chat and the agent review rounds. */
+function TaskReview({ feature, taskId, tab }: { feature: FeatureView; taskId: string; tab: ReviewTab }) {
+  const t = feature.tasks.find((x) => x.id === taskId)
+  const chat = chatSessionFor(feature, { kind: 'task', taskId, tab })
+  const tag = useSennit((s) => (chat ? s.sessions[chat]?.workflow : undefined))
+  if (!t) return <div className={styles.status}>This task no longer exists.</div>
+  const version = `${t.status}:${t.sessions.length}:${t.endCommit ?? ''}`
+  return (
+    <div className={styles.review}>
+      <h2 className={styles.docTitle}>{`Task ${taskNumber(feature, taskId)} · ${t.title}`}</h2>
+      <div role="tablist" className={styles.tabs}>
+        {TABS.map((x) => (
+          <button
+            key={x.tab}
+            type="button"
+            role="tab"
+            aria-selected={tab === x.tab}
+            className={styles.tab}
+            onClick={() => showFeature(feature.id, { kind: 'task', taskId, tab: x.tab })}
+          >
+            {x.label}
+          </button>
+        ))}
+      </div>
+      {tab === 'diff' && <DiffView featureId={feature.id} taskId={taskId} version={version} />}
+      {tab === 'review' && <ReviewList featureId={feature.id} taskId={taskId} version={version} />}
+      {tab === 'implementer' &&
+        (chat === undefined ? (
+          <div className={styles.status}>No implementer session yet.</div>
+        ) : (
+          <Conversation heading={sessionHeading(feature, tag, chat === feature.live?.sessionId)}>
+            <Composer />
+          </Conversation>
+        ))}
+    </div>
+  )
 }

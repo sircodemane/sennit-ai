@@ -123,4 +123,34 @@ describe('FeatureScreen', () => {
       tasks: [{ id: 't1', title: 'B first!', now: 'No export.', want: 'An export button.', doneWhen: 'It downloads a CSV.', areas: [], dependsOn: [] }],
     })
   })
+
+  it('opens a task on its diff and switches to the agent review tab', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    open({ kind: 'task', taskId: 't2', tab: 'diff' })
+    render(<FeatureScreen />)
+    expect(screen.getByText('Task 2 · Export endpoint')).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'Diff' }).getAttribute('aria-selected')).toBe('true')
+    expect(await screen.findByText('No changes')).toBeTruthy()
+    await userEvent.click(screen.getByRole('tab', { name: 'Agent review' }))
+    expect(useSennit.getState().featurePane).toEqual({ kind: 'task', taskId: 't2', tab: 'review' })
+    expect(await screen.findByText('No agent review yet.')).toBeTruthy()
+  })
+
+  it('shows the implementer chat on its tab, or says there is none', () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    open({ kind: 'task', taskId: 't2', tab: 'implementer' })
+    useSennit.setState({ selectedSessionId: 's1', sessions: { s1: session({ workflow: { featureId: 'f1', taskId: 't2', role: 'implementer', kind: 'implementer' } }) } })
+    render(<FeatureScreen />)
+    expect(screen.getByText('Task 2 · Export endpoint · implementer (live)')).toBeTruthy()
+    cleanup()
+    open({ kind: 'task', taskId: 't1', tab: 'implementer' })
+    render(<FeatureScreen />)
+    expect(screen.getByText('No implementer session yet.')).toBeTruthy()
+  })
+
+  it('says so when the task no longer exists', () => {
+    open({ kind: 'task', taskId: 'gone', tab: 'diff' })
+    render(<FeatureScreen />)
+    expect(screen.getByText('This task no longer exists.')).toBeTruthy()
+  })
 })
