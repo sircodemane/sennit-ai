@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import os from 'node:os'
 import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
@@ -9,6 +10,7 @@ import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
 import type { SessionManagerDeps } from './sessions/manager.ts'
 import { dbFile } from './db/db.ts'
+import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { ProjectStore } from './store/projects.ts'
@@ -52,6 +54,14 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   const { home } = opts
   const resolve = opts.resolveClaude ?? defaultResolveClaude
   const db = openStore(home)
+  try {
+    await ensureImported(db, home)
+  } catch (err) {
+    // Nothing is kept from a failed import, so the next start tries again from the old files (which are untouched).
+    db.close()
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbFile(home) + suffix, { force: true })
+    throw new Error(`Sennit could not import your existing data from ${home}: ${(err as Error).message}. Nothing was changed; your files are as they were.`)
+  }
   let settings: Settings
   let projects: ProjectStore
   try {

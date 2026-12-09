@@ -143,9 +143,13 @@ export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): 
 }
 
 export function loadSettings(db: Db): Settings {
-  const d = defaultSettings();
   const row = db.prepare('SELECT doc FROM settings WHERE id = 1').get() as { doc: string } | undefined;
-  const raw: Partial<Settings> = row ? (JSON.parse(row.doc) as Partial<Settings>) : {};
+  return withDefaults(row ? (JSON.parse(row.doc) as Partial<Settings>) : {});
+}
+
+/** Fill whatever `raw` leaves out with the defaults, part by part. The importer uses this on an old settings.json. */
+export function withDefaults(raw: Partial<Settings>): Settings {
+  const d = defaultSettings();
   return {
     ...d,
     ...raw,

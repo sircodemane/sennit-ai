@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ServerEvent, Snapshot } from '../shared/types.ts'
 import { tmpHome } from '../test/helpers.ts'
+import { writeLegacyHome } from '../test/legacy-fixture.ts'
 import { createSennit } from './app.ts'
 import { dbFile, openDb } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
@@ -40,6 +41,12 @@ async function post(port: number, route: string, body: unknown) {
     body: JSON.stringify(body),
   })
   return { status: res.status, body: (await res.json()) as any }
+}
+
+async function get(port: number, route: string) {
+  const res = await fetch(`http://127.0.0.1:${port}${route}`, { headers: { 'x-sennit-token': TOKEN } })
+  expect(res.status).toBe(200)
+  return (await res.json()) as unknown
 }
 
 /** The snapshot an event stream opens with. */
@@ -159,6 +166,30 @@ describe('createSennit', () => {
     db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?)').run(JSON.stringify({ sleepAfterMinutes: -1 }))
     db.close()
     await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(home)} are not valid: sleepAfterMinutes must be a positive number`)
+  })
+
+  it('createSennit imports an old home', async () => {
+    const fx = await writeLegacyHome(home)
+    const sennit = await start()
+    const snap = await snapshot(sennit.port)
+    expect(snap.projects).toEqual(fx.projects)
+    expect(snap.sessions.map((s) => s.id)).toEqual(fx.sessions.map((s) => s.meta.id))
+    expect(snap.features.map((f) => f.id)).toEqual([fx.feature.feature.id])
+    expect(snap.settings.sleepAfterMinutes).toBe(fx.settings.sleepAfterMinutes)
+    for (const s of fx.sessions) expect(await get(sennit.port, `/api/sessions/${s.meta.id}/events`)).toEqual(s.events)
+    expect(await get(sennit.port, `/api/features/${fx.feature.feature.id}/spec?version=1`)).toEqual({ version: 1, markdown: fx.feature.specs[1] })
+    expect(await get(sennit.port, `/api/features/${fx.feature.feature.id}/start`)).toEqual({ text: fx.feature.start })
+  })
+
+  it('a failed import leaves no database', async () => {
+    await writeLegacyHome(home)
+    await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
+    const err = (await start().then(() => undefined, (e: unknown) => e)) as Error
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toMatch(new RegExp(`^Sennit could not import your existing data from ${home.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: `))
+    expect(err.message).toContain(path.join(home, 'settings.json'))
+    expect(err.message).toMatch(/Nothing was changed; your files are as they were\.$/)
+    expect((await fs.readdir(home)).filter((n) => n.startsWith('sennit.db'))).toEqual([])
   })
 
   it('by default runs claude as resolveClaude finds it, and reports its error text when it finds none', async () => {
