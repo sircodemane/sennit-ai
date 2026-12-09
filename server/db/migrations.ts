@@ -1,0 +1,108 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { PRIVATE_DIR } from '../paths.ts';
+import { dbFile, openDb, transaction, type Db } from './db.ts';
+
+export const SCHEMA_V1 = `
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL) STRICT;
+CREATE TABLE projects (id TEXT PRIMARY KEY, position INTEGER NOT NULL, doc TEXT NOT NULL) STRICT;
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, last_active_at TEXT NOT NULL,
+  feature_id TEXT, task_id TEXT, role TEXT, doc TEXT NOT NULL
+) STRICT;
+CREATE INDEX sessions_feature ON sessions (feature_id);
+CREATE TABLE events (
+  session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, at TEXT NOT NULL, event TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE features (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, slug TEXT NOT NULL, phase TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, start_text TEXT NOT NULL DEFAULT '', doc TEXT NOT NULL
+) STRICT;
+CREATE TABLE specs (
+  feature_id TEXT NOT NULL REFERENCES features (id) ON DELETE CASCADE,
+  version INTEGER NOT NULL, markdown TEXT NOT NULL,
+  PRIMARY KEY (feature_id, version)
+) STRICT;
+CREATE TABLE tasks (
+  feature_id TEXT NOT NULL REFERENCES features (id) ON DELETE CASCADE,
+  id TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL,
+  PRIMARY KEY (feature_id, id)
+) STRICT;
+CREATE TABLE reviews (
+  feature_id TEXT NOT NULL REFERENCES features (id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL, pass INTEGER NOT NULL, round INTEGER NOT NULL, record TEXT NOT NULL,
+  PRIMARY KEY (feature_id, task_id, pass, round)
+) STRICT;
+`;
+
+/** Index 0 is version 1. Never edit a shipped entry; append a new one. */
+export const MIGRATIONS: readonly string[] = [SCHEMA_V1];
+
+export class DbTooNewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DbTooNewError';
+  }
+}
+
+function userVersion(db: Db): number {
+  return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+}
+
+function backupAndPrune(db: Db, file: string, v: number): string {
+  const backup = `${file}.bak-v${v}`;
+  fs.rmSync(backup, { force: true });
+  db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.bak-v`;
+  const kept = fs
+    .readdirSync(dir)
+    .flatMap((name) => {
+      const m = name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length));
+      return m ? [{ name, n: Number(name.slice(prefix.length)) }] : [];
+    })
+    .sort((a, b) => b.n - a.n);
+  for (const old of kept.slice(2)) fs.rmSync(path.join(dir, old.name), { force: true });
+  return backup;
+}
+
+export function migrate(
+  db: Db,
+  file: string | null,
+  migrations: readonly string[] = MIGRATIONS,
+): { from: number; to: number; backup?: string } {
+  const from = userVersion(db);
+  if (from > migrations.length) {
+    throw new DbTooNewError(
+      `${file ?? 'database'} was written by a newer Sennit (database version ${from}); this Sennit supports up to version ${migrations.length}. Update Sennit to use it.`,
+    );
+  }
+  let backup: string | undefined;
+  if (from > 0 && from < migrations.length && file) backup = backupAndPrune(db, file, from);
+  for (let i = from; i < migrations.length; i++) {
+    const n = i + 1;
+    transaction(db, () => {
+      if (userVersion(db) >= n) return;
+      db.exec(migrations[i]!);
+      db.exec(`PRAGMA user_version = ${n}`);
+    });
+  }
+  const to = userVersion(db);
+  return backup ? { from, to, backup } : { from, to };
+}
+
+export function openStore(home: string): Db {
+  fs.mkdirSync(home, { recursive: true, mode: PRIVATE_DIR });
+  const file = dbFile(home);
+  const db = openDb(file);
+  try {
+    migrate(db, file);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return db;
+}
