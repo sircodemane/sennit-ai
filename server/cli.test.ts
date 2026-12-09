@@ -1,5 +1,10 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { parseArgs, signalHandler } from './cli.ts'
+import { writeLegacyHome } from '../test/legacy-fixture.ts'
+import { tmpHome } from '../test/helpers.ts'
+import { importCheck, parseArgs, signalHandler } from './cli.ts'
 
 describe('signalHandler (R21)', () => {
   function setup(working = 0) {
@@ -77,5 +82,55 @@ describe('parseArgs', () => {
     [['--bogus'], 'Unknown option: --bogus'],
   ])('rejects %j', (argv, message) => {
     expect(() => parseArgs(argv)).toThrow(message)
+  })
+})
+
+describe('import-check', () => {
+  it('parses import-check with and without a folder', () => {
+    expect(parseArgs(['import-check']).command).toEqual({ kind: 'import-check' })
+    expect(parseArgs(['import-check', 'some/dir']).command).toEqual({ kind: 'import-check', home: 'some/dir' })
+    expect(parseArgs([]).command).toBeUndefined()
+  })
+
+  it('rejects server options after import-check', () => {
+    expect(() => parseArgs(['import-check', '--port', '1'])).toThrow('import-check takes only an optional folder.')
+    expect(() => parseArgs(['import-check', 'a', 'b'])).toThrow('import-check takes only an optional folder.')
+  })
+
+  async function snapshot(dir: string): Promise<Record<string, string>> {
+    const out: Record<string, string> = {}
+    for (const e of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!e.isFile()) continue
+      const file = path.join(e.parentPath, e.name)
+      out[path.relative(dir, file)] = createHash('sha256').update(await fs.readFile(file)).digest('hex')
+    }
+    return out
+  }
+
+  it('importCheck reports a fixture home and writes nothing there', async () => {
+    const home = await tmpHome()
+    try {
+      await writeLegacyHome(home.dir)
+      const before = await snapshot(home.dir)
+      const lines: string[] = []
+      expect(await importCheck(home.dir, (l) => lines.push(l))).toBe(0)
+      expect(lines.join('\n')).toContain('2 sessions')
+      expect(await snapshot(home.dir)).toEqual(before)
+    } finally {
+      await home.cleanup()
+    }
+  })
+
+  it('importCheck returns 1 on a bad settings.json', async () => {
+    const home = await tmpHome()
+    try {
+      await writeLegacyHome(home.dir)
+      await fs.writeFile(path.join(home.dir, 'settings.json'), '{ not json')
+      const lines: string[] = []
+      expect(await importCheck(home.dir, (l) => lines.push(l))).toBe(1)
+      expect(lines.length).toBeGreaterThan(0)
+    } finally {
+      await home.cleanup()
+    }
   })
 })

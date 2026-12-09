@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSennit } from './app.ts'
 import type { Sennit } from './app.ts'
+import { dbFile, openDb } from './db/db.ts'
+import { formatImportSummary, importLegacy } from './db/import-legacy.ts'
+import { migrate } from './db/migrations.ts'
 import { claimInstance, releaseInstance } from './instance.ts'
 import type { InstanceInfo } from './instance.ts'
 import { openBrowser } from './open-browser.ts'
@@ -15,10 +19,16 @@ const DEFAULT_PORT = 7373
 const CONFIRM_MS = 10_000
 const PROBE_TIMEOUT_MS = 1_500
 
-export type CliArgs = { port: number; open: boolean; devOrigin?: string }
+export type CliArgs = { port: number; open: boolean; devOrigin?: string; command?: { kind: 'import-check'; home?: string } }
 
 export function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = { port: DEFAULT_PORT, open: true }
+  if (argv[0] === 'import-check') {
+    const rest = argv.slice(1)
+    if (rest.length > 1 || rest[0]?.startsWith('-')) throw new Error('import-check takes only an optional folder.')
+    args.command = rest[0] === undefined ? { kind: 'import-check' } : { kind: 'import-check', home: rest[0] }
+    return args
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--no-open') {
@@ -42,6 +52,32 @@ export function parseArgs(argv: string[]): CliArgs {
     }
   }
   return args
+}
+
+/**
+ * Dry run of the first-start import: imports `home` into a throwaway database under the temp folder and logs what
+ * came across. Writes nothing under `home`. Returns the exit code (0 fine, 1 the import would stop).
+ */
+export async function importCheck(home: string, log: (line: string) => void = console.log): Promise<number> {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sennit-import-check-'))
+  let db: ReturnType<typeof openDb> | undefined
+  try {
+    const file = dbFile(tmp)
+    db = openDb(file)
+    migrate(db, file)
+    log(formatImportSummary(await importLegacy(db, home), home))
+    return 0
+  } catch (err) {
+    log(`The import would stop: ${err instanceof Error ? err.message : String(err)}`)
+    return 1
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // closing a broken handle must not hide the result
+    }
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 }
 
 const pageUrl = (port: number, token: string) => `http://127.0.0.1:${port}/?t=${token}`
@@ -109,6 +145,9 @@ export function signalHandler(deps: {
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const args = parseArgs(argv)
+  if (args.command) {
+    process.exit(await importCheck(args.command.home ?? sennitHome()))
+  }
   const home = sennitHome()
   const token = randomBytes(24).toString('base64url')
 
