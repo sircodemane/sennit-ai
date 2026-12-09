@@ -567,9 +567,9 @@ describe('SessionManager', { timeout: 60_000 }, () => {
   it('shows a log write failure as an error and keeps the session usable', async () => {
     const onErrors: Array<(err: Error, source: 'events' | 'raw') => void> = []
     const create = SessionLog.create.bind(SessionLog)
-    vi.spyOn(SessionLog, 'create').mockImplementation((home, meta, opts) => {
+    vi.spyOn(SessionLog, 'create').mockImplementation((db, home, meta, opts) => {
       if (opts?.onError) onErrors.push(opts.onError)
-      return create(home, meta, opts)
+      return create(db, home, meta, opts)
     })
     const h = await setup(['turn.json'])
     const created = await h.manager.create(h.request({ prompt: 'one' }))

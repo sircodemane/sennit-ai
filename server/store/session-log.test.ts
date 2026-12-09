@@ -1,8 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openDb, dbFile, type Db } from '../db/db.ts';
+import { migrate } from '../db/migrations.ts';
 import { sessionDir } from '../paths.ts';
 import { tmpHome } from '../../test/helpers.ts';
+import { openTestDb } from '../../test/db.ts';
 import { writeJsonAtomic } from './json-file.ts';
 import { RAW_LOG_CAP_BYTES, SessionLog } from './session-log.ts';
 import type { SessionMeta } from './session-log.ts';
@@ -19,10 +22,13 @@ const meta = (id = 's1'): SessionMeta => ({
 });
 
 let home: Awaited<ReturnType<typeof tmpHome>>;
+let db: Db;
 beforeEach(async () => {
   home = await tmpHome();
+  db = openTestDb();
 });
 afterEach(async () => {
+  db.close();
   await home.cleanup();
 });
 
@@ -30,7 +36,7 @@ describe('SessionLog', () => {
   // M5: POSIX only; Windows has no such modes.
   it.skipIf(process.platform === 'win32')('creates the home and its folders 0700 and the log files 0600', async () => {
     const sennitHome = path.join(home.dir, 'fresh-home');
-    const log = await SessionLog.create(sennitHome, meta());
+    const log = await SessionLog.create(db, sennitHome, meta());
     log.append({ type: 'notice', level: 'info', text: 'x' });
     log.raw('in', { x: 1 });
     await log.close();
@@ -38,7 +44,6 @@ describe('SessionLog', () => {
     expect(await mode(sennitHome)).toBe(0o700);
     expect(await mode(path.join(sennitHome, 'sessions'))).toBe(0o700);
     expect(await mode(sessionDir(sennitHome, 's1'))).toBe(0o700);
-    expect(await mode(path.join(sessionDir(sennitHome, 's1'), 'events.jsonl'))).toBe(0o600);
     expect(await mode(path.join(sessionDir(sennitHome, 's1'), 'raw.jsonl'))).toBe(0o600);
     const other = path.join(home.dir, 'json-home');
     await writeJsonAtomic(path.join(other, 'sub', 'settings.json'), {});
@@ -47,58 +52,43 @@ describe('SessionLog', () => {
   });
 
   it('appends ordered envelopes and reads them back after reopen', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     const a = log.append({ type: 'state', state: 'running' });
     const b = log.append({ type: 'state', state: 'idle' });
     const c = log.append({ type: 'user.queue', id: 'q', queue: 'done' });
     expect([a.seq, b.seq, c.seq]).toEqual([1, 2, 3]);
     expect(new Date(a.at).toISOString()).toBe(a.at);
     await log.close();
-    const again = await SessionLog.open(home.dir, 's1');
+    const again = await SessionLog.open(db, home.dir, 's1');
     expect(await again.readAll()).toEqual([a, b, c]);
     await again.close();
   });
 
   it('continues seq when reopened', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     log.append({ type: 'state', state: 'running' });
     log.append({ type: 'state', state: 'idle' });
     await log.close();
-    const again = await SessionLog.open(home.dir, 's1');
+    const again = await SessionLog.open(db, home.dir, 's1');
     expect(again.append({ type: 'state', state: 'running' }).seq).toBe(3);
     await again.close();
-    const third = await SessionLog.open(home.dir, 's1');
+    const third = await SessionLog.open(db, home.dir, 's1');
     expect((await third.readAll()).map((e) => e.seq)).toEqual([1, 2, 3]);
     await third.close();
   });
 
-  it('skips a truncated last line and keeps later appends intact', async () => {
-    const log = await SessionLog.create(home.dir, meta());
-    log.append({ type: 'state', state: 'running' });
-    await log.close();
-    const file = path.join(sessionDir(home.dir, 's1'), 'events.jsonl');
-    await fs.appendFile(file, '{"seq":2,"at":"2026-01-01T00:0');
-    const again = await SessionLog.open(home.dir, 's1');
-    expect((await again.readAll()).map((e) => e.seq)).toEqual([1]);
-    expect(again.append({ type: 'state', state: 'idle' }).seq).toBe(2);
-    await again.close();
-    const third = await SessionLog.open(home.dir, 's1');
-    expect((await third.readAll()).map((e) => e.seq)).toEqual([1, 2]);
-    await third.close();
-  });
-
   it('persists meta patches', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     await log.saveMeta({ title: 'New', wasWorking: true });
     expect(log.meta.title).toBe('New');
     await log.close();
-    const again = await SessionLog.open(home.dir, 's1');
+    const again = await SessionLog.open(db, home.dir, 's1');
     expect(again.meta).toMatchObject({ id: 's1', title: 'New', wasWorking: true });
     await again.close();
   });
 
   it('writes raw frames and rotates past the cap without losing frames', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     const dir = sessionDir(home.dir, 's1');
     log.raw('in', { hello: 1 });
     log.raw('out', 'x'.repeat(RAW_LOG_CAP_BYTES));
@@ -114,7 +104,7 @@ describe('SessionLog', () => {
   });
 
   it('replaces an older raw.1.jsonl on rotation', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     const dir = sessionDir(home.dir, 's1');
     log.raw('out', 'a'.repeat(RAW_LOG_CAP_BYTES));
     log.raw('out', 'b'.repeat(RAW_LOG_CAP_BYTES));
@@ -124,25 +114,11 @@ describe('SessionLog', () => {
     expect(rotated).not.toContain('aaaa');
   });
 
-  it('surfaces an events write failure through append, close and onError', async () => {
-    const dir = sessionDir(home.dir, 's1');
-    await fs.mkdir(path.join(dir, 'events.jsonl'), { recursive: true }); // opening a directory for append fails
-    const errors: Error[] = [];
-    const log = await SessionLog.create(home.dir, meta(), { onError: (e) => errors.push(e) });
-    log.append({ type: 'state', state: 'running' }); // the failing open surfaces on first write
-    await new Promise((r) => setTimeout(r, 50));
-    expect(errors).toHaveLength(1);
-    expect(() => log.append({ type: 'state', state: 'idle' })).toThrow();
-    await expect(log.readAll()).rejects.toThrow();
-    await expect(log.close()).rejects.toThrow();
-    expect(errors).toHaveLength(1);
-  });
-
   it('keeps events working when only the raw log fails', async () => {
     const dir = sessionDir(home.dir, 's1');
     await fs.mkdir(path.join(dir, 'raw.jsonl'), { recursive: true });
     const errors: Error[] = [];
-    const log = await SessionLog.create(home.dir, meta(), { onError: (e) => errors.push(e) });
+    const log = await SessionLog.create(db, home.dir, meta(), { onError: (e) => errors.push(e) });
     log.raw('in', 0); // the failing open surfaces on first write
     await new Promise((r) => setTimeout(r, 50));
     expect(errors).toHaveLength(1);
@@ -152,23 +128,22 @@ describe('SessionLog', () => {
   });
 
   it('throws on append after close', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     await log.close();
     expect(() => log.append({ type: 'state', state: 'idle' })).toThrow('session log is closed');
     expect(() => log.raw('in', 1)).not.toThrow();
   });
 
   it('resolves concurrent close calls only after flush', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     log.append({ type: 'state', state: 'idle' });
     const [a, b] = [log.close(), log.close()];
     await Promise.all([a, b]);
-    const text = await fs.readFile(path.join(sessionDir(home.dir, 's1'), 'events.jsonl'), 'utf8');
-    expect(text.trim().split('\n')).toHaveLength(1);
+    expect(await log.readAll()).toHaveLength(1);
   });
 
   it('deletes the folder while a close is pending', async () => {
-    const log = await SessionLog.create(home.dir, meta());
+    const log = await SessionLog.create(db, home.dir, meta());
     log.append({ type: 'state', state: 'idle' });
     const closing = log.close();
     await log.delete();
@@ -177,14 +152,90 @@ describe('SessionLog', () => {
   });
 
   it('lists ids and deletes the folder', async () => {
-    expect(await SessionLog.listIds(home.dir)).toEqual([]);
-    const a = await SessionLog.create(home.dir, meta('a'));
-    const b = await SessionLog.create(home.dir, meta('b'));
+    expect(SessionLog.listIds(db)).toEqual([]);
+    const a = await SessionLog.create(db, home.dir, meta('a'));
+    const b = await SessionLog.create(db, home.dir, meta('b'));
     a.append({ type: 'state', state: 'idle' });
-    expect((await SessionLog.listIds(home.dir)).sort()).toEqual(['a', 'b']);
+    expect(SessionLog.listIds(db).sort()).toEqual(['a', 'b']);
     await a.delete();
     await b.close();
-    expect(await SessionLog.listIds(home.dir)).toEqual(['b']);
+    expect(SessionLog.listIds(db)).toEqual(['b']);
     await expect(fs.stat(sessionDir(home.dir, 'a'))).rejects.toThrow();
+  });
+
+  it('events survive reopen in order', async () => {
+    const log = await SessionLog.create(db, home.dir, meta());
+    for (const state of ['running', 'idle', 'running'] as const) log.append({ type: 'state', state });
+    await log.close();
+    const again = await SessionLog.open(db, home.dir, 's1');
+    expect((await again.readAll()).map((e) => e.seq)).toEqual([1, 2, 3]);
+    expect(again.lastSeq).toBe(3);
+    expect(again.append({ type: 'state', state: 'idle' }).seq).toBe(4);
+    await again.close();
+  });
+
+  it('open throws for an unknown session', async () => {
+    await expect(SessionLog.open(db, home.dir, 'nope')).rejects.toThrow('Session nope is not in the store');
+  });
+
+  it('a failed insert reports once and throws', async () => {
+    const errors: Array<[Error, string]> = [];
+    const log = await SessionLog.create(db, home.dir, meta(), { onError: (e, source) => errors.push([e, source]) });
+    db.exec('DROP TABLE events');
+    expect(() => log.append({ type: 'state', state: 'running' })).toThrow();
+    expect(() => log.append({ type: 'state', state: 'idle' })).toThrow();
+    expect(errors).toHaveLength(1);
+    expect(errors[0][1]).toBe('events');
+    await log.close();
+  });
+
+  it('close leaves the database open', async () => {
+    const log = await SessionLog.create(db, home.dir, meta());
+    await log.close();
+    expect(() => db.prepare('SELECT 1').get()).not.toThrow();
+  });
+
+  it('delete keeps old-layout files', async () => {
+    const log = await SessionLog.create(db, home.dir, meta());
+    const dir = sessionDir(home.dir, 's1');
+    log.append({ type: 'state', state: 'idle' });
+    log.raw('in', 1);
+    await fs.writeFile(path.join(dir, 'meta.json'), '{}');
+    await fs.writeFile(path.join(dir, 'events.jsonl'), '');
+    await log.delete();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM events').get()).toEqual({ n: 0 });
+    await expect(fs.stat(path.join(dir, 'raw.jsonl'))).rejects.toThrow();
+    await fs.stat(path.join(dir, 'meta.json'));
+    await fs.stat(path.join(dir, 'events.jsonl'));
+  });
+
+  it('delete removes an emptied folder', async () => {
+    const log = await SessionLog.create(db, home.dir, meta());
+    log.raw('in', 1);
+    await log.delete();
+    await expect(fs.stat(sessionDir(home.dir, 's1'))).rejects.toThrow();
+  });
+
+  it('meta columns follow the doc', async () => {
+    const log = await SessionLog.create(db, home.dir, meta());
+    await log.saveMeta({ lastActiveAt: '2026-02-02T00:00:00.000Z', workflow: { featureId: 'f', taskId: 't1', role: 'implementer', kind: 'implementer' } });
+    expect(db.prepare('SELECT feature_id, task_id, role, last_active_at FROM sessions').get()).toEqual({
+      feature_id: 'f', task_id: 't1', role: 'implementer', last_active_at: '2026-02-02T00:00:00.000Z',
+    });
+    await log.close();
+  });
+
+  it('append keeps up with streaming', async () => {
+    const file = openDb(dbFile(home.dir));
+    migrate(file, null);
+    const log = await SessionLog.create(file, home.dir, meta());
+    const start = performance.now();
+    for (let i = 0; i < 5000; i++) log.append({ type: 'state', state: 'running' });
+    const ms = performance.now() - start;
+    console.log(`5000 appends: ${ms.toFixed(0)} ms`);
+    expect(ms).toBeLessThan(2000);
+    await log.close();
+    file.close();
   });
 });

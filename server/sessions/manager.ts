@@ -124,11 +124,11 @@ export class SessionManager {
 
   /** Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted. */
   async load(): Promise<void> {
-    for (const id of await SessionLog.listIds(this.deps.home)) {
+    for (const id of SessionLog.listIds(this.deps.db)) {
       if (this.sessions.has(id)) continue
       let log: SessionLog
       try {
-        log = await SessionLog.open(this.deps.home, id, { onError: (err, source) => this.onLogError(id, err, source) })
+        log = await SessionLog.open(this.deps.db, this.deps.home, id, { onError: (err, source) => this.onLogError(id, err, source) })
       } catch (err) {
         console.warn(`Sennit skipped session ${id}: ${message(err)}`)
         continue
@@ -173,7 +173,7 @@ export class SessionManager {
       id: randomUUID(), projectId: req.projectId, title: (req.workflow && req.title) || titleFrom(req.prompt), cwd: req.cwd, model: req.model, ...effort,
       permissionMode: req.permissionMode, createdAt: now, lastActiveAt: now, ...(req.workflow ? { workflow: req.workflow } : {}),
     }
-    const log = await SessionLog.create(this.deps.home, meta, { onError: (err, source) => this.onLogError(meta.id, err, source) })
+    const log = await SessionLog.create(this.deps.db, this.deps.home, meta, { onError: (err, source) => this.onLogError(meta.id, err, source) })
     if (this.closing) {
       await log.delete()
       this.assertOpen()
