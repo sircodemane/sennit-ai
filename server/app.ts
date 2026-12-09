@@ -160,6 +160,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     await manager.load()
     runner = await WorkflowRunner.load({
       home,
+      db,
       projects,
       settings: () => settings,
       sessions: manager,

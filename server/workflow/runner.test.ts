@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import { featureAttention, type FeatureView } from '../../shared/workflow.ts'
 import { featureDir } from '../paths.ts'
+import type { Db } from '../db/db.ts'
+import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
@@ -63,6 +65,7 @@ class FakeSessions implements WorkflowSessions {
 
 let repo: string
 let home: string
+let db: Db
 let project: ProjectInfo
 let settings: Settings
 let fake: FakeSessions
@@ -74,6 +77,7 @@ const cleanups: (() => Promise<unknown>)[] = []
 function depsWith(gitOps: GitOps = git) {
   return {
     home,
+    db,
     projects: { get: (id: string) => (id === project.id ? project : undefined) },
     settings: () => settings,
     sessions: fake,
@@ -98,6 +102,7 @@ beforeEach(async () => {
   await run('git', [...commitArgs, '-m', 'init'], { cwd: repo })
   project = { id: 'p1', name: 'repo', path: repo, gitRoot: repo, branch: 'main' }
   settings = defaultSettings()
+  db = openTestDb()
   fake = new FakeSessions()
   events = []
   runner = await load()
@@ -106,6 +111,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const c of cleanups.splice(0)) await c()
   for (const r of runners.splice(0)) await r.shutdown()
+  db.close()
   await fs.rm(home, { recursive: true, force: true })
   await fs.rm(repo, { recursive: true, force: true })
 })
@@ -365,8 +371,12 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('a start overtaken by a newer one never claims the live step', async () => {
     const f = await runner.create(project.id, 'CSV export')
     await tool('s1', 'save_spec', { markdown: '# Spec' })
+    const g = gate()
+    fake.hold = g.promise // keeps the first planner's session from existing yet
     await runner.act(f.id, { type: 'plan_it' })
-    await runner.act(f.id, { type: 'replan' }) // before the first planner's session exists
+    await runner.act(f.id, { type: 'replan' })
+    g.open()
+    fake.hold = undefined
     await waitLive(f.id, 's3')
     await waitFor(() => fake.interrupted.includes('s2'), 'stale planner interrupted')
     expect(view(f.id).planningSessionIds).toEqual(['s3'])
@@ -557,10 +567,8 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const createSession = fake.create.bind(fake)
     fake.create = async (req) => {
       const s = await createSession(req)
-      // Make the next save fail: the feature folder becomes a file.
-      const dir = featureDir(home, project.id, req.workflow!.featureId)
-      await fs.rm(dir, { recursive: true, force: true })
-      await fs.writeFile(dir, 'not a folder')
+      // Make the next save fail.
+      db.exec("CREATE TEMP TRIGGER boom BEFORE UPDATE ON features BEGIN SELECT RAISE(ABORT, 'boom'); END")
       return s
     }
     await expect(runner.create(project.id, 'CSV export')).rejects.toThrow()
@@ -573,7 +581,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     fake.failCreates = 1
     await expect(runner.create(project.id, 'CSV export')).rejects.toThrow('Claude could not start')
     expect(runner.list()).toEqual([])
-    expect(await fs.readdir(path.join(home, 'projects', project.id, 'features')).catch(() => [])).toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM features').get()).toEqual({ n: 0 })
   })
 
   it('launchFor serves the role tools and brief only for known features', async () => {

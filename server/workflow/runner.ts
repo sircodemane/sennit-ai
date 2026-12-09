@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
+import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
@@ -29,6 +30,7 @@ export type WorkflowSessions = {
 
 export type RunnerDeps = {
   home: string
+  db: Db
   projects: { get(id: string): ProjectInfo | undefined }
   settings(): Settings
   sessions: WorkflowSessions
@@ -88,7 +90,7 @@ export class WorkflowRunner {
   private constructor(deps: RunnerDeps) {
     this.deps = deps
     this.git = deps.git ?? defaultGit
-    this.store = new FeatureStore(deps.home)
+    this.store = new FeatureStore(deps.db)
   }
 
   /** Reads the store and applies `restarted` to each feature: agent work comes back paused. */

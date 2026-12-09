@@ -1,123 +1,84 @@
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import type { Feature, ReviewRecord, Task } from '../../shared/workflow.ts'
-import { featureDir, PRIVATE_DIR, PRIVATE_FILE } from '../paths.ts'
-import { readJson, writeJsonAtomic } from '../store/json-file.ts'
+import { transaction, type Db } from '../db/db.ts'
 
 export function slugify(title: string): string {
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
   return slug || 'feature'
 }
 
-async function writeText(file: string, text: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: PRIVATE_DIR })
-  await fs.writeFile(file, text, { encoding: 'utf8', mode: PRIVATE_FILE })
+/** Insert or update a feature and replace its tasks; the importer uses this too. Never REPLACE: that would cascade. */
+export function writeFeatureRows(db: Db, feature: Feature, tasks: Task[], startText?: string): void {
+  db.prepare(
+    `INSERT INTO features (id, project_id, slug, phase, created_at, updated_at, start_text, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET slug = excluded.slug, phase = excluded.phase, updated_at = excluded.updated_at, doc = excluded.doc` +
+      (startText === undefined ? '' : ', start_text = excluded.start_text'),
+  ).run(feature.id, feature.projectId, feature.slug, feature.phase, feature.createdAt, feature.updatedAt, startText ?? '', JSON.stringify(feature))
+  db.prepare('DELETE FROM tasks WHERE feature_id = ?').run(feature.id)
+  const insert = db.prepare('INSERT INTO tasks (feature_id, id, position, status, doc) VALUES (?, ?, ?, ?, ?)')
+  tasks.forEach((t, i) => insert.run(feature.id, t.id, i, t.status, JSON.stringify(t)))
 }
 
-async function readText(file: string): Promise<string | undefined> {
-  try {
-    return await fs.readFile(file, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw err
-  }
+export function insertSpecRow(db: Db, featureId: string, version: number, markdown: string): void {
+  db.prepare('INSERT INTO specs (feature_id, version, markdown) VALUES (?, ?, ?)').run(featureId, version, markdown)
 }
 
-async function listDirs(dir: string): Promise<string[]> {
-  try {
-    return (await fs.readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw err
-  }
+export function insertReviewRow(db: Db, featureId: string, taskId: string, review: ReviewRecord): void {
+  db.prepare(
+    `INSERT INTO reviews (feature_id, task_id, pass, round, record) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(feature_id, task_id, pass, round) DO UPDATE SET record = excluded.record`,
+  ).run(featureId, taskId, review.pass, review.round, JSON.stringify(review))
 }
 
 export class FeatureStore {
-  private readonly home: string
-  constructor(home: string) {
-    this.home = home
-  }
-
-  private dir(f: Feature): string {
-    return featureDir(this.home, f.projectId, f.id)
+  private readonly db: Db
+  constructor(db: Db) {
+    this.db = db
   }
 
   async loadAll(): Promise<{ feature: Feature; tasks: Task[] }[]> {
-    const out: { feature: Feature; tasks: Task[] }[] = []
-    const projectsRoot = path.join(this.home, 'projects')
-    for (const pid of await listDirs(projectsRoot)) {
-      const featuresRoot = path.join(projectsRoot, pid, 'features')
-      for (const fid of await listDirs(featuresRoot)) {
-        const dir = path.join(featuresRoot, fid)
-        try {
-          const feature = await readJson<Feature | undefined>(path.join(dir, 'feature.json'), undefined)
-          if (!feature) continue
-          const tasks = await readJson<Task[]>(path.join(dir, 'tasks.json'), [])
-          out.push({ feature, tasks })
-        } catch (err) {
-          console.warn(`Skipping unreadable feature folder ${dir}: ${(err as Error).message}`)
-        }
-      }
-    }
-    return out
+    const features = this.db.prepare('SELECT id, doc FROM features ORDER BY created_at, id').all() as { id: string; doc: string }[]
+    const tasks = this.db.prepare('SELECT doc FROM tasks WHERE feature_id = ? ORDER BY position')
+    return features.map((f) => ({
+      feature: JSON.parse(f.doc) as Feature,
+      tasks: (tasks.all(f.id) as { doc: string }[]).map((t) => JSON.parse(t.doc) as Task),
+    }))
   }
 
   async create(feature: Feature, startText: string): Promise<void> {
-    const dir = this.dir(feature)
-    await writeJsonAtomic(path.join(dir, 'feature.json'), feature)
-    await writeJsonAtomic(path.join(dir, 'tasks.json'), [])
-    await writeText(path.join(dir, 'start.md'), startText)
+    transaction(this.db, () => writeFeatureRows(this.db, feature, [], startText))
   }
 
   async save(feature: Feature, tasks: Task[]): Promise<void> {
-    const dir = this.dir(feature)
-    await writeJsonAtomic(path.join(dir, 'feature.json'), feature)
-    await writeJsonAtomic(path.join(dir, 'tasks.json'), tasks)
+    transaction(this.db, () => writeFeatureRows(this.db, feature, tasks))
   }
 
   async saveSpec(feature: Feature, markdown: string): Promise<number> {
-    const dir = this.dir(feature)
-    const current = path.join(dir, 'spec.md')
-    try {
-      await fs.rename(current, path.join(dir, `spec.${feature.specVersion}.md`))
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    }
-    await writeText(current, markdown)
-    return feature.specVersion + 1
+    const version = feature.specVersion + 1
+    insertSpecRow(this.db, feature.id, version, markdown)
+    return version
   }
 
-  async readSpec(feature: Feature, version?: number): Promise<string | undefined> {
-    const name = version === undefined || version === feature.specVersion ? 'spec.md' : `spec.${version}.md`
-    return readText(path.join(this.dir(feature), name))
+  async readSpec(feature: Feature, version: number = feature.specVersion): Promise<string | undefined> {
+    const row = this.db.prepare('SELECT markdown FROM specs WHERE feature_id = ? AND version = ?').get(feature.id, version) as { markdown: string } | undefined
+    return row?.markdown
   }
 
   async readStart(feature: Feature): Promise<string> {
-    return (await readText(path.join(this.dir(feature), 'start.md'))) ?? ''
+    const row = this.db.prepare('SELECT start_text FROM features WHERE id = ?').get(feature.id) as { start_text: string } | undefined
+    return row?.start_text ?? ''
   }
 
   async writeReview(feature: Feature, taskId: string, review: ReviewRecord): Promise<string> {
-    const name = `${taskId}-${review.pass}-${review.round}.json`
-    await writeJsonAtomic(path.join(this.dir(feature), 'reviews', name), review)
-    return name
+    insertReviewRow(this.db, feature.id, taskId, review)
+    return `${taskId}-${review.pass}-${review.round}.json`
   }
 
   async readReviews(feature: Feature, taskId: string): Promise<ReviewRecord[]> {
-    const dir = path.join(this.dir(feature), 'reviews')
-    let names: string[]
-    try {
-      names = await fs.readdir(dir)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw err
-    }
-    const prefix = `${taskId}-`
-    const mine = names.filter((n) => n.startsWith(prefix) && /^\d+-\d+\.json$/.test(n.slice(prefix.length)))
-    const records = await Promise.all(mine.map((n) => readJson<ReviewRecord | undefined>(path.join(dir, n), undefined)))
-    return records.filter((r): r is ReviewRecord => !!r).sort((a, b) => a.pass - b.pass || a.round - b.round)
+    const rows = this.db.prepare('SELECT record FROM reviews WHERE feature_id = ? AND task_id = ? ORDER BY pass, round').all(feature.id, taskId) as { record: string }[]
+    return rows.map((r) => JSON.parse(r.record) as ReviewRecord)
   }
 
   async remove(feature: Feature): Promise<void> {
-    await fs.rm(this.dir(feature), { recursive: true, force: true })
+    this.db.prepare('DELETE FROM features WHERE id = ?').run(feature.id)
   }
 }
