@@ -26,7 +26,10 @@ export class PushRefused extends Error {}
 /** Set as the clone's push address, so a plain `git push` there goes nowhere. */
 const BLOCKED_PUSH_URL = 'sennit-blocks-pushes-from-this-clone'
 const HOOKS_KEY = 'core.hooksPath'
-/** Settings the clone takes from the checkout's own config, when set there. */
+/**
+ * Settings the clone takes from the checkout: where the value git uses in the checkout differs from what the clone
+ * resolves on its own (a work identity from an includeIf on the checkout's path, say), it goes in the clone's config.
+ */
 const COPIED_CONFIG_KEYS = ['user.name', 'user.email', 'user.signingkey', 'commit.gpgsign', 'gpg.format', 'core.autocrlf', 'core.eol', 'core.hooksPath']
 
 export type GitOps = {
@@ -103,25 +106,39 @@ async function subfolder(gitRoot: string, projectPath: string): Promise<string> 
   return rel
 }
 
+/** The value git uses in `dir`, from every config file and include that applies there (includeIf among them). */
 async function configValue(dir: string, key: string): Promise<string | undefined> {
   try {
-    return (await runGit(dir, ['config', '--local', '--get', key])).trimEnd()
+    return (await runGit(dir, ['config', '--get', key])).trimEnd()
   } catch (err) {
     if ((err as GitError).code === 1) return undefined
     throw err
   }
 }
 
-async function makeWritable(dir: string): Promise<void> {
+/**
+ * Lets `fs.rm` delete everything under `dir`. A `--local` clone hardlinks its objects to the checkout's, so a file's
+ * mode there is the person's file's mode too: on POSIX, where deleting needs only writable directories, no file is
+ * touched; Windows won't delete a read-only file, so there (and only there) read-only files are made writable.
+ */
+export async function makeDeletable(dir: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const windows = platform === 'win32'
+  if (!windows) await addOwnerWrite(dir) // directories are the clone's own, never linked
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) await makeWritable(full)
-    else if (!entry.isSymbolicLink()) await fs.chmod(full, 0o666)
+    if (entry.isDirectory()) await makeDeletable(full, platform)
+    else if (windows && entry.isFile()) await addOwnerWrite(full)
   }
 }
 
+/** u+w, keeping the other bits; nothing when already set. */
+async function addOwnerWrite(p: string): Promise<void> {
+  const { mode } = await fs.lstat(p)
+  if ((mode & 0o200) === 0) await fs.chmod(p, (mode & 0o7777) | 0o200)
+}
+
 async function removeClone(clonePath: string): Promise<void> {
-  await makeWritable(clonePath).catch((err) => {
+  await makeDeletable(clonePath).catch((err) => {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   })
   await fs.rm(clonePath, { recursive: true, force: true })
@@ -205,7 +222,7 @@ export const git: GitOps = {
       const copyConfig = async (keys: string[]) => {
         for (const key of keys) {
           const value = await configValue(gitRoot, key)
-          if (value !== undefined) await runGit(clonePath, ['config', '--local', key, value])
+          if (value !== undefined && value !== (await configValue(clonePath, key))) await runGit(clonePath, ['config', '--local', key, value])
         }
       }
       await copyConfig(COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
@@ -254,16 +271,26 @@ export const git: GitOps = {
   removeClone,
 
   async pushBack({ clonePath, gitRoot, commit, branch }) {
+    const env = { ...process.env, LC_ALL: 'C', LANGUAGE: '' } // English messages, so the refusals below are recognised
+    const textOf = (err: unknown) => (err as GitError).stderr ?? (err as Error).message
+    const missing = (err: unknown) => (err as GitError).code === 'ENOENT' || /does not appear to be a git repository|not a git repository/.test(textOf(err))
+    const notFound = () => new PushRefused(`Sennit can't find your project folder at ${gitRoot}. If it moved, update the project in Sennit, then push again.`)
+    const checkedOut = () => new PushRefused(`Your project folder has ${branch} checked out, so git won't update it. Check out a different branch there, then push again.`)
+    // Refused wherever it is checked out, before git is asked: with receive.denyCurrentBranch set to updateInstead,
+    // warn or ignore, git would take the push and rewrite, or fall out of step with, the person's working files.
+    let worktrees: string
     try {
-      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], {
-        timeout: CLONE_TIMEOUT_MS,
-        env: { ...process.env, LC_ALL: 'C', LANGUAGE: '' }, // English messages, so the refusals below are recognised
-      })
+      worktrees = await runGit(gitRoot, ['worktree', 'list', '--porcelain'], { env })
     } catch (err) {
-      const text = (err as GitError).stderr ?? (err as Error).message
-      if (/refusing to update checked out branch|branch is currently checked out/.test(text)) {
-        throw new PushRefused(`Your project folder has ${branch} checked out, so git won't update it. Check out a different branch there, then push again.`)
-      }
+      throw missing(err) ? notFound() : err
+    }
+    if (worktrees.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) throw checkedOut()
+    try {
+      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], { timeout: CLONE_TIMEOUT_MS, env })
+    } catch (err) {
+      const text = textOf(err)
+      if (/refusing to update checked out branch|branch is currently checked out/.test(text)) throw checkedOut()
+      if (/does not appear to be a git repository/.test(text)) throw notFound() // ENOENT here would be the clone's folder
       if (/non-fast-forward|fetch first|\[rejected\]/.test(text)) {
         throw new PushRefused(`${branch} in your project folder has commits Sennit's copy doesn't. Sennit never overwrites them; merge or remove them there, then push again.`)
       }
