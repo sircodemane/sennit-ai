@@ -2,7 +2,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { WorktreeInfo } from '../../shared/workflow.ts'
+import type { CloneInfo } from '../../shared/workflow.ts'
 import { killTree } from '../claude/kill-tree.ts'
 import { parseIncludes } from './worktree-include.ts'
 
@@ -12,29 +12,39 @@ export const SETUP_TIMEOUT_MS = 15 * 60_000
 export const SETUP_OUTPUT_CHARS = 64_000 // keep the tail
 
 const GIT_TIMEOUT_MS = 60_000
-const WORKTREE_ADD_TIMEOUT_MS = 10 * 60_000
+const CLONE_TIMEOUT_MS = 10 * 60_000
 const GIT_MAX_BUFFER = 64 * 1024 * 1024
 /** After a kill, how long to wait for the setup's pipes to close before reporting anyway. */
 const KILL_GRACE_MS = 5_000
 
-/** The feature's branch or worktree folder is already there; nothing was created. */
-export class WorktreeExists extends Error {}
+/** The feature's branch or clone folder is already there; nothing was created. */
+export class CloneExists extends Error {}
+
+/** git would not take the push; the message is plain words for the person. */
+export class PushRefused extends Error {}
+
+/** Set as the clone's push address, so a plain `git push` there goes nowhere. */
+const BLOCKED_PUSH_URL = 'sennit-blocks-pushes-from-this-clone'
+/** Settings the clone takes from the checkout's own config, when set there. */
+const COPIED_CONFIG_KEYS = ['user.name', 'user.email', 'user.signingkey', 'commit.gpgsign', 'gpg.format', 'core.autocrlf', 'core.eol', 'core.hooksPath']
 
 export type GitOps = {
   head(dir: string): Promise<string>
   /** `git status --porcelain` is empty. */
   isClean(dir: string): Promise<boolean>
-  createWorktree(o: { projectPath: string; gitRoot: string; worktreePath: string; branch: string }): Promise<WorktreeInfo>
-  /** Relative paths copied (directories end with '/'). */
-  copyIncludes(gitRoot: string, worktreeRoot: string): Promise<string[]>
+  createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
+  /** Relative paths copied (directories end with '/'); single files are made read-only. */
+  copyIncludes(gitRoot: string, cloneRoot: string): Promise<string[]>
   runSetup(command: string, cwd: string, o?: { timeoutMs?: number }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
-  /** `force` removes it even with changes in it; only for a worktree Sennit just made. */
-  removeWorktree(gitRoot: string, worktreePath: string, o?: { force?: boolean }): Promise<void>
+  /** Deletes the clone folder, read-only files included; a missing folder is fine. */
+  removeClone(clonePath: string): Promise<void>
+  /** Push `commit` to `refs/heads/<branch>` in the checkout at `gitRoot`; never forced. */
+  pushBack(o: { clonePath: string; gitRoot: string; commit: string; branch: string }): Promise<void>
+  /** `git rev-list --count from..to`. */
+  countCommits(dir: string, from: string, to: string): Promise<number>
   /** `refs/heads/<branch>` exists in the repo at `gitRoot`. */
   branchExists(gitRoot: string, branch: string): Promise<boolean>
-  /** `git branch -D`: only for a branch Sennit just made. */
-  deleteBranch(gitRoot: string, branch: string): Promise<void>
 }
 
 type GitError = Error & { code?: number | string; stderr?: string }
@@ -90,6 +100,30 @@ async function subfolder(gitRoot: string, projectPath: string): Promise<string> 
     throw new Error(`The project folder ${projectPath} is not inside its git root ${gitRoot}.`)
   }
   return rel
+}
+
+async function configValue(dir: string, key: string): Promise<string | undefined> {
+  try {
+    return (await runGit(dir, ['config', '--local', '--get', key])).trimEnd()
+  } catch (err) {
+    if ((err as GitError).code === 1) return undefined
+    throw err
+  }
+}
+
+async function makeWritable(dir: string): Promise<void> {
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) await makeWritable(full)
+    else if (!entry.isSymbolicLink()) await fs.chmod(full, 0o666)
+  }
+}
+
+async function removeClone(clonePath: string): Promise<void> {
+  await makeWritable(clonePath).catch((err) => {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  })
+  await fs.rm(clonePath, { recursive: true, force: true })
 }
 
 async function readInclude(gitRoot: string): Promise<string | undefined> {
@@ -158,17 +192,29 @@ export const git: GitOps = {
     return (await runGit(dir, ['status', '--porcelain'])).trim() === ''
   },
 
-  async createWorktree({ projectPath, gitRoot, worktreePath, branch }) {
+  async createClone({ projectPath, gitRoot, clonePath, branch }) {
     const sub = await subfolder(gitRoot, projectPath)
-    if (await branchExists(gitRoot, branch)) throw new WorktreeExists(`branch ${branch} already exists`)
-    if (await pathExists(worktreePath)) throw new WorktreeExists(`folder ${worktreePath} already exists`)
+    if (await branchExists(gitRoot, branch)) throw new CloneExists(`branch ${branch} already exists`)
+    if (await pathExists(clonePath)) throw new CloneExists(`folder ${clonePath} already exists`)
     const baseCommit = await git.head(projectPath)
-    await fs.mkdir(path.dirname(worktreePath), { recursive: true })
-    await runGit(projectPath, ['worktree', 'add', '-b', branch, worktreePath, baseCommit], { timeout: WORKTREE_ADD_TIMEOUT_MS })
-    return { branch, path: worktreePath, sessionCwd: path.join(worktreePath, sub), baseCommit }
+    await fs.mkdir(path.dirname(clonePath), { recursive: true })
+    try {
+      await runGit(gitRoot, ['clone', '--local', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
+      // The checkout's settings go in first: core.autocrlf and core.eol decide how files are written out.
+      for (const key of COPIED_CONFIG_KEYS) {
+        const value = await configValue(gitRoot, key)
+        if (value !== undefined) await runGit(clonePath, ['config', '--local', key, value])
+      }
+      await runGit(clonePath, ['remote', 'set-url', '--push', 'origin', BLOCKED_PUSH_URL])
+      await runGit(clonePath, ['checkout', '-q', '-b', branch, baseCommit], { timeout: CLONE_TIMEOUT_MS })
+    } catch (err) {
+      await removeClone(clonePath).catch(() => {})
+      throw err
+    }
+    return { branch, path: clonePath, sessionCwd: path.join(clonePath, sub), baseCommit }
   },
 
-  async copyIncludes(gitRoot, worktreeRoot) {
+  async copyIncludes(gitRoot, cloneRoot) {
     const text = await readInclude(gitRoot)
     if (text === undefined) return []
     const rules = parseIncludes(text)
@@ -186,9 +232,10 @@ export const git: GitOps = {
       }
     }
     for (const rel of picked) {
-      const dst = under(worktreeRoot, rel)
+      const dst = under(cloneRoot, rel)
       await fs.mkdir(path.dirname(dst), { recursive: true })
       await fs.cp(under(gitRoot, rel), dst, { recursive: true, force: false, errorOnExist: false })
+      if (!rel.endsWith('/')) await fs.chmod(dst, 0o444)
     }
     return picked
   },
@@ -199,13 +246,26 @@ export const git: GitOps = {
     return runGit(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '-M', from, to])
   },
 
-  async removeWorktree(gitRoot, worktreePath, o = {}) {
-    await runGit(gitRoot, ['worktree', 'remove', ...(o.force ? ['--force'] : []), worktreePath])
+  removeClone,
+
+  async pushBack({ clonePath, gitRoot, commit, branch }) {
+    try {
+      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], { timeout: CLONE_TIMEOUT_MS })
+    } catch (err) {
+      const text = (err as GitError).stderr ?? (err as Error).message
+      if (/refusing to update checked out branch|branch is currently checked out/.test(text)) {
+        throw new PushRefused(`Your project folder has ${branch} checked out, so git won't update it. Check out a different branch there, then push again.`)
+      }
+      if (/non-fast-forward|fetch first|\[rejected\]/.test(text)) {
+        throw new PushRefused(`${branch} in your project folder has commits Sennit's copy doesn't. Sennit never overwrites them; merge or remove them there, then push again.`)
+      }
+      throw err
+    }
+  },
+
+  async countCommits(dir, from, to) {
+    return Number((await runGit(dir, ['rev-list', '--count', `${from}..${to}`])).trim())
   },
 
   branchExists,
-
-  async deleteBranch(gitRoot, branch) {
-    await runGit(gitRoot, ['branch', '-D', branch])
-  },
 }

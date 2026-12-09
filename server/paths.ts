@@ -33,6 +33,6 @@ export function featureDir(home: string, projectId: string, featureId: string): 
   return path.join(home, 'projects', projectId, 'features', featureId);
 }
 
-export function worktreeDir(home: string, projectId: string, slug: string): string {
-  return path.join(home, 'worktrees', projectId, slug);
+export function cloneDir(home: string, projectId: string, slug: string): string {
+  return path.join(home, 'clones', projectId, slug);
 }
