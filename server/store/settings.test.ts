@@ -206,7 +206,20 @@ describe('workflow settings', () => {
     const { workflow: _w, ...old } = s;
     expect(validateSettings(old, { lenient: true }).workflow).toEqual(defaultSettings().workflow);
   });
-it('keeps pushBack globally and per project, and rejects an unknown value', () => {    const s = defaultSettings();    const w = { gates: { ...s.workflow.gates, pushBack: 'ask' }, projects: { p: { gates: { pushBack: 'off' } } } };    const out = validateSettings({ ...s, workflow: w }).workflow;    expect(out.gates.pushBack).toBe('ask');    expect(out.projects.p.gates?.pushBack).toBe('off');    expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { ...s.workflow.gates, pushBack: 'sometimes' } } })).toThrow(/pushBack must be auto, ask or off/);    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { pushBack: 'sometimes' } } } } })).toThrow(/pushBack must be auto, ask or off/);  });  it('fills pushBack for stored settings that lack it', () => {    const s = defaultSettings();    const old = { ...s, workflow: { gates: { planReview: 'auto', taskReview: 'off' }, projects: {} } };    expect(validateSettings(old).workflow.gates).toEqual({ planReview: 'auto', taskReview: 'off', pushBack: 'auto' });  });
+  it('keeps pushBack globally and per project, and rejects an unknown value', () => {
+    const s = defaultSettings();
+    const w = { gates: { ...s.workflow.gates, pushBack: 'ask' }, projects: { p: { gates: { pushBack: 'off' } } } };
+    const out = validateSettings({ ...s, workflow: w }).workflow;
+    expect(out.gates.pushBack).toBe('ask');
+    expect(out.projects.p.gates?.pushBack).toBe('off');
+    expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { ...s.workflow.gates, pushBack: 'sometimes' } } })).toThrow(/pushBack must be auto, ask or off/);
+    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { pushBack: 'sometimes' } } } } })).toThrow(/pushBack must be auto, ask or off/);
+  });
+  it('fills pushBack for stored settings that lack it', () => {
+    const s = defaultSettings();
+    const old = { ...s, workflow: { gates: { planReview: 'auto', taskReview: 'off' }, projects: {} } };
+    expect(validateSettings(old).workflow.gates).toEqual({ planReview: 'auto', taskReview: 'off', pushBack: 'auto' });
+  });
   it('drops unknown keys inside workflow', () => {
     const s = defaultSettings();
     const w = { gates: { ...s.workflow.gates, extra: 1 }, extra: 2, projects: { p: { setupCommand: 'npm i', gates: { planReview: 'auto' }, extra: 3 } } };
