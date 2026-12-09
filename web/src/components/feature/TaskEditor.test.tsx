@@ -98,6 +98,29 @@ describe('TaskEditor', () => {
     expect(within(cards()[0]).queryByRole('checkbox')).toBeNull()
   })
 
+  it('keeps a dependency on a task moved below it visible, so it can be unticked', async () => {
+    const post = server()
+    show(two())
+    await userEvent.click(within(cards()[1]).getByRole('button', { name: 'Move up' }))
+    const dep = within(cards()[0]).getByRole('checkbox', { name: '2 (comes after this task)' }) as HTMLInputElement
+    expect(dep.checked).toBe(true)
+    expect(within(cards()[1]).getByRole('checkbox', { name: '1' })).toHaveProperty('checked', false)
+    await userEvent.click(dep)
+    expect(within(cards()[0]).queryByRole('checkbox')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect((post.mock.calls[0][1] as { tasks: TaskEdit[] }).tasks[0]).toMatchObject({ id: 't2', dependsOn: [] })
+  })
+
+  it('shows a dependency on a task no longer in the list as removed, and lets it go', async () => {
+    const post = server()
+    show(featureView({ phase: 'plan_review', tasks: [task({ id: 't1', order: 1, title: 'Only', dependsOn: ['t9'] })] }))
+    const dep = within(cards()[0]).getByRole('checkbox', { name: 'a removed task' }) as HTMLInputElement
+    expect(dep.checked).toBe(true)
+    await userEvent.click(dep)
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect((post.mock.calls[0][1] as { tasks: TaskEdit[] }).tasks[0]).toMatchObject({ id: 't1', dependsOn: [] })
+  })
+
   it('sends an added task without an id, and Delete removes one', async () => {
     const post = server()
     show(two())

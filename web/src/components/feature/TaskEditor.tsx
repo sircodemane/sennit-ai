@@ -47,11 +47,27 @@ const FIELDS: { field: Field; label: string; rows?: number }[] = [
   { field: 'testFirst', label: 'Test first', rows: 2 },
 ]
 
+type DependChoice = { id: string; label: string }
+
+/**
+ * What draft `i` can tick under Depends on. New dependencies only on earlier saved tasks (by their current number); a
+ * dependency it already holds on a later task, or on one no longer in the list, stays listed so it can be unticked.
+ */
+function dependChoices(drafts: Draft[], i: number): DependChoice[] {
+  const earlier = drafts.slice(0, i).flatMap((e, j) => (e.id ? [{ id: e.id, label: `${j + 1}` }] : []))
+  const listed = new Set(earlier.map((c) => c.id))
+  const held = (drafts[i].dependsOn ?? []).filter((d) => !listed.has(d)).map((d) => {
+    const j = drafts.findIndex((x) => x.id === d)
+    return { id: d, label: j >= 0 ? `${j + 1} (comes after this task)` : 'a removed task' }
+  })
+  return [...earlier, ...held]
+}
+
 type CardProps = {
   draft: Draft
   index: number
-  /** Earlier tasks that can be depended on: saved ones, by 1-based number. */
-  earlier: { id: string; n: number }[]
+  /** The Depends on checkboxes: earlier saved tasks, then any other dependency the task already holds (see `dependChoices`). */
+  choices: DependChoice[]
   canMoveUp: boolean
   canMoveDown: boolean
   focus: boolean
@@ -63,7 +79,7 @@ type CardProps = {
   onDelete: () => void
 }
 
-function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, disabled, status, onChange, onMove, onDelete }: CardProps) {
+function DraftCard({ draft, index, choices, canMoveUp, canMoveDown, focus, disabled, status, onChange, onMove, onDelete }: CardProps) {
   const id = useId()
   const titleRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -131,13 +147,13 @@ function DraftCard({ draft, index, earlier, canMoveUp, canMoveDown, focus, disab
           onChange={(e) => set({ areas: e.target.value.split('\n') })}
         />
       </div>
-      {earlier.length > 0 && (
+      {choices.length > 0 && (
         <fieldset className={styles.depends}>
           <legend className={styles.noteLabel}>Depends on</legend>
-          {earlier.map(({ id: dep, n }) => (
+          {choices.map(({ id: dep, label }) => (
             <label key={dep} className={styles.depend}>
               <input type="checkbox" disabled={disabled} checked={draft.dependsOn?.includes(dep) ?? false} onChange={(e) => toggle(dep, e.target.checked)} />
-              {`${n}`}
+              {label}
             </label>
           ))}
         </fieldset>
@@ -198,7 +214,7 @@ export function TaskEditor({ feature, onClose, focusTaskId }: { feature: Feature
             key={d.key}
             draft={d}
             index={i + 1}
-            earlier={drafts.slice(0, i).flatMap((e, j) => (e.id ? [{ id: e.id, n: j + 1 }] : []))}
+            choices={dependChoices(drafts, i)}
             canMoveUp={i > 0 && !drafts[i - 1].locked}
             canMoveDown={i < drafts.length - 1}
             focus={d.key === focusKey}
