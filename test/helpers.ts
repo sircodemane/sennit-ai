@@ -5,7 +5,8 @@ import path from 'node:path';
 
 export async function tmpHome(): Promise<{ dir: string; cleanup(): Promise<void> }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-test-'));
-  return { dir, cleanup: () => fs.rm(dir, { recursive: true, force: true }) };
+  // Windows may hold a folder for a moment after a process that ran in it has exited (EBUSY): retry, as Node advises.
+  return { dir, cleanup: () => fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
 const FAKE_CLAUDE = path.resolve(import.meta.dirname, 'fake-claude', 'fake-claude.mjs');
