@@ -47,7 +47,7 @@ describe('TaskTray', () => {
 
   it('only watchers: muted Watching line, no running count', () => {
     tray(list({ watching: [row('w', { ambient: true })] }))
-    expect(screen.getByText('Watching (1)')).toBeTruthy()
+    expect(screen.getByText('◦ Watching (1)')).toBeTruthy()
     expect(screen.queryByText(/running in the background/)).toBeNull()
   })
 
@@ -128,6 +128,8 @@ describe('TaskTray', () => {
     tray(list({ running: [row('r')], finished: [row('a', { description: 'npm test', status: 'completed', summary: '1598 passed' })] }))
     fireEvent.click(screen.getByText(/running in the background/))
     expect(screen.getByText('Finished (1)')).toBeTruthy()
+    expect(screen.queryByText('1598 passed')).toBeNull()
+    fireEvent.click(screen.getByText('Finished (1)'))
     expect(screen.getByText('done')).toBeTruthy()
     expect(screen.getByText('1598 passed')).toBeTruthy()
   })
@@ -142,5 +144,12 @@ describe('TaskTray', () => {
     cleanup()
     render(<TaskTray sessionId="s2" tasks={list({ running: [row('a')] })} onOpenAgent={vi.fn()} />)
     expect(screen.queryByText('Stop')).toBeNull()
+  })
+  it('shows the stored state of the session it is given when the session changes', () => {
+    localStorage.setItem('sennit.tray.s2', 'open')
+    const r = tray(list({ running: [row('a')] }))
+    expect(screen.queryByText('Stop')).toBeNull()
+    r.rerender(<TaskTray sessionId="s2" tasks={list({ running: [row('a')] })} onOpenAgent={vi.fn()} />)
+    expect(screen.getByText('Stop')).toBeTruthy()
   })
 })

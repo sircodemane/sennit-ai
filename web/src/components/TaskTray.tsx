@@ -120,10 +120,17 @@ function Rows({ tasks, ...shared }: Shared & { tasks: TaskRow[] }) {
 }
 
 /** The background tasks of a session as a tray above the message box: one line when closed, the rows when open. */
-export function TaskTray({ sessionId, tasks, onOpenAgent }: { sessionId: string; tasks: TaskList; onOpenAgent(toolUseId: string): void }) {
+export function TaskTray(props: TrayProps) {
+  // One tray per session: its open state and boxes belong to that session.
+  return <SessionTray key={props.sessionId} {...props} />
+}
+
+type TrayProps = { sessionId: string; tasks: TaskList; onOpenAgent(toolUseId: string): void }
+
+function SessionTray({ sessionId, tasks, onOpenAgent }: TrayProps) {
   const [open, setOpenState] = useState(() => readOpen(sessionId))
   const [watchOpen, setWatchOpen] = useState(false)
-  const [finishedOpen, setFinishedOpen] = useState(true)
+  const [finishedOpen, setFinishedOpen] = useState(false)
   // Kept here, not in the row: a task that finishes moves to another list and its open output box stays open.
   const [shown, setShown] = useState<Set<string>>(() => new Set())
   const { running, watching, finished } = tasks
@@ -164,7 +171,7 @@ export function TaskTray({ sessionId, tasks, onOpenAgent }: { sessionId: string;
             ) : onlyFinished ? (
               <span>{`Nothing running · ${finished.length} finished`}</span>
             ) : (
-              <span>{`Watching (${watching.length})`}</span>
+              <span>{`◦ Watching (${watching.length})`}</span>
             )}
           </button>
           {onlyFinished && (
@@ -184,7 +191,7 @@ export function TaskTray({ sessionId, tasks, onOpenAgent }: { sessionId: string;
                   <div className={styles.fold}>
                     <button type="button" className={styles.toggle} aria-expanded={watchOpen} onClick={() => setWatchOpen(!watchOpen)}>
                       <span aria-hidden="true">{watchOpen ? '▾' : '▸'}</span>
-                      <span>{`Watching (${watching.length})`}</span>
+                      <span>{`◦ Watching (${watching.length})`}</span>
                     </button>
                   </div>
                   {watchOpen && rows(watching)}
