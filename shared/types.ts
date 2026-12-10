@@ -83,7 +83,7 @@ export type SessionActivity = { kind: 'tool'; tool: string; summary: string } | 
 export type SessionSummary = {
   id: string; projectId: string; title: string; cwd: string; model: string; effort?: string
   permissionMode: PermissionMode; claudeSessionId?: string; createdAt: string; lastActiveAt: string
-  state: SessionState; openDecisions: number; backgroundTasks: number
+  state: SessionState; openDecisions: number; liveTasks: { id: string; ambient: boolean }[]
   interruptedByShutdown?: boolean; error?: string
   activity?: SessionActivity; branch?: string
   workflow?: SessionWorkflowTag

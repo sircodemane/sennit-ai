@@ -358,7 +358,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     const idle = await h.manager.create(h.request({ prompt: 'a' }))
     await h.stateIs(idle.id, 'done_unread')
     const bg = await h.manager.create(h.request({ prompt: 'b' }))
-    await waitFor(() => h.manager.get(bg.id)?.state === 'done_unread' && h.manager.get(bg.id)?.backgroundTasks === 1, 'background session idle')
+    await waitFor(() => h.manager.get(bg.id)?.state === 'done_unread' && h.manager.get(bg.id)?.liveTasks.length === 1, 'background session idle')
     const dec = await h.manager.create(h.request({ prompt: 'c' }))
     await waitFor(() => h.events.some((e) => e.type === 'session.event' && e.sessionId === dec.id
       && e.envelope.event.type === 'state' && e.envelope.event.state === 'idle'), 'decision session idle')
@@ -379,14 +379,24 @@ describe('SessionManager', { timeout: 60_000 }, () => {
   it('counts no background tasks after a restart, though the log still lists one', async () => {
     const h = await setup(['background.json'])
     const created = await h.manager.create(h.request({ prompt: 'start the dev server' }))
-    await waitFor(() => h.manager.get(created.id)?.backgroundTasks === 1, 'background task running')
+    await waitFor(() => h.manager.get(created.id)?.liveTasks.length === 1, 'background task running')
+    expect(h.manager.get(created.id)?.liveTasks).toEqual([{ id: 'bg1', ambient: false }])
     await h.manager.shutdown()
 
     const h2 = await setup([], { home: h.home })
     await h2.manager.load()
-    expect(h2.manager.get(created.id)?.backgroundTasks).toBe(0)
+    expect(h2.manager.get(created.id)?.liveTasks).toEqual([])
     const lists = (await h2.manager.events(created.id)).filter((e) => e.event.type === 'background')
     expect(lists.at(-1)?.event).toMatchObject({ tasks: [{ id: 'bg1' }] }) // the stale list the page used to read
+  })
+
+  it('an ambient watcher is live and marked, and still keeps the session awake', async () => {
+    const h = await setup(['background-ambient.json'])
+    const created = await h.manager.create(h.request({ prompt: 'watch' }))
+    await waitFor(() => h.manager.get(created.id)?.state === 'done_unread' && h.manager.get(created.id)?.liveTasks.length === 1, 'watcher live')
+    expect(h.manager.get(created.id)?.liveTasks).toEqual([{ id: 'w1', ambient: true }])
+    await h.manager.tick(Date.now() + 31 * MINUTE)
+    expect(h.manager.get(created.id)?.state).not.toBe('asleep')
   })
 
   it('keeps a finished turn unread through sleep and restart until viewed', async () => {

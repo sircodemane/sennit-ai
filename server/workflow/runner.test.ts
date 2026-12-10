@@ -40,7 +40,7 @@ class FakeSessions implements WorkflowSessions {
     const id = `s${++this.n}`
     const s: SessionSummary = {
       id, projectId: req.projectId, title: req.title ?? '', cwd: req.cwd, model: req.model, permissionMode: req.permissionMode,
-      createdAt: '2026-12-08T00:00:00Z', lastActiveAt: '2026-12-08T00:00:00Z', state: 'working', openDecisions: 0, backgroundTasks: 0,
+      createdAt: '2026-12-08T00:00:00Z', lastActiveAt: '2026-12-08T00:00:00Z', state: 'working', openDecisions: 0, liveTasks: [],
       ...(req.workflow ? { workflow: req.workflow } : {}),
     }
     this.all.set(id, s)
@@ -119,7 +119,7 @@ afterEach(async () => {
 function metaOf(id: string): SessionMeta {
   const s = fake.get(id)
   if (!s) throw new Error(`no session ${id}`)
-  const { state: _s, openDecisions: _o, backgroundTasks: _b, ...meta } = s
+  const { state: _s, openDecisions: _o, liveTasks: _b, ...meta } = s
   return meta
 }
 function tool(sessionId: string, name: string, args: unknown, r: WorkflowRunner = runner) {

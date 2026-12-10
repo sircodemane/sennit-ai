@@ -66,7 +66,7 @@ type Session = {
   toolsInFlight: Map<string, { tool: string; summary: string }>
   /** The git branch of the session folder, as last read. */
   branch?: string
-  backgroundTasks: number
+  liveTasks: { id: string; ambient: boolean }[]
   /** A turn finished since the session was last viewed (kept in meta, so it survives sleep and restart). */
   unread: boolean
   /** Claude refused to start or stopped unexpectedly. Cleared by the next send or a successful start. */
@@ -280,7 +280,7 @@ export class SessionManager {
       const conn = s.conn
       if (!conn || s.stopping === conn || s.starting || s.queue.length > 0) continue
       // No state event yet means Claude has not started a turn: idle.
-      if ((s.claudeState ?? 'idle') !== 'idle' || s.backgroundTasks > 0 || this.deps.inbox.countFor(s.id) > 0) continue
+      if ((s.claudeState ?? 'idle') !== 'idle' || s.liveTasks.length > 0 || this.deps.inbox.countFor(s.id) > 0) continue
       if (now - s.lastActive < idleMs) continue
       s.stopping = conn
       stops.push(conn.stop())
@@ -343,7 +343,7 @@ export class SessionManager {
 
   private track(log: SessionLog): Session {
     const s: Session = {
-      id: log.meta.id, log, queue: [], unstarted: new Set(), toolsInFlight: new Map(), backgroundTasks: 0, unread: false, rawWarned: false, interrupted: false,
+      id: log.meta.id, log, queue: [], unstarted: new Set(), toolsInFlight: new Map(), liveTasks: [], unread: false, rawWarned: false, interrupted: false,
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
     }
     this.sessions.set(s.id, s)
@@ -360,7 +360,7 @@ export class SessionManager {
         hasProcess: s.conn !== undefined, starting: s.starting !== undefined, error, claudeState: s.claudeState, openDecisions, unread: s.unread,
       }),
       openDecisions,
-      backgroundTasks: s.backgroundTasks,
+      liveTasks: s.liveTasks,
     }
     if (s.interrupted) summary.interruptedByShutdown = true
     if (s.branch) summary.branch = s.branch
@@ -530,7 +530,7 @@ export class SessionManager {
     if (expected) s.stopping = undefined
     s.claudeState = undefined
     s.toolsInFlight.clear()
-    s.backgroundTasks = 0
+    s.liveTasks = []
     if (!expected && !s.removed) {
       const why = exit.stderrTail.trim() || (exit.code === null ? 'no exit code' : `exit code ${exit.code}`)
       s.error = `Claude stopped unexpectedly: ${why}`
@@ -571,7 +571,7 @@ export class SessionManager {
           if (e.queue !== 'queued') s.unstarted.delete(e.id)
           break
         case 'background':
-          s.backgroundTasks = e.tasks.length
+          s.liveTasks = e.tasks.map((t) => ({ id: t.id, ambient: t.ambient === true }))
           break
         case 'turn.done':
           s.toolsInFlight.clear()

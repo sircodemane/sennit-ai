@@ -6,7 +6,7 @@ import { featureView } from './test/features.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
-  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, liveTasks: [], ...over,
 })
 const decision = (id: string, sessionId = 's1'): Decision => ({ id, sessionId, createdAt: '2026-01-01T00:00:00Z', kind: 'permission', toolName: 'Bash', input: {} })
 const envelope = (seq: number): EventEnvelope => ({ seq, at: '2026-01-01T00:00:00Z', event: { type: 'state', state: 'idle' } })

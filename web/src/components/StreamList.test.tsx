@@ -14,7 +14,7 @@ const mockPost = vi.mocked(post)
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: `Title ${id}`, cwd: '/a', model: 'default', permissionMode: 'default',
-  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, backgroundTasks: 0,
+  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, liveTasks: [],
   ...over,
 })
 const project = (id: string, name: string) => ({ id, name, path: `/${name}` })

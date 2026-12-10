@@ -7,7 +7,7 @@ import { PRIVATE_DIR, PRIVATE_FILE, sessionDir } from '../paths.ts';
 
 export const RAW_LOG_CAP_BYTES = 10 * 1024 * 1024;
 
-export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'backgroundTasks'> & {
+export type SessionMeta = Omit<SessionSummary, 'state' | 'openDecisions' | 'liveTasks'> & {
   lastClaudeState?: ClaudeState;
   wasWorking?: boolean;
   /** A turn finished since the session was last viewed. */

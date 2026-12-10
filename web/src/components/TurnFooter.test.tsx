@@ -14,7 +14,7 @@ const T = Date.parse('2026-12-07T10:00:00Z')
 const at = (offsetMs: number) => new Date(T + offsetMs).toISOString()
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p', title: 'T', cwd: '/a', model: 'opus', permissionMode: 'default',
-  createdAt: 't', lastActiveAt: 't', state: 'working', openDecisions: 0, backgroundTasks: 0, ...over,
+  createdAt: 't', lastActiveAt: 't', state: 'working', openDecisions: 0, liveTasks: [], ...over,
 })
 const log = (...events: [number, NormalizedEvent][]): EventEnvelope[] => events.map(([ms, event], i) => ({ seq: i + 1, at: at(ms), event }))
 const running: [number, NormalizedEvent] = [0, { type: 'state', state: 'running' }]
@@ -58,7 +58,7 @@ describe('TurnFooter', () => {
   })
 
   it('shows nothing when idle, even with background tasks', () => {
-    const { container } = show({ state: 'idle', backgroundTasks: 2 }, log(running))
+    const { container } = show({ state: 'idle', liveTasks: [{ id: 'a', ambient: false }, { id: 'b', ambient: false }] }, log(running))
     expect(container.innerHTML).toBe('')
   })
 

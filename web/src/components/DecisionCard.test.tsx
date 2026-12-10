@@ -239,7 +239,7 @@ describe('DecisionCard', () => {
     const d = decision({})
     useSennit.setState({
       projects: [{ id: 'p', name: 'proj', path: '/a' }],
-      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, backgroundTasks: 0 } },
+      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, liveTasks: [] } },
       decisions: [d],
     })
     render(<DecisionCard decision={d} />)
@@ -294,7 +294,7 @@ describe('card header and inline copy', () => {
     const d = decision({})
     useSennit.setState({
       projects: [{ id: 'p', name: 'proj', path: '/work/proj' }],
-      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, backgroundTasks: 0 } },
+      sessions: { s1: { id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'm', permissionMode: 'default', createdAt: 't', lastActiveAt: 't', state: 'needs_you', openDecisions: 1, liveTasks: [] } },
       decisions: [d],
     })
     render(<DecisionCard decision={d} />)

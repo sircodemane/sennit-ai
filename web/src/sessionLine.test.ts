@@ -6,7 +6,7 @@ const now = new Date(2026, 11, 7, 12, 0).getTime()
 const base: SessionSummary = {
   id: 's', projectId: 'p', title: 't', cwd: '/x', model: 'opus', permissionMode: 'default',
   createdAt: new Date(now).toISOString(), lastActiveAt: new Date(now).toISOString(),
-  state: 'idle', openDecisions: 0, backgroundTasks: 0,
+  state: 'idle', openDecisions: 0, liveTasks: [],
 }
 const dec = (toolName: string, input: Record<string, unknown>, kind: Decision['kind'] = 'permission'): Decision => ({
   id: 'd', sessionId: 's', createdAt: 't', kind, toolName, input,

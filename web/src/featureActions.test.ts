@@ -12,7 +12,7 @@ import { featureView, task } from './test/features.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
-  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+  createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z', state: 'idle', openDecisions: 0, liveTasks: [], ...over,
 })
 const run = (sessionId: string, kind: TaskSession['kind']): TaskSession => ({ sessionId, kind, pass: 1, round: 0, startHead: 'h', at: '2026-01-01T00:00:00Z' })
 

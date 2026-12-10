@@ -12,7 +12,7 @@ const mockPost = vi.mocked(post)
 
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p', title: 'T', cwd: '/a', model: 'opus', permissionMode: 'default',
-  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, liveTasks: [], ...over,
 })
 const envelopes = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 

@@ -11,7 +11,7 @@ import type { SessionSummary } from '../../../../shared/types.ts'
 
 const session = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p1', title: 'Implementer chat', cwd: '/x', model: 'm', permissionMode: 'default',
-  createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state: 'working', openDecisions: 0, backgroundTasks: 0,
+  createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state: 'working', openDecisions: 0, liveTasks: [],
   ...over,
 })
 

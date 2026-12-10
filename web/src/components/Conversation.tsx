@@ -169,8 +169,6 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
               {session.branch}
             </Chip>
           )}
-          {/* The server's count, not the log's last list: it resets when Claude exits, and a resumed Claude sends no new list. */}
-          {session.backgroundTasks > 0 && <Chip>{`${session.backgroundTasks} background ${session.backgroundTasks === 1 ? 'task' : 'tasks'}`}</Chip>}
         </div>
         {session.error && <div className={styles.error}>{session.error}</div>}
       </div>

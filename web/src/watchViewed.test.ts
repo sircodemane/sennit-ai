@@ -10,7 +10,7 @@ const mockPost = vi.mocked(post)
 
 const summary = (id: string, state: SessionState): SessionSummary => ({
   id, projectId: 'p', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
-  createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state, openDecisions: 0, backgroundTasks: 0,
+  createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state, openDecisions: 0, liveTasks: [],
 })
 const setState = (id: string, state: SessionState) =>
   useSennit.setState((s) => ({ sessions: { ...s.sessions, [id]: summary(id, state) } }))

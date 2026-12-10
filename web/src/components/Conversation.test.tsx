@@ -16,7 +16,7 @@ const mockWide = vi.mocked(useWide)
 
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'opus', permissionMode: 'default',
-  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, backgroundTasks: 0, ...over,
+  createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, liveTasks: [], ...over,
 })
 const envelopes = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -255,20 +255,10 @@ describe('Conversation', () => {
     expect(screen.queryByText('Thought')!.closest('details')).toBeNull()
   })
 
-  it('shows the header with model and the server\'s background task count', () => {
-    show([], { backgroundTasks: 2 })
+  it('shows the header with the model', () => {
+    show([])
     expect(screen.getByText('My session')).toBeTruthy()
     expect(screen.getByText('opus')).toBeTruthy()
-    expect(screen.getByText('2 background tasks')).toBeTruthy()
-  })
-
-  it('shows no background badge for a task list left in the log by a Claude that has exited', () => {
-    // The server resets its count when Claude exits; on resume Claude sends no new, empty list.
-    show([
-      { type: 'background', tasks: [{ id: 'bl2', description: 'Start-Sleep 300' }] },
-      { type: 'session.exited', code: 0, reason: 'stopped' },
-    ], { backgroundTasks: 0 })
-    expect(screen.queryByText(/background task/)).toBeNull()
   })
 
   it('shows the session error in the header', () => {

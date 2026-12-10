@@ -50,7 +50,7 @@ describe('App', () => {
     vi.spyOn(api, 'get').mockResolvedValue([])
     const s = (state: 'working' | 'done_unread') => ({
       id: 'a', projectId: 'p', title: 'A', cwd: '/x', model: 'm', permissionMode: 'default' as const,
-      createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state, openDecisions: 0, backgroundTasks: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', lastActiveAt: '2026-01-01T00:00:00.000Z', state, openDecisions: 0, liveTasks: [],
     })
     useSennit.setState({ sessions: { a: s('working') }, selectedSessionId: 'a' })
     render(<App />)
