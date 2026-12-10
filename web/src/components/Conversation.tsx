@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
-import { listSubagents, pickAgent } from '../subagents.ts'
+import { listBackgroundTasks } from '../backgroundTasks.ts'
+import { listSubagents, pickAgent, topAgentFor } from '../subagents.ts'
 import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
@@ -16,6 +17,7 @@ import { AgentViewContext } from './agentView.ts'
 import type { AgentView } from './agentView.ts'
 import { Item } from './Item.tsx'
 import { SubagentPanel } from './SubagentPanel.tsx'
+import { TaskTray } from './TaskTray.tsx'
 import { TurnFooter } from './TurnFooter.tsx'
 
 /** How close to the bottom (px) still counts as "at the bottom" for sticking. */
@@ -133,6 +135,18 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
   const agents = useMemo(() => listSubagents(items), [items])
   const selectedId = pickAgent(agents, pick?.sessionId === id ? pick.agentId : undefined)
   const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])
+  const liveTasks = session?.liveTasks
+  const tasks = useMemo(() => listBackgroundTasks(events ?? [], liveTasks ?? []), [events, liveTasks])
+  // From a tray row: the panel shows the top-level agent holding that call; narrow, the page scrolls to its row.
+  const openAgent = useCallback(
+    (toolUseId: string) => {
+      const top = topAgentFor(agents, toolUseId)
+      if (top === undefined) return
+      if (wide) select(top)
+      else document.querySelector(`[data-agent-id="${top}"]`)?.scrollIntoView({ block: 'center' })
+    },
+    [agents, wide, select],
+  )
   const agentView = useMemo<AgentView>(() => (wide ? { mode: 'panel', selectedId, select } : { mode: 'inline' }), [wide, selectedId, select])
 
   // The same wrapper in every state, so the chat column does not move when a session opens or loads.
@@ -190,6 +204,7 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
       ) : (
         <Timeline key={id} sessionId={id} items={items} />
       )}
+      <TaskTray sessionId={id} tasks={tasks} onOpenAgent={openAgent} />
       <TurnFooter sessionId={id} />
       {children}
     </main>,

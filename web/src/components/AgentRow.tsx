@@ -21,7 +21,7 @@ export function AgentRow({ item }: { item: ActionItem }) {
   const onClick = () => (view.mode === 'panel' ? view.select(item.id) : setOpen(!open))
   const aria = panel ? { 'aria-pressed': selected } : { 'aria-expanded': open }
   return (
-    <div className={actionStyles.action}>
+    <div className={actionStyles.action} data-agent-id={item.id}>
       <button type="button" className={headClass} title={description} onClick={onClick} {...aria}>
         <span className={styles.dot} aria-hidden="true">
           ●

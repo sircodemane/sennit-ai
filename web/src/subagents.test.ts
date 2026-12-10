@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { listSubagents, pickAgent } from './subagents.ts'
+import { listSubagents, pickAgent, topAgentFor } from './subagents.ts'
 import type { ActionItem, TimelineItem } from './timeline.ts'
 
 const agent = (id: string, over: Partial<ActionItem> = {}): ActionItem => ({
@@ -49,5 +49,17 @@ describe('pickAgent', () => {
   it('does not count a stopped agent as running', () => {
     expect(pickAgent([stopped('a1'), running('a3')], undefined)).toBe('a3')
     expect(pickAgent([running('a1'), stopped('a3')], undefined)).toBe('a1')
+  })
+})
+
+describe('topAgentFor', () => {
+  it('finds the top-level agent above a nested call', () => {
+    const inner = agent('a2')
+    const run: TimelineItem = { kind: 'run', id: 'run1', actions: [inner] } as unknown as TimelineItem
+    const a1 = agent('a1', { children: [run] })
+    const a3 = agent('a3')
+    expect(topAgentFor([a1, a3], 'a2')).toBe('a1')
+    expect(topAgentFor([a1, a3], 'a3')).toBe('a3')
+    expect(topAgentFor([a1, a3], 'nope')).toBeUndefined()
   })
 })

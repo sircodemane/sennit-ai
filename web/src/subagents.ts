@@ -12,3 +12,10 @@ export function pickAgent(agents: ActionItem[], picked: string | undefined): str
   const running = agents.findLast((a) => agentInfo(a).status === 'running')
   return (running ?? agents[agents.length - 1])?.id
 }
+
+/** The top-level agent whose subtree holds the tool call `toolUseId` (or is that call itself), if any. */
+export function topAgentFor(agents: ActionItem[], toolUseId: string): string | undefined {
+  const holds = (items: TimelineItem[]): boolean =>
+    items.some((it) => (it.kind === 'run' ? holds(it.actions) : it.kind === 'action' && (it.id === toolUseId || holds(it.children))))
+  return agents.find((a) => a.id === toolUseId || holds(a.children))?.id
+}

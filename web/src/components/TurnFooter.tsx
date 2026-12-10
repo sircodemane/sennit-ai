@@ -16,7 +16,7 @@ const oneLine = (text: string): string => {
 }
 
 /** The current time, re-read every second. Only mounted while the activity line shows, so nothing ticks when idle. */
-function useNow(): number {
+export function useNow(): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     setNow(Date.now())
