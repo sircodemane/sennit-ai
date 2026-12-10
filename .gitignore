@@ -1,17 +1,29 @@
 node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+
+# Local environment and secrets
+.env
+.env.*
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code: personal settings and git worktrees for isolated work
+.claude/settings.local.json
+.claude/worktrees/
+
+# Session notes kept by the remember plugin
+.remember/
 
 # Brainstorming companion mockups and session state
 .superpowers/
 
 # Spike output: raw session logs and the probe's working folder
-spikes/stream-json/logs/
-spikes/stream-json/sandbox/
-spikes/role-brief/logs/
-spikes/role-brief/sandbox/
-spikes/sdk-mcp/logs/
-spikes/sdk-mcp/sandbox/
-
-# Git worktrees for isolated work
-.claude/worktrees/
-dist/
-coverage/
+spikes/*/logs/
+spikes/*/sandbox/

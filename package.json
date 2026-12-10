@@ -2,6 +2,7 @@
   "name": "sennit",
   "version": "0.1.0",
   "private": true,
+  "license": "PolyForm-Shield-1.0.0",
   "type": "module",
   "engines": {
     "node": ">=24.15.0"

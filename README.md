@@ -19,7 +19,7 @@ npm link
 sennit
 ```
 
-`npm run build` compiles the server to `dist/server/` and the page to `dist/web/`. The command itself is `dist/server/cli.js`, named `sennit` in the `bin` field of `package.json`. `npm link` is npm's own command, not a script in this project (so not `npm run link`): it installs this folder globally and puts a `sennit` command on your PATH that runs `dist/server/cli.js`. On Windows that's `sennit.cmd` and `sennit.ps1` in `%APPDATA%\npm`. After you change the code, run `npm run build` again; you don't need to link again. To remove it, run `npm unlink -g sennit`. To skip linking, run `node dist/server/cli.js` instead of `sennit`.
+`npm run build` compiles the server to `dist/server/` and the page to `dist/web/`. The command itself is `dist/server/cli.js`, named `sennit` in the `bin` field of `package.json`. `npm link` is npm's own command, not a script in this project (so not `npm run link`): it installs this folder globally and puts a `sennit` command on your PATH that runs `dist/server/cli.js`. On Windows that's `sennit.cmd` and `sennit.ps1` in `%APPDATA%\npm`. After you change the code, run `npm run build` again; you don't need to link again. To remove it, run `npm unlink -g sennit`. To skip linking, run `npm run sennit` instead of `sennit`.
 
 Sennit prints a link such as `http://127.0.0.1:7373/?t=...` and opens it. The token in that link is the key to the page: anyone who has the link can drive your sessions, so do not share it. A new token is made each time Sennit starts, so an old tab asks you to open the new link. The server listens on 127.0.0.1 only.
 
@@ -49,3 +49,9 @@ A gate is a rule such as "ask before `git push`". Sennit checks every tool call 
 A project rule with the same tool and pattern replaces your personal gate in that project. When several different rules then match a call, the strictest action wins (block, then ask, then allow), however specific each pattern is: allowing `git push --dry-run` does not make an exception to a gate on `git push`. A shell command run by a skill cannot be approved interactively, so an ask gate denies it.
 
 Known limit: a gate sees the command Claude runs, not what is inside a file. If Claude writes a script file and then runs it, the gate sees only the run command, so commands inside the script are not gated.
+
+## License
+
+Sennit is released under the [PolyForm Shield License 1.0.0](LICENSE.md). You may use, change and share it for any purpose, including commercial work, except to offer a product that competes with Sennit. Building your own projects with Sennit is fine; repackaging Sennit and selling it as a product is not.
+
+The role briefs in `server/workflow/prompts/` are adapted from superpowers and stay under the MIT License; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
