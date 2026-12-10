@@ -1,7 +1,7 @@
 ---
 title: Add project has no way to browse for the folder
 type: qol
-status: open
+status: closed
 found: 2026-12-07, raised by the user
 ---
 
@@ -32,3 +32,7 @@ A "Browse…" button next to the path box opens the OS's own folder dialog (deci
 ## Test first
 
 The per-platform command and the parsing of its output: a path (trim the trailing newline), a cancel, a missing tool on Linux, and a non-ASCII path on Windows. The dialog itself needs a manual check on each OS; add it to `docs/manual-checks.md`.
+
+## Done
+
+2026-12-09, on branch `qol-browse-and-subagent-panel` (design `docs/superpowers/specs/2026-12-09-browse-for-project-folder-design.md`). `server/pick-folder.ts` runs the platform's own dialog (PowerShell FolderBrowserDialog with a topmost owner, `osascript`, `zenity`/`kdialog`), one at a time; `GET`/`POST /api/pick-folder` expose it; Add project shows Browse… when a dialog is available. The dialogs themselves are in `docs/manual-checks.md` for each OS.

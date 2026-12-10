@@ -60,6 +60,7 @@ These need eyes on a real browser; the automated tests can't judge them. Do each
 - [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each (the second is found inside the `&&` chain).
 - [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code`, and leave Settings → Path to claude empty. / See: Settings shows the version, the `claude` it runs under Runs (and the script under Script, if `which claude` finds a wrapper), and a session starts (the shebang script runs).
 - [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
+- [ ] Browse for folder. Do: Add project → Browse…, pick a folder whose name has an accented letter, then Browse… again and cancel. / See: the dialog opens in front of the browser, the path fills in exactly, and cancelling leaves it.
 
 ## Linux
 
@@ -67,6 +68,7 @@ These need eyes on a real browser; the automated tests can't judge them. Do each
 - [ ] Bash gate. Do: ask Claude to run `git push`, then `echo ok && git reset --hard`. / See: a gate card for each.
 - [ ] Claude binary. Do: install Claude with `npm install -g @anthropic-ai/claude-code`, and leave Settings → Path to claude empty. / See: Settings shows the version, the `claude` it runs under Runs (and the script under Script, if `which claude` finds a wrapper), and a session starts (the shebang script runs).
 - [ ] Child processes die. Do: ask Claude to run `sleep 300` in a Bash tool, then Quit Sennit with confirm. / See: `pgrep -f "sleep 300"` finds nothing (this has only been run on Windows so far).
+- [ ] Browse for folder. Do: with zenity installed, Add project → Browse…, pick a folder whose name has an accented letter, then Browse… again and cancel. Then remove zenity and kdialog from PATH and reopen Add project. / See: the dialog opens in front, the path fills in exactly, cancelling leaves it; without either tool there is no Browse… button.
 
 ## Windows
 
@@ -75,3 +77,4 @@ These need eyes on a real browser; the automated tests can't judge them. Do each
 - [ ] PowerShell gate. Do: ask Claude to run `git push` through its PowerShell tool, then `Write-Output ok; git reset --hard`. / See: a gate card for each (the second is found after the `;`).
 - [ ] Claude binary. Do: with the npm-installed Claude, leave Settings → Path to claude empty, and make sure no native `claude.exe` is on Sennit's PATH (it wins over npm's `claude.cmd`). / See: Settings shows the version, node's path under Runs and the npm `cli.js` under Script.
 - [ ] Child processes die. Do: ask Claude to run `Start-Sleep 300` (or `sleep 300` in Bash), then Quit Sennit with confirm. / See: in Task Manager or `Get-Process`, no leftover `sleep`, `powershell` or `claude` process from that session.
+- [ ] Browse for folder. Do: Add project → Browse…, pick a folder whose name has an accented letter, then Browse… again and cancel. / See: the dialog opens in front of the browser, the path fills in exactly, and cancelling leaves it.
