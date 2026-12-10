@@ -144,6 +144,16 @@ export class SessionLog {
     return rows.map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.event) as NormalizedEvent }));
   }
 
+  /** The latest event of any of these types, found with one query rather than reading the log. */
+  lastEventOf(types: NormalizedEvent['type'][]): EventEnvelope | undefined {
+    if (types.length === 0) return undefined;
+    const marks = types.map(() => '?').join(', ');
+    const row = this.db.prepare(
+      `SELECT seq, at, event FROM events WHERE session_id = ? AND json_extract(event, '$.type') IN (${marks}) ORDER BY seq DESC LIMIT 1`,
+    ).get(this.meta.id, ...types) as { seq: number; at: string; event: string } | undefined;
+    return row && { seq: row.seq, at: row.at, event: JSON.parse(row.event) as NormalizedEvent };
+  }
+
   raw(dir: 'in' | 'out', frame: unknown): void {
     if (this.closing || this.rawFailed) return; // debug log: silently best-effort
     this.writeRaw(JSON.stringify({ dir, at: new Date().toISOString(), frame }) + '\n');

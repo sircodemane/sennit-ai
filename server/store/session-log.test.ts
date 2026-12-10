@@ -233,4 +233,51 @@ describe('SessionLog', () => {
     await log.close();
     file.close();
   });
+
+  describe('lastEventOf', () => {
+    const ready = { type: 'session.ready', claudeSessionId: 'c', cliVersion: '1', account: null, models: [] } as const;
+    const exited = { type: 'session.exited', code: 0, reason: 'done' } as const;
+
+    it('returns the latest event of the given types', async () => {
+      const log = await SessionLog.create(db, home.dir, meta());
+      log.append(ready);
+      const exit = log.append(exited);
+      const again = log.append(ready);
+      log.append({ type: 'state', state: 'running' });
+      expect(log.lastEventOf(['session.ready', 'session.exited'])).toEqual(again);
+      expect(log.lastEventOf(['session.exited'])).toEqual(exit);
+      await log.close();
+    });
+
+    it('returns undefined for an empty log or one with no matching type', async () => {
+      const log = await SessionLog.create(db, home.dir, meta());
+      expect(log.lastEventOf(['session.ready'])).toBeUndefined();
+      log.append({ type: 'state', state: 'running' });
+      expect(log.lastEventOf(['session.ready', 'session.exited'])).toBeUndefined();
+      await log.close();
+    });
+
+    it("ignores other sessions' events", async () => {
+      const other = await SessionLog.create(db, home.dir, meta('s2'));
+      other.append(ready);
+      const log = await SessionLog.create(db, home.dir, meta());
+      log.append({ type: 'state', state: 'idle' });
+      expect(log.lastEventOf(['session.ready'])).toBeUndefined();
+      await Promise.all([log.close(), other.close()]);
+    });
+
+    it('asks SQLite for the one row rather than reading the log', async () => {
+      const log = await SessionLog.create(db, home.dir, meta());
+      log.append(ready);
+      const sql: string[] = [];
+      const prepare = db.prepare.bind(db);
+      db.prepare = ((q: string) => (sql.push(q), prepare(q))) as Db['prepare'];
+      log.lastEventOf(['session.ready', 'session.exited']);
+      db.prepare = prepare;
+      expect(sql).toHaveLength(1);
+      expect(sql[0]).toMatch(/json_extract\(event, '\$\.type'\) IN \(\?, \?\)/);
+      expect(sql[0]).toMatch(/ORDER BY seq DESC LIMIT 1/);
+      await log.close();
+    });
+  });
 });
