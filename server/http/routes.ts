@@ -427,7 +427,8 @@ function apiRoutes(app: App): Route[] {
     }),
 
     route('POST /api/settings', async ({ body }) => {
-      await app.setSettings(validateSettings(body))
+      // The page never edits project defaults: Sennit records them as sessions start, and its copy is the newest.
+      await app.setSettings({ ...validateSettings(body), defaults: app.getSettings().defaults })
       const settings = app.getSettings() // as saved: Sennit keeps its own cache
       app.hub.broadcast({ type: 'settings', settings })
       app.workflow.gatesChanged() // a push waiting on a gate now set to auto goes out

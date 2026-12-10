@@ -99,3 +99,27 @@ it('a settings save keeps the cache Sennit saved, not the stale copy the page se
   expect(stored().cache.cliVersion).toBe('2.1.337')
   await fs.rm(fake.transcript, { force: true })
 }, 20_000)
+
+it("a settings save keeps the project defaults Sennit saved, not the page's stale copy", async () => {
+  const fake = fakeLaunch('hello.json')
+  const sennit = await createSennit({
+    home, port: 0, token: TOKEN, staticDir: null,
+    resolveClaude: async () => ({ command: 'fake', version: '2.1.337' }),
+    claudeCommand: async () => fake,
+  })
+  running.push(sennit)
+  const projectDir = path.join(home, 'project')
+  await fs.mkdir(projectDir)
+  const project = await post(sennit.port, '/api/projects', { path: projectDir })
+  // The page's copy, taken before a session start recorded the project's model.
+  const stale = (await post(sennit.port, '/api/settings', defaultSettings())).body as Settings
+  await post(sennit.port, '/api/sessions', { projectId: project.body.id, cwd: projectDir, model: 'haiku', permissionMode: 'default', prompt: 'hi' })
+  expect(stored().defaults[project.body.id]?.model).toBe('haiku')
+
+  const reply = await post(sennit.port, '/api/settings', { ...stale, sleepAfterMinutes: 45 })
+  expect(reply.status).toBe(200)
+  expect(reply.body.defaults[project.body.id]?.model).toBe('haiku')
+  expect(stored().defaults[project.body.id]?.model).toBe('haiku')
+  expect(stored().sleepAfterMinutes).toBe(45)
+  await fs.rm(fake.transcript, { force: true })
+}, 20_000)
