@@ -392,8 +392,9 @@ function command(words: Word[], callOp: boolean, piped: boolean, out: SplitResul
       continue;
     }
     if (p.expands) {
-      // `$x args` / `(expr).Foo` is an expression statement, not an invocation, unless called with & or `.`
-      const expression = !call && (p.lead === '$' || p.lead === '(' || p.lead === '@');
+      // `$x args` / `(expr).Foo` / `"text $x"` is an expression statement, not an invocation, unless called
+      // with & or `.`. A `$(...)` inside the string was already parsed as commands when the word was read.
+      const expression = !call && (p.lead === '$' || p.lead === '(' || p.lead === '@' || isDoubleQuote(p.lead));
       if (!expression) raise(out, 'opaque'); // program to run is unknown
       return;
     }

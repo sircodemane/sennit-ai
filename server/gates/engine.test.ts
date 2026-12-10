@@ -143,6 +143,14 @@ describe('isShellRuleTool', () => {
   });
 });
 
+describe('PowerShell status strings', () => {
+  it('an agent command ending in "exit=$LASTEXITCODE" is allowed under the starter rules', () => {
+    const command =
+      'Set-Location D:/projects/sennit/.claude/worktrees/sqlite-store; npx vitest run server/app.test.ts server/cli.test.ts 2>&1 | Select-Object -Last 8; node server/cli.ts import-check D:/projects/sennit/.claude/worktrees/sqlite-store/nope-xyz; "exit=$LASTEXITCODE"; npx tsc --noEmit -p tsconfig.json; "tsc=$LASTEXITCODE"';
+    expect(evaluateGate({ toolName: 'PowerShell', toolInput: { command } }, starter)).toEqual({ action: 'allow' });
+  });
+});
+
 describe('matchesPattern', () => {
   it('subsequence and long flag =value', () => {
     expect(matchesPattern({ argv: ['git', '-C', '../x', 'push', 'origin'] }, 'git push')).toBe(true);

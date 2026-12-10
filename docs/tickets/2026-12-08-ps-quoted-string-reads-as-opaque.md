@@ -1,8 +1,9 @@
 ---
 title: A PowerShell statement that is just a quoted string with a variable makes the whole command unreadable to the gate
 type: bug
-status: open
+status: done
 found: 2026-12-08, gate cards during the SQLite store branch
+closed: 2026-12-09, fix(gates): a PowerShell statement that is a quoted string runs nothing
 ---
 
 ## What happens
