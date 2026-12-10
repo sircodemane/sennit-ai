@@ -97,6 +97,31 @@ describe('clearedIds', () => {
     expect([...clearedIds(events)].sort()).toEqual(['a', 'b', 'tu-a'])
   })
 
+  it('Clear removes a task orphaned by an exit before the marker', () => {
+    const exited = env({ type: 'session.exited', code: 1, reason: 'crash' } as NormalizedEvent)
+    const events = [
+      bg({ id: 'a' }),
+      env({ type: 'tool.call', id: 'ag', name: 'Agent', input: {} } as NormalizedEvent),
+      exited,
+      cleared(),
+    ]
+    expect([...clearedIds(events)].sort()).toEqual(['a', 'ag'])
+    expect(listBackgroundTasks(events, []).finished).toEqual([])
+    const later = [bg({ id: 'a' }), cleared(), exited]
+    expect(clearedIds(later).size).toBe(0)
+  })
+
+  it('clears an agent whose end frame lacks toolUseId', () => {
+    const events = [
+      env({ type: 'tool.call', id: 'ag', name: 'Agent', input: {} } as NormalizedEvent),
+      bg({ id: 't' }),
+      task('t', 'started', { toolUseId: 'ag' }),
+      task('t', 'completed'),
+      cleared(),
+    ]
+    expect([...clearedIds(events)].sort()).toEqual(['ag', 't'])
+  })
+
   it('includes Agent tool-use ids by tool.result when they have no task frames', () => {
     const events = [
       env({ type: 'tool.call', id: 'ag1', name: 'Agent', input: {} } as NormalizedEvent),
