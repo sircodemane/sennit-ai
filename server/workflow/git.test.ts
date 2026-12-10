@@ -11,8 +11,8 @@ const commitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '
 
 let repo: string
 let outside: string
-let wt: string
-let wt2: string
+let clone: string
+let clone2: string
 
 async function write(rel: string, text: string) {
   const file = path.join(repo, ...rel.split('/'))
@@ -29,8 +29,8 @@ async function exists(p: string) {
 beforeEach(async () => {
   repo = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-git-repo-')))
   outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-git-clone-')))
-  wt = path.join(outside, 'clones', 'csv')
-  wt2 = path.join(outside, 'clones', 'other')
+  clone = path.join(outside, 'clones', 'csv')
+  clone2 = path.join(outside, 'clones', 'other')
   await run('git', ['init', '-q', '-b', 'main'], { cwd: repo })
   await run('git', ['config', 'core.autocrlf', 'false'], { cwd: repo }) // byte-exact checkouts on Windows too
   await write('a.txt', 'a\n')
@@ -50,29 +50,56 @@ afterEach(async () => {
 
 describe('git', () => {
   it('clones the repo on a new branch from HEAD, in the matching subfolder', async () => {
-    const info = await git.createClone({ projectPath: path.join(repo, 'pkg'), gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    expect(info).toEqual({ branch: 'sennit/csv', path: wt, sessionCwd: path.join(wt, 'pkg'), baseCommit: await git.head(repo) })
+    const info = await git.createClone({ projectPath: path.join(repo, 'pkg'), gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    expect(info).toEqual({ branch: 'sennit/csv', path: clone, sessionCwd: path.join(clone, 'pkg'), baseCommit: await git.head(repo) })
     expect(await currentBranch(repo)).toBe('main') // the project's checkout is untouched
-    expect(await currentBranch(wt)).toBe('sennit/csv')
-    expect(await fs.readFile(path.join(wt, 'pkg', 'b.txt'), 'utf8')).toBe('b\n')
+    expect(await currentBranch(clone)).toBe('sennit/csv')
+    expect(await fs.readFile(path.join(clone, 'pkg', 'b.txt'), 'utf8')).toBe('b\n')
     expect(await git.isClean(repo)).toBe(true)
-    expect((await run('git', ['config', 'remote.origin.pushurl'], { cwd: wt })).stdout.trim()).toBe('sennit-blocks-pushes-from-this-clone')
+    expect((await run('git', ['config', 'remote.origin.pushurl'], { cwd: clone })).stdout.trim()).toBe('sennit-blocks-pushes-from-this-clone')
   })
 
   it('a plain git push in the clone fails', async () => {
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    await expect(run('git', ['push'], { cwd: wt })).rejects.toThrow()
-    await expect(run('git', ['push', 'origin', 'sennit/csv'], { cwd: wt })).rejects.toThrow()
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    await expect(run('git', ['push'], { cwd: clone })).rejects.toThrow()
+    await expect(run('git', ['push', 'origin', 'sennit/csv'], { cwd: clone })).rejects.toThrow()
     expect(await git.branchExists(repo, 'sennit/csv')).toBe(false)
   })
 
   it("copies the checkout's local config, so commits in the clone use it", async () => {
     await run('git', ['config', 'user.email', 'local@example.invalid'], { cwd: repo })
     await run('git', ['config', 'user.name', 'Local Person'], { cwd: repo })
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    await fs.writeFile(path.join(wt, 'a.txt'), 'changed\n')
-    await run('git', ['commit', '-q', '-am', 'change'], { cwd: wt })
-    expect((await run('git', ['log', '-1', '--format=%ae %an'], { cwd: wt })).stdout.trim()).toBe('local@example.invalid Local Person')
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    await fs.writeFile(path.join(clone, 'a.txt'), 'changed\n')
+    await run('git', ['commit', '-q', '-am', 'change'], { cwd: clone })
+    expect((await run('git', ['log', '-1', '--format=%ae %an'], { cwd: clone })).stdout.trim()).toBe('local@example.invalid Local Person')
+  })
+
+  it("writes the clone's files with the checkout's core.autocrlf and core.eol", async () => {
+    // Only the checkout's own config may decide: no global or system config (Git for Windows sets autocrlf there).
+    const empty = path.join(outside, 'empty.gitconfig')
+    await fs.writeFile(empty, '')
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM }
+    process.env.GIT_CONFIG_GLOBAL = empty
+    process.env.GIT_CONFIG_NOSYSTEM = '1'
+    try {
+      await run('git', ['config', 'core.autocrlf', 'true'], { cwd: repo })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/crlf' })
+      expect(await fs.readFile(path.join(clone, 'a.txt'), 'utf8')).toBe('a\r\n')
+
+      await run('git', ['config', 'core.autocrlf', 'false'], { cwd: repo })
+      await run('git', ['config', 'core.eol', 'crlf'], { cwd: repo })
+      await write('.gitattributes', '*.txt text\n')
+      await run('git', ['add', '.gitattributes'], { cwd: repo })
+      await run('git', [...commitArgs, '-m', 'attributes'], { cwd: repo })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone2, branch: 'sennit/eol' })
+      expect(await fs.readFile(path.join(clone2, 'a.txt'), 'utf8')).toBe('a\r\n')
+    } finally {
+      for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_NOSYSTEM', saved.nosystem]] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   })
 
   it('takes the identity the checkout resolves through an includeIf, though the clone lives elsewhere', async () => {
@@ -84,10 +111,10 @@ describe('git', () => {
     const saved = process.env.GIT_CONFIG_GLOBAL
     process.env.GIT_CONFIG_GLOBAL = global // the person's global config, for every git call (production inherits it)
     try {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-      await fs.writeFile(path.join(wt, 'a.txt'), 'changed\n')
-      await run('git', ['commit', '-q', '-am', 'change'], { cwd: wt })
-      expect((await run('git', ['log', '-1', '--format=%ae'], { cwd: wt })).stdout.trim()).toBe('work@corp.example')
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+      await fs.writeFile(path.join(clone, 'a.txt'), 'changed\n')
+      await run('git', ['commit', '-q', '-am', 'change'], { cwd: clone })
+      expect((await run('git', ['log', '-1', '--format=%ae'], { cwd: clone })).stdout.trim()).toBe('work@corp.example')
     } finally {
       if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = saved
@@ -104,42 +131,42 @@ describe('git', () => {
     }
     try {
       // The git root is git's real path; the project path the person added goes through the link.
-      const info = await git.createClone({ projectPath: path.join(link, 'pkg'), gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-      expect(info.sessionCwd).toBe(path.join(wt, 'pkg'))
+      const info = await git.createClone({ projectPath: path.join(link, 'pkg'), gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+      expect(info.sessionCwd).toBe(path.join(clone, 'pkg'))
     } finally {
       await fs.unlink(link)
     }
   })
 
   it('refuses a project folder outside the git root, before making anything', async () => {
-    await expect(git.createClone({ projectPath: outside, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' }))
+    await expect(git.createClone({ projectPath: outside, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' }))
       .rejects.toThrow(/is not inside its git root/)
-    expect(await exists(wt)).toBe(false)
+    expect(await exists(clone)).toBe(false)
     expect((await run('git', ['branch', '--list', 'sennit/csv'], { cwd: repo })).stdout.trim()).toBe('')
   })
 
   it('refuses an existing branch or folder', async () => {
     await run('git', ['branch', 'sennit/csv'], { cwd: repo })
-    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })).rejects.toThrow(CloneExists)
-    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })).rejects.toThrow(/sennit\/csv/)
-    await fs.mkdir(wt2, { recursive: true })
-    await fs.writeFile(path.join(wt2, 'keep.txt'), 'mine\n')
-    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt2, branch: 'sennit/other' })).rejects.toThrow(/already exists/)
-    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt2, branch: 'sennit/other' })).rejects.toThrow(CloneExists)
-    expect(await exists(wt)).toBe(false)
-    expect(await fs.readdir(wt2)).toEqual(['keep.txt'])
+    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })).rejects.toThrow(CloneExists)
+    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })).rejects.toThrow(/sennit\/csv/)
+    await fs.mkdir(clone2, { recursive: true })
+    await fs.writeFile(path.join(clone2, 'keep.txt'), 'mine\n')
+    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone2, branch: 'sennit/other' })).rejects.toThrow(/already exists/)
+    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone2, branch: 'sennit/other' })).rejects.toThrow(CloneExists)
+    expect(await exists(clone)).toBe(false)
+    expect(await fs.readdir(clone2)).toEqual(['keep.txt'])
   })
 
   it('copies ignored files that .worktreeinclude names, never tracked ones', async () => {
     await fs.writeFile(path.join(repo, '.worktreeinclude'), '*.env\r\na.txt\r\n**/config.json\r\n**/.claude/skills/*.md\r\n')
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    await fs.writeFile(path.join(wt, 'a.txt'), 'edited in clone\n')
-    expect((await git.copyIncludes(repo, wt)).sort()).toEqual(['.claude/skills/s.md', 'x.env'])
-    expect(await fs.readFile(path.join(wt, 'x.env'), 'utf8')).toBe('SECRET=1\n')
-    await expect(fs.access(path.join(wt, 'x.env'), fs.constants.W_OK)).rejects.toThrow() // single files are read-only
-    expect(await fs.readFile(path.join(wt, '.claude', 'skills', 's.md'), 'utf8')).toBe('# skill\n')
-    expect(await exists(path.join(wt, 'node_modules'))).toBe(false)
-    expect(await fs.readFile(path.join(wt, 'a.txt'), 'utf8')).toBe('edited in clone\n')
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    await fs.writeFile(path.join(clone, 'a.txt'), 'edited in clone\n')
+    expect((await git.copyIncludes(repo, clone)).sort()).toEqual(['.claude/skills/s.md', 'x.env'])
+    expect(await fs.readFile(path.join(clone, 'x.env'), 'utf8')).toBe('SECRET=1\n')
+    await expect(fs.access(path.join(clone, 'x.env'), fs.constants.W_OK)).rejects.toThrow() // single files are read-only
+    expect(await fs.readFile(path.join(clone, '.claude', 'skills', 's.md'), 'utf8')).toBe('# skill\n')
+    expect(await exists(path.join(clone, 'node_modules'))).toBe(false)
+    expect(await fs.readFile(path.join(clone, 'a.txt'), 'utf8')).toBe('edited in clone\n')
   })
 
   it('leaves a symlinked include writable at its source', async (ctx) => {
@@ -153,22 +180,22 @@ describe('git', () => {
       if ((err as NodeJS.ErrnoException).code === 'EPERM') return ctx.skip()
       throw err
     }
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    expect(await git.copyIncludes(repo, wt)).toEqual(['x.env'])
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    expect(await git.copyIncludes(repo, clone)).toEqual(['x.env'])
     await fs.access(target, fs.constants.W_OK)
   })
 
   it('copies a whole ignored directory the include names', async () => {
     await fs.writeFile(path.join(repo, '.worktreeinclude'), 'node_modules/\n')
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    expect(await git.copyIncludes(repo, wt)).toEqual(['node_modules/'])
-    expect(await fs.readFile(path.join(wt, 'node_modules', 'p', 'config.json'), 'utf8')).toBe('{}\n')
-    await fs.access(path.join(wt, 'node_modules', 'p', 'config.json'), fs.constants.W_OK) // whole directories stay writable
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    expect(await git.copyIncludes(repo, clone)).toEqual(['node_modules/'])
+    expect(await fs.readFile(path.join(clone, 'node_modules', 'p', 'config.json'), 'utf8')).toBe('{}\n')
+    await fs.access(path.join(clone, 'node_modules', 'p', 'config.json'), fs.constants.W_OK) // whole directories stay writable
   })
 
   it('copies nothing without a .worktreeinclude', async () => {
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    expect(await git.copyIncludes(repo, wt)).toEqual([])
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    expect(await git.copyIncludes(repo, clone)).toEqual([])
   })
 
   it('isClean and head see commits and edits', async () => {
@@ -195,12 +222,12 @@ describe('git', () => {
 
   it('removeClone deletes a clone with a read-only include and pack files; a missing one is fine', async () => {
     await fs.writeFile(path.join(repo, '.worktreeinclude'), 'x.env\nnode_modules/\n')
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    await git.copyIncludes(repo, wt)
-    await run('git', ['gc', '-q'], { cwd: wt })
-    await git.removeClone(wt)
-    expect(await exists(wt)).toBe(false)
-    await expect(git.removeClone(wt)).resolves.toBeUndefined()
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    await git.copyIncludes(repo, clone)
+    await run('git', ['gc', '-q'], { cwd: clone })
+    await git.removeClone(clone)
+    expect(await exists(clone)).toBe(false)
+    await expect(git.removeClone(clone)).resolves.toBeUndefined()
   })
 
   it("removeClone leaves the checkout's shared object files as they were", async (ctx) => {
@@ -219,9 +246,9 @@ describe('git', () => {
     const modes = async () => Promise.all(files.map(async (f) => (await fs.stat(f)).mode))
     const before = await modes()
     expect(files.some((f) => f.endsWith('.pack'))).toBe(true)
-    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    await git.removeClone(wt)
-    expect(await exists(wt)).toBe(false)
+    await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    await git.removeClone(clone)
+    expect(await exists(clone)).toBe(false)
     if (process.platform === 'win32') return ctx.skip() // Windows can't delete a read-only file without clearing the shared flag
     expect(await modes()).toEqual(before)
   })
@@ -248,62 +275,63 @@ describe('git', () => {
 
     it('on Windows, only read-only files are made writable', async () => {
       const root = await tree()
+      const rwMode = (await fs.stat(path.join(root, 'rw.txt'))).mode
       await makeDeletable(root, 'win32')
       expect(await writable(path.join(root, 'sub', 'ro.txt'))).toBe(true)
-      expect(await writable(path.join(root, 'rw.txt'))).toBe(true)
+      expect((await fs.stat(path.join(root, 'rw.txt'))).mode).toBe(rwMode) // a writable file is left exactly as it was
     })
   })
 
   it('removes the clone when creating it fails after the clone started', async () => {
-    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'bad..name' })).rejects.toThrow()
-    expect(await exists(wt)).toBe(false)
+    await expect(git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'bad..name' })).rejects.toThrow()
+    expect(await exists(clone)).toBe(false)
   })
 
   it('countCommits counts the commits between two', async () => {
-    const info = await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
-    expect(await git.countCommits(wt, info.baseCommit, 'HEAD')).toBe(0)
+    const info = await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+    expect(await git.countCommits(clone, info.baseCommit, 'HEAD')).toBe(0)
     for (const n of ['one', 'two']) {
-      await fs.writeFile(path.join(wt, 'a.txt'), `${n}\n`)
-      await run('git', [...commitArgs, '-am', n], { cwd: wt })
+      await fs.writeFile(path.join(clone, 'a.txt'), `${n}\n`)
+      await run('git', [...commitArgs, '-am', n], { cwd: clone })
     }
-    expect(await git.countCommits(wt, info.baseCommit, 'HEAD')).toBe(2)
+    expect(await git.countCommits(clone, info.baseCommit, 'HEAD')).toBe(2)
   })
 
   describe('pushBack', () => {
     async function commitInClone(text: string) {
-      await fs.writeFile(path.join(wt, 'a.txt'), text)
-      await run('git', [...commitArgs, '-am', text], { cwd: wt })
-      return git.head(wt)
+      await fs.writeFile(path.join(clone, 'a.txt'), text)
+      await run('git', [...commitArgs, '-am', text], { cwd: clone })
+      return git.head(clone)
     }
     const refOf = async (branch: string) => (await run('git', ['rev-parse', `refs/heads/${branch}`], { cwd: repo })).stdout.trim()
 
     it('creates the branch in the repo, then fast-forwards it', async () => {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
       const first = await commitInClone('one\n')
-      await git.pushBack({ clonePath: wt, gitRoot: repo, commit: first, branch: 'sennit/csv' })
+      await git.pushBack({ clonePath: clone, gitRoot: repo, commit: first, branch: 'sennit/csv' })
       expect(await refOf('sennit/csv')).toBe(first)
       const second = await commitInClone('two\n')
-      await git.pushBack({ clonePath: wt, gitRoot: repo, commit: second, branch: 'sennit/csv' })
+      await git.pushBack({ clonePath: clone, gitRoot: repo, commit: second, branch: 'sennit/csv' })
       expect(await refOf('sennit/csv')).toBe(second)
       expect(await currentBranch(repo)).toBe('main')
     })
 
     it('is refused while the repo has the branch checked out', async () => {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
       const commit = await commitInClone('one\n')
       await run('git', ['checkout', '-q', '-b', 'sennit/csv'], { cwd: repo })
-      const err = await git.pushBack({ clonePath: wt, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+      const err = await git.pushBack({ clonePath: clone, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
       expect(err).toBeInstanceOf(PushRefused)
       expect((err as Error).message).toContain('checked out')
     })
 
     it('is refused while a worktree of the checkout has the branch, even when git would update it there', async () => {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
       const commit = await commitInClone('one\n')
       await run('git', ['config', 'receive.denyCurrentBranch', 'updateInstead'], { cwd: repo })
       await run('git', ['checkout', '-q', '-b', 'sennit/csv'], { cwd: repo })
       const before = await refOf('sennit/csv')
-      const err = await git.pushBack({ clonePath: wt, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+      const err = await git.pushBack({ clonePath: clone, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
       expect(err).toBeInstanceOf(PushRefused)
       expect((err as Error).message).toContain('checked out')
       expect(await refOf('sennit/csv')).toBe(before)
@@ -312,23 +340,36 @@ describe('git', () => {
       await run('git', ['checkout', '-q', 'main'], { cwd: repo })
       const linked = path.join(outside, 'linked')
       await run('git', ['worktree', 'add', '-q', linked, 'sennit/csv'], { cwd: repo })
-      const again = await git.pushBack({ clonePath: wt, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+      const again = await git.pushBack({ clonePath: clone, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
       expect(again).toBeInstanceOf(PushRefused)
       expect((again as Error).message).toContain('checked out')
     })
 
     it("is refused, naming the folder, when the checkout is gone or isn't a repository", async () => {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
       const commit = await commitInClone('one\n')
       for (const gone of [path.join(outside, 'moved-away'), await fs.mkdtemp(path.join(outside, 'plain-'))]) {
-        const err = await git.pushBack({ clonePath: wt, gitRoot: gone, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+        const err = await git.pushBack({ clonePath: clone, gitRoot: gone, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
         expect(err).toBeInstanceOf(PushRefused)
         expect((err as Error).message).toBe(`Sennit can't find your project folder at ${gone}. If it moved, update the project in Sennit, then push again.`)
       }
     })
 
+    it("says git couldn't be run, not that the folder is gone, when git itself is missing", async () => {
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
+      const commit = await commitInClone('one\n')
+      const saved = process.env.PATH
+      process.env.PATH = path.join(outside, 'no-programs-here')
+      try {
+        const err = await git.pushBack({ clonePath: clone, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+        expect((err as Error).message).toBe("Sennit couldn't run git. Check that git is installed and on your PATH, then push again.")
+      } finally {
+        process.env.PATH = saved
+      }
+    })
+
     it("is refused when the repo's branch has commits of its own", async () => {
-      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: wt, branch: 'sennit/csv' })
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
       const commit = await commitInClone('one\n')
       await run('git', ['checkout', '-q', '-b', 'sennit/csv'], { cwd: repo })
       await write('mine.txt', 'mine\n')
@@ -336,7 +377,7 @@ describe('git', () => {
       await run('git', [...commitArgs, '-m', 'mine'], { cwd: repo })
       const mine = await git.head(repo)
       await run('git', ['checkout', '-q', 'main'], { cwd: repo })
-      const err = await git.pushBack({ clonePath: wt, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
+      const err = await git.pushBack({ clonePath: clone, gitRoot: repo, commit, branch: 'sennit/csv' }).then(() => undefined, (e: unknown) => e)
       expect(err).toBeInstanceOf(PushRefused)
       expect((err as Error).message).toContain('never overwrites')
       expect(await refOf('sennit/csv')).toBe(mine)

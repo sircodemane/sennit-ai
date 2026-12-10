@@ -282,11 +282,17 @@ export const git: GitOps = {
     try {
       worktrees = await runGit(gitRoot, ['worktree', 'list', '--porcelain'], { env })
     } catch (err) {
+      // A missing folder and a missing git program both give ENOENT: the folder tells them apart.
+      if ((err as GitError).code === 'ENOENT' && (await fs.stat(gitRoot).then((s) => s.isDirectory(), () => false))) {
+        throw new Error("Sennit couldn't run git. Check that git is installed and on your PATH, then push again.")
+      }
       throw missing(err) ? notFound() : err
     }
     if (worktrees.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) throw checkedOut()
     try {
-      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], { timeout: CLONE_TIMEOUT_MS, env })
+      // Only the feature's new objects go to a folder on this machine: the ordinary timeout, so a hung push can't
+      // hold up shutdown (which waits for a running push) for the clone's ten minutes.
+      await runGit(clonePath, ['push', gitRoot, `${commit}:refs/heads/${branch}`], { env })
     } catch (err) {
       const text = textOf(err)
       if (/refusing to update checked out branch|branch is currently checked out/.test(text)) throw checkedOut()
