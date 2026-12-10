@@ -1,8 +1,9 @@
 ---
 title: Gate pattern "git push" also matches "git stash push"
 type: bug
-status: open
+status: done
 found: 2026-12-08, probing the gate engine while looking into misleading gate cards
+closed: 2026-12-09, fix(gates): a pattern's subcommand must be the command's subcommand
 ---
 
 ## What happens

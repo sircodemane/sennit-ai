@@ -158,6 +158,26 @@ describe('matchesPattern', () => {
     expect(matchesPattern({ argv: ['git', 'push', '--force-with-lease'] }, 'git push --force')).toBe(false);
     expect(matchesPattern({ argv: ['git', 'push', 'x'] }, 'git reset')).toBe(false);
   });
+  it('anchors the subcommand: a later argument with the same word is not the subcommand', () => {
+    expect(matchesPattern({ argv: ['git', 'stash', 'push', '-m', 'tmp'] }, 'git push')).toBe(false);
+    expect(matchesPattern({ argv: ['git', 'stash', 'show', 'reset', '--hard'] }, 'git reset --hard')).toBe(false);
+    expect(matchesPattern({ argv: ['npm', 'run', 'publish'] }, 'npm publish')).toBe(false);
+  });
+  it('options before the subcommand are skipped, with the value an option may take', () => {
+    expect(matchesPattern({ argv: ['git', '-C', 'dir', 'push', 'origin'] }, 'git push')).toBe(true);
+    expect(matchesPattern({ argv: ['git', 'push', '-f'] }, 'git push')).toBe(true);
+    expect(matchesPattern({ argv: ['git', '-c', 'user.name=x', 'push'] }, 'git push')).toBe(true);
+    expect(matchesPattern({ argv: ['git', '--git-dir=.git', 'push'] }, 'git push')).toBe(true);
+    // an option Sennit doesn't know may take a value: still matched (asking is the safe side)
+    expect(matchesPattern({ argv: ['docker', '-H', 'host', 'rm', '-f', 'x'] }, 'docker rm -f')).toBe(true);
+    expect(matchesPattern({ argv: ['npm', '--prefix', 'web', 'publish'] }, 'npm publish')).toBe(true);
+  });
+  it('a pattern whose second word is an option is not anchored', () => {
+    expect(matchesPattern({ argv: ['rm', 'x', '-rf'] }, 'rm -rf')).toBe(true);
+  });
+  it('the starter rules no longer ask on git stash push', () => {
+    expect(bash('git stash push -m tmp', starter)).toEqual({ action: 'allow' });
+  });
   it('.cmd and .bat suffixes', () => {
     expect(matchesPattern({ argv: ['/usr/bin/NPM.cmd', 'publish'] }, 'npm publish')).toBe(true);
     expect(matchesPattern({ argv: ['deploy.bat', 'prod'] }, 'deploy prod')).toBe(true);

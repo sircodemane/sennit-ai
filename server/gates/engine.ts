@@ -22,7 +22,31 @@ function isShortFlag(w: string): boolean {
   return /^-[A-Za-z]+$/.test(w);
 }
 
-/** Does this one simple command satisfy the pattern (program, then remaining words in order)? */
+/**
+ * Index of the subcommand `word` in `args`, or -1. Options before it are skipped. Sennit doesn't know which
+ * options take a value (`git -C dir`, `docker -H host`), so a word straight after an option may be that
+ * option's value and is skipped too; any other word is the subcommand, and it has to be `word`.
+ */
+function subcommandAt(args: string[], word: string): number {
+  let mayBeValue = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith('-')) {
+      mayBeValue = !a.includes('='); // `--git-dir=x` carries its value
+      continue;
+    }
+    if (a === word) return i;
+    if (!mayBeValue) return -1;
+    mayBeValue = false;
+  }
+  return -1;
+}
+
+/**
+ * Does this one simple command satisfy the pattern? The program must match; a pattern's first word after it,
+ * when it isn't an option, must be the command's subcommand (so `git push` doesn't match `git stash push`);
+ * the remaining words must appear later, in order.
+ */
 export function matchesPattern(cmd: SimpleCommand, pattern: string): boolean {
   const words = normalizePattern(pattern).split(' ').filter(Boolean);
   if (words.length === 0 || cmd.argv.length === 0) return false;
@@ -30,8 +54,16 @@ export function matchesPattern(cmd: SimpleCommand, pattern: string): boolean {
   const args = cmd.argv.slice(1).map((a) => a.toLowerCase());
   const shortLetters = new Set<string>();
   for (const a of args) if (isShortFlag(a)) for (const ch of a.slice(1)) shortLetters.add(ch);
+  let rest = words.slice(1);
   let pos = 0;
-  for (const raw of words.slice(1)) {
+  const sub = rest[0]?.toLowerCase();
+  if (sub !== undefined && !sub.startsWith('-')) {
+    const at = subcommandAt(args, sub);
+    if (at < 0) return false;
+    pos = at + 1;
+    rest = rest.slice(1);
+  }
+  for (const raw of rest) {
     const w = raw.toLowerCase();
     const at = args.findIndex(
       (a, i) => i >= pos && (a === w || (w.startsWith('-') && a.startsWith(`${w}=`))),
