@@ -1,7 +1,7 @@
 ---
 title: Subagent work and long runs of tool calls flood the conversation
 type: qol
-status: closed
+status: done
 found: 2026-12-08, raised by the user while watching part 2 plan 1 being built
 ---
 

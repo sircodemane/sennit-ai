@@ -1,7 +1,7 @@
 ---
 title: Add project has no way to browse for the folder
 type: qol
-status: closed
+status: done
 found: 2026-12-07, raised by the user
 ---
 
