@@ -47,11 +47,25 @@ describe('DeleteFeature', () => {
     expect(screen.queryByText(/is kept/)).toBeNull()
   })
 
+  it('a feature update counts again without disabling Delete, and shows the new count', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ count: 0 })
+    const f = featureView({ clone })
+    useSennit.setState({ features: { [f.id]: f }, selectedFeatureId: f.id, homeDir: '/home/me' })
+    const { rerender } = render(<DeleteFeature feature={f} />)
+    await ask()
+    await counted()
+    get.mockResolvedValue({ count: 3 }) // an agent committed while the dialog was open
+    rerender(<DeleteFeature feature={{ ...f, clone: { ...clone } }} />) // a broadcast brings new, equal objects
+    expect(deleteButton().disabled).toBe(false)
+    expect(await screen.findByText("3 commits in the clone aren't in your project folder. Deleting the clone loses them.")).toBeTruthy()
+    expect(deleteButton().disabled).toBe(false)
+  })
+
   it('shows the worktree line and no checkbox for a legacy feature', async () => {
     show(featureView({ worktree }))
     await ask()
     expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.getByText('Its worktree at /home/me/w/x is left as it is; remove it with git worktree remove.')).toBeTruthy()
+    expect(screen.getByText('Its worktree at ~/w/x is left as it is; remove it with git worktree remove.')).toBeTruthy()
   })
 
   it('warns about unpushed commits when the dialog opens', async () => {

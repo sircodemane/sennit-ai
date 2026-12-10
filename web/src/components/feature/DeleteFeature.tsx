@@ -17,6 +17,7 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
   const [error, setError] = useState<string | null>(null)
   const checkId = useId()
   const { clone, worktree } = feature
+  const clonePath = clone?.path
 
   const close = () => {
     setAsking(false)
@@ -25,15 +26,18 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
     setUnpushed(undefined)
   }
 
-  // Count what deleting the clone would lose, each time the dialog opens.
+  // A different clone (or none) starts from "counting" again; reopening the dialog does too, through close().
+  useEffect(() => setUnpushed(undefined), [clonePath])
+
+  // Count what deleting the clone would lose when the dialog opens, and again on each update of the feature
+  // while it is open (an agent may have committed). A recount keeps the last count shown and Delete enabled.
   useEffect(() => {
-    if (!asking || !clone) return
+    if (!asking || !clonePath) return
     let current = true
-    setUnpushed(undefined)
     api.get<{ count: number }>(`/api/features/${encodeURIComponent(feature.id)}/unpushed`)
       .then((r) => current && setUnpushed(r.count), () => current && setUnpushed('failed'))
     return () => { current = false }
-  }, [asking, clone, feature.id])
+  }, [asking, clonePath, feature])
 
   const remove = async () => {
     setBusy(true)
@@ -84,7 +88,7 @@ export function DeleteFeature({ feature }: { feature: FeatureView }) {
         </>
       )}
       {!clone && worktree && (
-        <p className={styles.muted}>{`Its worktree at ${worktree.path} is left as it is; remove it with git worktree remove.`}</p>
+        <p className={styles.muted}>{`Its worktree at ${displayPath(worktree.path, homeDir)} is left as it is; remove it with git worktree remove.`}</p>
       )}
       <div className={styles.actions}>
         <Button variant="primary" disabled={busy || counting} onClick={() => void remove()}>Delete</Button>

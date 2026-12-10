@@ -937,6 +937,22 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(held.calls()).toBe(2)
   })
 
+  it('a settings save that leaves pushBack as it was starts no extra push', async () => {
+    const held = heldPush()
+    await runner.shutdown()
+    runner = await load(held.ops)
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto' }
+    const { f } = await toImplementer()
+    const end1 = await finishTask(f.id, 's3', 'a.txt')
+    await waitFor(() => held.calls() === 1, 'the first push started')
+    runner.gatesChanged(structuredClone(settings.workflow)) // e.g. a model default changed
+    await new Promise((r) => setTimeout(r, 50))
+    held.open(0)
+    await waitFor(() => view(f.id).push?.pushed === end1, 'the push recorded')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(held.calls()).toBe(1)
+  })
+
   it('remove waits for a running push before deleting the clone, and starts no queued one', async () => {
     const held = heldPush()
     await runner.shutdown()
