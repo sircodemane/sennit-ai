@@ -1,10 +1,13 @@
 import { formatDuration } from '../format.ts'
+import { isAgent } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { ActionRow } from './ActionRow.tsx'
+import { AgentRow } from './AgentRow.tsx'
 import { InlineDecision } from './DecisionCard.tsx'
 import styles from './Item.module.css'
 import { Markdown } from './Markdown.tsx'
 import { NoticeBanner } from './NoticeBanner.tsx'
+import { RunRow } from './RunRow.tsx'
 
 /** One timeline entry, whatever its kind. Action rows render their children through this too. */
 export function Item({ item }: { item: TimelineItem }) {
@@ -31,15 +34,9 @@ export function Item({ item }: { item: TimelineItem }) {
         </div>
       )
     case 'action':
-      return <ActionRow item={item} />
+      return isAgent(item) ? <AgentRow item={item} /> : <ActionRow item={item} />
     case 'run':
-      return (
-        <>
-          {item.actions.map((a) => (
-            <ActionRow item={a} key={a.id} />
-          ))}
-        </>
-      )
+      return <RunRow item={item} />
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
     case 'skill':

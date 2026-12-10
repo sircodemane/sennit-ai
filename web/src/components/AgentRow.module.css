@@ -1,0 +1,53 @@
+/* One fixed-height line: every text part clips with an ellipsis, so the row never grows with its content. */
+.head {
+  height: 24px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  align-items: center;
+}
+.part {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desc {
+  flex: 1 1 auto;
+}
+.state {
+  flex: 0 1 40%;
+  text-align: right;
+}
+.calls {
+  flex: none;
+  min-width: 2ch;
+  text-align: right;
+}
+.dot {
+  flex: none;
+  font-size: 9px;
+}
+.running .dot {
+  color: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.dim {
+  opacity: 0.75;
+}
+.dim .dot {
+  opacity: 0.6;
+}
+.selected {
+  background: var(--chip);
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .running .dot {
+    animation: none;
+  }
+}

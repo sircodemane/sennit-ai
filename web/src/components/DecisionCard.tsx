@@ -345,11 +345,12 @@ function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; 
 }
 
 /** One open decision. `compact` is the inline copy in the conversation: a rail panel with the need bar, no session header. */
-export function DecisionCard({ decision, compact = false }: { decision: Decision; compact?: boolean }) {
+export function DecisionCard({ decision, compact = false, agentLabel }: { decision: Decision; compact?: boolean; agentLabel?: string }) {
   const { busy, error, gone } = useSyncExternalStore(subscribeUi, () => getUi(decision.id))
   return (
     <div className={`${styles.card}${compact ? ` ${styles.inline}` : ''}`} data-decision-id={decision.id} data-kind={decision.kind}>
       {!compact && <Header decision={decision} />}
+      {compact && agentLabel && <div className={styles.note}>From subagent: {agentLabel}</div>}
       {gone ? (
         <div className={styles.gone} role="status">
           Already answered elsewhere
@@ -370,5 +371,5 @@ export function DecisionCard({ decision, compact = false }: { decision: Decision
 export function InlineDecision({ item }: { item: DecisionItem }) {
   const decision = useSennit((s) => s.decisions.find((d) => d.id === item.decisionId))
   if (!decision) return <ClosedDecision item={item} />
-  return <DecisionCard decision={decision} compact />
+  return <DecisionCard decision={decision} compact agentLabel={item.agentLabel} />
 }

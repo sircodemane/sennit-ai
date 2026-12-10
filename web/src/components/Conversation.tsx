@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
-import { buildTimeline, splitUpNext } from '../timeline.ts'
+import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
 import { modelLabel, effortLabel } from '../sessionLabels.ts'
@@ -88,7 +88,7 @@ function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem
               key={v.key}
               data-index={v.index}
               ref={virtualizer.measureElement}
-              className={items[v.index]!.kind === 'action' ? `${styles.row} ${styles.toolRow}` : styles.row}
+              className={['action', 'run'].includes(items[v.index]!.kind) ? `${styles.row} ${styles.toolRow}` : styles.row}
               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${v.start}px)` }}
             >
               <Item item={items[v.index]!} />
@@ -111,7 +111,11 @@ export function Conversation({ children, heading }: { children?: ReactNode; head
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
   const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
-  const { timeline: items, upNext } = useMemo(() => (events ? splitUpNext(buildTimeline(events)) : { timeline: [], upNext: [] }), [events])
+  const { timeline: items, upNext } = useMemo(() => {
+    if (!events) return { timeline: [], upNext: [] }
+    const split = splitUpNext(buildTimeline(events))
+    return { ...split, timeline: foldRuns(split.timeline) }
+  }, [events])
 
   if (id === null || !session) {
     return (

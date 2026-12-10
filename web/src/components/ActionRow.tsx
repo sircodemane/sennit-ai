@@ -95,7 +95,6 @@ export function ActionRow({ item }: { item: ActionItem }) {
           ))}
         </div>
       )}
-      {item.task?.summary && <div className={styles.summary}>{item.task.summary}</div>}
     </div>
   )
 }

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision } from '../../../shared/types.ts'
 import { ApiError, post } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
-import { ageLabel, DecisionCard, resetDecisionUi } from './DecisionCard.tsx'
+import type { DecisionItem } from '../timeline.ts'
+import { ageLabel, DecisionCard, InlineDecision, resetDecisionUi } from './DecisionCard.tsx'
 import { featureView, task } from '../test/features.ts'
 import { Inbox } from './Inbox.tsx'
 
@@ -349,5 +350,21 @@ describe('ageLabel', () => {
     expect(ageLabel('2026-01-01T11:59:40Z', at)).toBe('just now')
     expect(ageLabel('2026-01-01T11:57:00Z', at)).toBe('3 min')
     expect(ageLabel('2026-01-01T10:00:00Z', at)).toBe('2 h')
+  })
+})
+
+describe('InlineDecision agent label', () => {
+  const item = (over: Partial<DecisionItem>): DecisionItem => ({
+    kind: 'decision', decisionId: 'd1', decisionKind: 'permission', toolName: 'Bash', input: {}, ...over,
+  })
+  it('names the subagent that asked', () => {
+    useSennit.setState({ decisions: [decision({})] })
+    render(<InlineDecision item={item({ agentLabel: 'Review task 3' })} />)
+    expect(screen.getByText('From subagent: Review task 3')).toBeTruthy()
+  })
+  it('says nothing without a label', () => {
+    useSennit.setState({ decisions: [decision({})] })
+    render(<InlineDecision item={item({})} />)
+    expect(screen.queryByText(/From subagent/)).toBeNull()
   })
 })

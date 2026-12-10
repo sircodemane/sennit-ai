@@ -85,15 +85,14 @@ describe('Conversation', () => {
     expect(screen.getByText(/truncated/)).toBeTruthy()
   })
 
-  it('nests subagent actions under the Agent row and shows its task status', () => {
+  it('nests subagent actions under the Agent row, opened by a click, and shows its summary', async () => {
     show([
       { type: 'tool.call', id: 'a', name: 'Agent', input: { description: 'dig' } },
       { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'x.ts' }, parentToolUseId: 'a' },
       { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'completed', summary: 'all done' },
     ])
-    expect(screen.getByRole('button', { name: /Agent dig/ })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: /dig/ }))
     expect(screen.getByRole('button', { name: /Read x.ts/ })).toBeTruthy()
-    expect(screen.getByText(/completed/)).toBeTruthy()
     expect(screen.getByText(/all done/)).toBeTruthy()
   })
 
@@ -242,20 +241,31 @@ describe('Conversation', () => {
     expect(screen.getByText('Starting…')).toBeTruthy()
   })
 
-  it('shows the subagent summary after its nested rows', () => {
+  it('shows the subagent summary after its nested rows', async () => {
     show([
       { type: 'tool.call', id: 'a', name: 'Agent', input: { description: 'dig' } },
       { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'x.ts' }, parentToolUseId: 'a' },
       { type: 'task', taskId: 't', toolUseId: 'a', kind: 'agent', status: 'completed', summary: 'all done' },
     ])
+    await userEvent.click(screen.getByRole('button', { name: /dig/ }))
     const nested = screen.getByRole('button', { name: /Read x.ts/ })
     const after = nested.compareDocumentPosition(screen.getByText('all done')) & Node.DOCUMENT_POSITION_FOLLOWING
     expect(after).toBeTruthy()
   })
 
+  it('folds back-to-back calls into one run row', () => {
+    show([
+      { type: 'tool.call', id: 'a', name: 'Read', input: { file_path: 'a.ts' } },
+      { type: 'tool.call', id: 'b', name: 'Read', input: { file_path: 'b.ts' } },
+      { type: 'tool.call', id: 'c', name: 'Grep', input: { pattern: 'x' } },
+    ])
+    expect(screen.getByRole('button', { name: /Read 2 files, searched 1 time/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Read a.ts/ })).toBeNull()
+  })
+
   it('renders a self-parented action without recursing forever', () => {
     show([{ type: 'tool.call', id: 'a', name: 'Agent', input: {}, parentToolUseId: 'a' }])
-    expect(screen.getAllByRole('button', { name: /^Agent/ })).toHaveLength(1)
+    expect(screen.getAllByTitle('tool calls')).toHaveLength(1)
   })
 
   it('shows the load error with a working Try again', async () => {
