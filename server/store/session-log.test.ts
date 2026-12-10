@@ -8,6 +8,7 @@ import { tmpHome } from '../../test/helpers.ts';
 import { openTestDb } from '../../test/db.ts';
 import { RAW_LOG_CAP_BYTES, SessionLog } from './session-log.ts';
 import type { SessionMeta } from './session-log.ts';
+import type { NormalizedEvent } from '../../shared/types.ts';
 
 const meta = (id = 's1'): SessionMeta => ({
   id,
@@ -235,8 +236,8 @@ describe('SessionLog', () => {
   });
 
   describe('lastEventOf', () => {
-    const ready = { type: 'session.ready', claudeSessionId: 'c', cliVersion: '1', account: null, models: [] } as const;
-    const exited = { type: 'session.exited', code: 0, reason: 'done' } as const;
+    const ready: NormalizedEvent = { type: 'session.ready', claudeSessionId: 'c', cliVersion: '1', account: null, models: [] };
+    const exited: NormalizedEvent = { type: 'session.exited', code: 0, reason: 'done' };
 
     it('returns the latest event of the given types', async () => {
       const log = await SessionLog.create(db, home.dir, meta());
