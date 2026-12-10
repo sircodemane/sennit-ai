@@ -1,8 +1,8 @@
 import type { ToolResult } from '../claude/connection.ts'
-import {
-  ROLE_OF, type Feature, type FeatureAction, type NeedsYou, type NeedsYouReason, type ReviewIssue, type ReviewRecord,
-  type ReviewSummary, type SessionKind, type Task, type WorkflowGates, type WorkflowRole, pushPending,
-  type CloneInfo,
+import { pushPending, ROLE_OF } from '../../shared/workflow.ts'
+import type {
+  CloneInfo, Feature, FeatureAction, NeedsYou, NeedsYouReason, ReviewIssue, ReviewRecord, ReviewSummary, SessionKind, Task,
+  WorkflowGates, WorkflowRole,
 } from '../../shared/workflow.ts'
 
 export type MachineState = { feature: Feature; tasks: Task[] }

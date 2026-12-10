@@ -250,7 +250,12 @@ describe('HTTP API', { timeout: 60_000 }, () => {
       { id: 'c3', projectId: other.id, title: 'O', tasks: [], clone: { path: path.join(tmp.dir, 'x'), sessionCwd: path.join(tmp.dir, 'x'), branch: 'sennit/o' } } as never,
     )
     const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
-    expect(res.body).toEqual([{ path: project.path }, { path: cloneCwd, branch: 'sennit/c' }])
+    // What matters here is which features' folders are listed, whatever git worktrees the project has.
+    expect(res.body[0]).toEqual({ path: project.path })
+    expect(res.body).toContainEqual({ path: cloneCwd, branch: 'sennit/c' })
+    const paths = (res.body as { path: string }[]).map((w) => w.path)
+    expect(paths).not.toContain(legacy) // a legacy worktree feature: not offered
+    expect(paths).not.toContain(path.join(tmp.dir, 'x')) // another project's clone
     const created = await newSession(s, project.id, cloneCwd)
     expect(samePath(created.cwd, cloneCwd)).toBe(true)
     const refused = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: legacy, model: 'haiku', permissionMode: 'default' })

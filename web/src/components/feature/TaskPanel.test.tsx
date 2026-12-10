@@ -2,11 +2,11 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_WORKFLOW_GATES } from '../../../../shared/workflow.ts'
+import type { FeatureView } from '../../../../shared/workflow.ts'
 import * as api from '../../api.ts'
 import { initialState, useSennit } from '../../store.ts'
 import { featureView, task } from '../../test/features.ts'
-import { DEFAULT_WORKFLOW_GATES } from '../../../../shared/workflow.ts'
-import type { FeatureView } from '../../../../shared/workflow.ts'
 import { TaskPanel } from './TaskPanel.tsx'
 
 const show = (f: FeatureView) => {
@@ -219,9 +219,12 @@ describe('TaskPanel', () => {
     expect(screen.getByRole('button', { name: 'Push to project folder' })).toBeTruthy()
   })
 
-  it('warns when done with a push still pending', () => {
-    show(featureView({ phase: 'done', clone, push: { target: 'c2' }, tasks: [task({ status: 'approved' })] }))
+  it('warns when done with a push still pending, and shows where the clone is', () => {
+    const homeClone = { ...clone, path: '/home/me/clones/p/export-csv' }
+    useSennit.setState({ homeDir: '/home/me' })
+    show(featureView({ phase: 'done', clone: homeClone, push: { target: 'c2' }, tasks: [task({ status: 'approved' })] }))
     expect(screen.getByText('Branch sennit/export-csv has all 1 tasks approved.')).toBeTruthy()
+    expect(screen.getByText('~/clones/p/export-csv').getAttribute('title')).toBe(homeClone.path)
     expect(screen.getByText("The latest approved work is only in Sennit's clone so far.")).toBeTruthy()
   })
 

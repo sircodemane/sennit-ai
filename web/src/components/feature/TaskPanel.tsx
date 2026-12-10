@@ -41,6 +41,7 @@ function Stages({ feature }: { feature: FeatureView }) {
 }
 
 function TopLinks({ feature }: { feature: FeatureView }) {
+  const location = feature.clone ?? feature.worktree
   return (
     <div className={styles.links}>
       {feature.specVersion > 0 && (
@@ -49,7 +50,7 @@ function TopLinks({ feature }: { feature: FeatureView }) {
       {feature.tasks.length > 0 && (
         <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'plan' })}>Plan</button>
       )}
-      {(feature.clone ?? feature.worktree) && <Chip mono>{(feature.clone ?? feature.worktree)!.branch}</Chip>}
+      {location && <Chip mono>{location.branch}</Chip>}
       <span className={styles.muted}>{`Review: ${TASK_REVIEW_LABEL[feature.gates.taskReview]}`}</span>
     </div>
   )

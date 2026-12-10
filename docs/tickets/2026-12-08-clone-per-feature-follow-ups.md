@@ -1,8 +1,9 @@
 ---
 title: Small follow-ups from the clone-per-feature reviews
 type: qol
-status: open
+status: done
 found: 2026-12-08, task and final reviews of the clone-per-feature branch (merged at 7f9b783)
+closed: 2026-12-09, fix(workflow): clone follow-ups: tests and tidy-ups
 ---
 
 ## What happens
@@ -40,3 +41,16 @@ Tidy-ups:
 ## Want
 
 Each item above fixed or knowingly dropped, and `npm test` green 10 times in a row.
+
+## Notes
+
+Resolution, 2026-12-09 (branch fix/clone-follow-ups):
+
+- **Delete dialog count flicker:** fixed (dee0bf1). A recount keeps the last count shown and Delete enabled; only another clone or reopening the dialog starts from "counting". It still recounts on each update, on purpose: an agent may commit while the dialog is open.
+- **Extra push on unrelated saves:** dropped, no fix needed. A push queued behind a running one checks `pushPending` when it runs (`runner.ts` `push`), so the second never reaches git. A runner test now pins that (dee0bf1).
+- **Misleading text when git is missing:** fixed (0cf4423). ENOENT with the project folder present now says git couldn't be run.
+- **Shutdown can hang on a push:** fixed (0cf4423). The push back uses the ordinary 60 s git timeout.
+- **Unpushed count after rewritten history:** dropped. Commits an agent amended or squashed really do differ from what reached the checkout, so deleting the clone would lose that version; counting them is right.
+- **Folder deletion on Windows:** dropped. Probed on Windows 10: `fs.rm` deletes a folder with the read-only attribute set.
+- **Flaky M1 test:** fixed (8f6cb56). Two causes: the test expected three concurrent posts to land in the order sent; and a real race, where a settings save replaced the cache with the page's older copy. Sennit now keeps its own cache on every settings save.
+- **Tests and tidy-ups:** done as listed (0cf4423 and the closing commit), except the macOS/Linux run, moved to `2026-12-09-clone-tests-on-macos-linux.md`.

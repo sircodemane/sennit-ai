@@ -909,6 +909,8 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     try {
       await runner.act(f.id, { type: 'approve', taskId: 't1' })
       expect(await waitFor(() => view(f.id).push?.error, 'the push error')).toBe("Sennit can't find this feature's project.")
+      // The approval also started the next implementer, which needs the project too: that task needs you.
+      await waitFor(() => view(f.id).tasks.find((t) => t.id === 't2')?.status === 'needs_you', 'the next task needs you')
     } finally {
       project = real
     }
@@ -945,7 +947,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => held.calls() === 1, 'the first push started')
-    runner.gatesChanged(structuredClone(settings.workflow)) // e.g. a model default changed
+    runner.gatesChanged() // as the route does on every settings save, e.g. when a model default changed
     await new Promise((r) => setTimeout(r, 50))
     held.open(0)
     await waitFor(() => view(f.id).push?.pushed === end1, 'the push recorded')
