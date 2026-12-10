@@ -26,12 +26,12 @@ In the sidebar, a session or feature row opens only from its title. Clicking the
 
 ## Test first
 
-In `web/src/components/SessionRow.test.tsx`:
+In `web/src/components/StreamList.test.tsx`, which already covers session rows (there is no `SessionRow.test.tsx`):
 
 - Clicking the status line opens the session (`selectSession` called with its id).
 - Clicking ⋯ opens the menu and does not open the session; clicking Rename or Delete in that menu doesn't either.
 
-The same first test for features, in the feature row's tests.
+The same first test for features, in `web/src/components/feature/FeatureRow.test.tsx`.
 
 ## Notes
 
