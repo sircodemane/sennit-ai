@@ -124,6 +124,35 @@ describe('TaskTray', () => {
     expect(onOpenAgent).toHaveBeenCalledTimes(1)
   })
 
+  it('a task with no kind is an agent when its toolUseId is an Agent call', () => {
+    const onOpenAgent = vi.fn()
+    render(
+      <TaskTray
+        sessionId="s1"
+        onOpenAgent={onOpenAgent}
+        isAgentCall={(id) => id === 'tu1'}
+        tasks={list({ running: [row('k', { description: 'Kindless', kind: undefined, toolUseId: 'tu1', hasOutput: false }), row('j', { description: 'Other', kind: undefined, toolUseId: 'tu9', hasOutput: false })] })}
+      />,
+    )
+    fireEvent.click(screen.getByText(/running in the background/))
+    expect(screen.getAllByText('agent ›')).toHaveLength(1)
+    fireEvent.click(screen.getByText('Kindless'))
+    expect(onOpenAgent).toHaveBeenCalledWith('tu1')
+  })
+
+  it('a failed Stop shows why on the row, and Stop is back; the next attempt clears it', async () => {
+    mockPost.mockRejectedValueOnce(new ApiError(409, 'Claude refused'))
+    tray(list({ running: [row('a', { description: 'npm run dev' })] }))
+    fireEvent.click(screen.getByText(/running in the background/))
+    fireEvent.click(screen.getByText('Stop'))
+    await flush()
+    expect(screen.getByText('Claude refused')).toBeTruthy()
+    expect(screen.getByText('Stop')).toBeTruthy()
+    fireEvent.click(screen.getByText('Stop'))
+    expect(screen.queryByText('Claude refused')).toBeNull()
+    expect(screen.getByText('stopping…')).toBeTruthy()
+  })
+
   it('shows finished rows with their summary', () => {
     tray(list({ running: [row('r')], finished: [row('a', { description: 'npm test', status: 'completed', summary: '1598 passed' })] }))
     fireEvent.click(screen.getByText(/running in the background/))

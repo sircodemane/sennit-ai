@@ -1,6 +1,6 @@
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { MutableRefObject, ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
 import { clearedIds, listBackgroundTasks } from '../backgroundTasks.ts'
@@ -34,7 +34,8 @@ const itemKey = (items: TimelineItem[], i: number): string => {
   return 'id' in it ? it.id : `${it.kind}:${i}`
 }
 
-function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem[] }) {
+/** `scrollTo` is filled with a function that brings a row (by index) to the middle, whether or not it is rendered yet. */
+function Timeline({ sessionId, items, scrollTo }: { sessionId: string; items: TimelineItem[]; scrollTo: MutableRefObject<((index: number) => void) | null> }) {
   const scroller = useRef<HTMLDivElement>(null)
   // Where this session was left, read once: a session opened for the first time starts following the latest.
   const [place] = useState(() => getScrollPlace(sessionId))
@@ -52,6 +53,13 @@ function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, (rect) => cb(rect.height === 0 ? FALLBACK_RECT : rect)),
   })
+
+  useEffect(() => {
+    scrollTo.current = (index) => virtualizer.scrollToIndex(index, { align: 'center' })
+    return () => {
+      scrollTo.current = null
+    }
+  }, [scrollTo, virtualizer])
 
   // Back where this session was left: the same first row, as far into it as before. If that row is gone, the top.
   useLayoutEffect(() => {
@@ -139,15 +147,19 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
   const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])
   const liveTasks = session?.liveTasks
   const tasks = useMemo(() => listBackgroundTasks(events ?? [], liveTasks ?? []), [events, liveTasks])
-  // From a tray row: the panel shows the top-level agent holding that call; narrow, the page scrolls to its row.
+  // From a tray row: the panel shows the top-level agent holding that call; narrow, the timeline scrolls to its row (through the virtualizer: the row may not be rendered).
+  const timelineScroll = useRef<((index: number) => void) | null>(null)
   const openAgent = useCallback(
     (toolUseId: string) => {
       const top = topAgentFor(agents, toolUseId)
       if (top === undefined) return
       if (wide) select(top)
-      else document.querySelector(`[data-agent-id="${top}"]`)?.scrollIntoView({ block: 'center' })
+      else {
+        const index = items.findIndex((it) => it.kind === 'action' ? it.id === top : it.kind === 'run' && it.actions.some((a) => a.id === top))
+        if (index >= 0) timelineScroll.current?.(index)
+      }
     },
-    [agents, wide, select],
+    [agents, items, wide, select],
   )
   const agentView = useMemo<AgentView>(() => (wide ? { mode: 'panel', selectedId, select } : { mode: 'inline' }), [wide, selectedId, select])
 
@@ -204,9 +216,9 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
         // Only queued messages (a new session's prompt waits in Up next until Claude has started).
         <div className={styles.status}>{session.state === 'starting' && 'Starting…'}</div>
       ) : (
-        <Timeline key={id} sessionId={id} items={items} />
+        <Timeline key={id} sessionId={id} items={items} scrollTo={timelineScroll} />
       )}
-      <TaskTray sessionId={id} tasks={tasks} onOpenAgent={openAgent} />
+      <TaskTray sessionId={id} tasks={tasks} onOpenAgent={openAgent} isAgentCall={(toolUseId) => topAgentFor(agents, toolUseId) !== undefined} />
       <TurnFooter sessionId={id} />
       {children}
     </main>,

@@ -27,8 +27,12 @@ function writeOpen(sessionId: string, open: boolean): void {
 }
 
 const isMainSession = (t: TaskRow) => t.subagentType === 'main-session'
-const linksToAgent = (t: TaskRow) => t.kind === 'local_agent' && t.toolUseId !== undefined && !isMainSession(t)
-const kindLabel = (t: TaskRow) => (t.kind === 'local_bash' ? 'shell' : t.kind === 'local_agent' ? (linksToAgent(t) ? 'agent ›' : 'agent') : (t.kind ?? ''))
+type IsAgentCall = (toolUseId: string) => boolean
+/** An agent task with a call to open. A task with no kind is an agent too when its toolUseId is an Agent call. */
+const linksToAgent = (t: TaskRow, isAgentCall: IsAgentCall) =>
+  t.toolUseId !== undefined && !isMainSession(t) && (t.kind === 'local_agent' || (t.kind === undefined && isAgentCall(t.toolUseId)))
+const kindLabel = (t: TaskRow, isAgentCall: IsAgentCall) =>
+  t.kind === 'local_bash' ? 'shell' : linksToAgent(t, isAgentCall) ? 'agent ›' : t.kind === 'local_agent' ? 'agent' : (t.kind ?? '')
 
 /** A task's output, read when shown, then every 3 s while the task runs, and once more when it stops running. */
 function OutputBox({ sessionId, task }: { sessionId: string; task: TaskRow }) {
@@ -61,13 +65,14 @@ function OutputBox({ sessionId, task }: { sessionId: string; task: TaskRow }) {
   )
 }
 
-type Shared = { sessionId: string; onOpenAgent(toolUseId: string): void; shown: Set<string>; toggleOutput(id: string): void }
+type Shared = { sessionId: string; onOpenAgent(toolUseId: string): void; isAgentCall: IsAgentCall; shown: Set<string>; toggleOutput(id: string): void }
 
-function Row({ task, now, sessionId, onOpenAgent, shown, toggleOutput }: Shared & { task: TaskRow; now: number }) {
+function Row({ task, now, sessionId, onOpenAgent, isAgentCall, shown, toggleOutput }: Shared & { task: TaskRow; now: number }) {
   const showOutput = shown.has(task.id)
   const [stopping, setStopping] = useState(false)
+  const [stopError, setStopError] = useState<string>()
   const running = task.status === 'running'
-  const agent = linksToAgent(task)
+  const agent = linksToAgent(task, isAgentCall)
   const clickable = agent || task.hasOutput
   const onClick = () => {
     if (agent) onOpenAgent(task.toolUseId!)
@@ -75,7 +80,11 @@ function Row({ task, now, sessionId, onOpenAgent, shown, toggleOutput }: Shared 
   }
   const stop = () => {
     setStopping(true)
-    post(`/api/sessions/${sessionId}/tasks/${task.id}/stop`).catch(() => setStopping(false))
+    setStopError(undefined)
+    post(`/api/sessions/${sessionId}/tasks/${task.id}/stop`).catch((err) => {
+      setStopping(false)
+      setStopError(errorMessage(err))
+    })
   }
   const started = task.startedAt === undefined ? NaN : Date.parse(task.startedAt)
   const age = running ? (Number.isNaN(started) ? '' : formatDuration(now - started)) : STATUS_WORD[task.status as keyof typeof STATUS_WORD]
@@ -93,7 +102,7 @@ function Row({ task, now, sessionId, onOpenAgent, shown, toggleOutput }: Shared 
             ●
           </span>
           <span className={styles.desc}>{task.description}</span>
-          <span className={styles.kind}>{kindLabel(task)}</span>
+          <span className={styles.kind}>{kindLabel(task, isAgentCall)}</span>
           <span className={styles.age}>{age}</span>
         </Main>
         {running && (
@@ -102,6 +111,11 @@ function Row({ task, now, sessionId, onOpenAgent, shown, toggleOutput }: Shared 
           </button>
         )}
       </div>
+      {running && stopError && (
+        <div className={styles.summary} title={stopError}>
+          {stopError}
+        </div>
+      )}
       {!running && task.summary && <div className={styles.summary}>{task.summary}</div>}
       {showOutput && <OutputBox sessionId={sessionId} task={task} />}
     </>
@@ -125,9 +139,9 @@ export function TaskTray(props: TrayProps) {
   return <SessionTray key={props.sessionId} {...props} />
 }
 
-type TrayProps = { sessionId: string; tasks: TaskList; onOpenAgent(toolUseId: string): void }
+type TrayProps = { sessionId: string; tasks: TaskList; onOpenAgent(toolUseId: string): void; isAgentCall?(toolUseId: string): boolean }
 
-function SessionTray({ sessionId, tasks, onOpenAgent }: TrayProps) {
+function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false }: TrayProps) {
   const [open, setOpenState] = useState(() => readOpen(sessionId))
   const [watchOpen, setWatchOpen] = useState(false)
   const [finishedOpen, setFinishedOpen] = useState(false)
@@ -152,7 +166,7 @@ function SessionTray({ sessionId, tasks, onOpenAgent }: TrayProps) {
       if (!next.delete(id)) next.add(id)
       return next
     })
-  const rows = (list: TaskRow[]) => <Rows tasks={list} sessionId={sessionId} onOpenAgent={onOpenAgent} shown={shown} toggleOutput={toggleOutput} />
+  const rows = (list: TaskRow[]) => <Rows tasks={list} sessionId={sessionId} onOpenAgent={onOpenAgent} isAgentCall={isAgentCall} shown={shown} toggleOutput={toggleOutput} />
 
   return (
     <div className={styles.wrap}>

@@ -11,6 +11,18 @@ import { Conversation } from './Conversation.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
 vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), useWide: vi.fn(() => false) }))
+const scrollToIndex = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-virtual', async (orig) => {
+  const real = await orig<typeof import('@tanstack/react-virtual')>()
+  return {
+    ...real,
+    useVirtualizer: (...args: Parameters<typeof real.useVirtualizer>) => {
+      const v = real.useVirtualizer(...args)
+      v.scrollToIndex = scrollToIndex
+      return v
+    },
+  }
+})
 const mockGet = vi.mocked(get)
 const mockWide = vi.mocked(useWide)
 
@@ -92,6 +104,25 @@ describe('Conversation subagent panel', () => {
     mockWide.mockReturnValue(true)
     show(agents)
     expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
+  })
+})
+
+describe('Conversation tray', () => {
+  it('"agent ›" asks the timeline to scroll to the agent row by index (it may not be rendered)', () => {
+    scrollToIndex.mockClear()
+    localStorage.clear()
+    show(
+      [
+        { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } },
+        { type: 'tool.call', id: 'a2', name: 'Agent', input: { description: 'second' } },
+        { type: 'background', tasks: [{ id: 'bg2', description: 'Do the second', kind: 'local_agent' }] },
+        { type: 'task', taskId: 'bg2', toolUseId: 'a2', kind: 'local_agent', status: 'running' },
+      ] as NormalizedEvent[],
+      { liveTasks: [{ id: 'bg2', ambient: false }] },
+    )
+    fireEvent.click(screen.getByText(/running in the background/))
+    fireEvent.click(screen.getByText('Do the second'))
+    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: 'center' })
   })
 })
 
