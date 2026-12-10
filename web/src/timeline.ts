@@ -175,10 +175,26 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     }
   }
 
-  // Pass 2a-stopped: an agent still unfinished when its turn or the session ended was stopped.
+  // Pass 2a-stopped: an agent still unfinished when its turn or the session ended was stopped. Every agent, foreground
+  // or background, gets task frames (FINDINGS #2), so what counts is the state so far: an agent with no result at turn
+  // end was cut off, unless an agent above it is a background one still working (it has its result, its task is live).
   const seenAgents: ActionItem[] = []
   const seenIds = new Set<string>()
   const parentOf = new Map<string, string>()
+  const hasResult = new Set<string>()
+  const taskNow = new Map<string, string>()
+  // Agents whose result this turn was a rejection: a stop interrupts the running tool that way (FINDINGS #6).
+  let rejectedThisTurn: ActionItem[] = []
+  const underLiveBackground = (id: string): boolean => {
+    const seen = new Set<string>([id])
+    for (let p = parentOf.get(id); p !== undefined && !seen.has(p); p = parentOf.get(p)) {
+      seen.add(p)
+      const a = actions.get(p)
+      const status = taskNow.get(p)
+      if (a && isAgent(a) && hasResult.has(p) && status !== undefined && ACTIVE_TASK.has(status)) return true
+    }
+    return false
+  }
   for (const { event: e } of events) {
     if (e.type === 'tool.call') {
       if (e.parentToolUseId !== undefined && !parentOf.has(e.id)) parentOf.set(e.id, e.parentToolUseId)
@@ -187,8 +203,16 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         seenIds.add(a.id)
         seenAgents.push(a)
       }
+    } else if (e.type === 'tool.result') {
+      hasResult.add(e.id)
+      const a = actions.get(e.id)
+      if (a && isAgent(a) && !e.ok) rejectedThisTurn.push(a)
+    } else if (e.type === 'task') {
+      if (e.toolUseId !== undefined) taskNow.set(e.toolUseId, e.status)
     } else if (e.type === 'turn.done') {
-      for (const a of seenAgents) if (!a.result && !a.task) a.stopped = true
+      for (const a of seenAgents) if (!hasResult.has(a.id) && !underLiveBackground(a.id)) a.stopped = true
+      if (e.stopped) for (const a of rejectedThisTurn) a.stopped = true
+      rejectedThisTurn = []
     } else if (e.type === 'session.exited') {
       for (const a of seenAgents) {
         const finished = a.task ? !ACTIVE_TASK.has(a.task.status) : a.result !== undefined
@@ -197,12 +221,12 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     }
   }
 
-  // Decision labels: the nearest agent at or above the call that asked.
+  // Decision labels: the nearest agent above the call that asked (an Agent call itself is asked for by its caller).
   for (const { event: e } of events) {
     const d = e.type === 'decision.open' ? decisions.get(e.decision.id) : undefined
     if (!d || e.type !== 'decision.open' || e.decision.toolUseId === undefined) continue
-    const seen = new Set<string>()
-    for (let id: string | undefined = e.decision.toolUseId; id !== undefined && !seen.has(id); id = parentOf.get(id)) {
+    const seen = new Set<string>([e.decision.toolUseId])
+    for (let id = parentOf.get(e.decision.toolUseId); id !== undefined && !seen.has(id); id = parentOf.get(id)) {
       seen.add(id)
       const a = actions.get(id)
       if (a && isAgent(a)) {
@@ -274,10 +298,15 @@ export function agentInfo(item: ActionItem): AgentInfo {
     }
   }
   walk(item.children)
+  // A task's final word wins; then a stop; then an error result; then a live task; then any result.
+  const taskStatus = item.task?.status
+  const finalTask = taskStatus !== undefined && !ACTIVE_TASK.has(taskStatus) ? taskStatus : undefined
   let status: AgentStatus
-  if (item.result?.ok === false || item.task?.status === 'failed') status = 'failed'
-  else if (item.task) status = item.stopped ? 'stopped' : ACTIVE_TASK.has(item.task.status) ? 'running' : item.task.status === 'completed' ? 'done' : 'stopped'
-  else status = item.result ? 'done' : item.stopped ? 'stopped' : 'running'
+  if (finalTask !== undefined) status = finalTask === 'completed' ? 'done' : finalTask === 'failed' ? 'failed' : 'stopped'
+  else if (item.stopped) status = 'stopped'
+  else if (item.result?.ok === false) status = 'failed'
+  else if (taskStatus !== undefined) status = 'running'
+  else status = item.result ? 'done' : 'running'
   return {
     status,
     description: actionSummary(item.name, item.input),

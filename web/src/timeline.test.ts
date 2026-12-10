@@ -241,11 +241,27 @@ describe('agents', () => {
     ({ type: 'tool.call', id, name, input, ...(parentToolUseId ? { parentToolUseId } : {}) })
   const result = (id: string, ok: boolean): NormalizedEvent => ({ type: 'tool.result', id, ok, content: '' })
   const turnDone: NormalizedEvent = { type: 'turn.done', ok: true }
-  const task = (status: string): NormalizedEvent => ({ type: 'task', taskId: 't', toolUseId: 'a1', kind: 'agent', status } as NormalizedEvent)
+  const task = (status: string, toolUseId = 'a1'): NormalizedEvent => ({ type: 'task', taskId: `t-${toolUseId}`, toolUseId, kind: 'agent', status } as NormalizedEvent)
+  const stoppedTurn: NormalizedEvent = { type: 'turn.done', ok: false, error: 'error_during_execution', stopped: true }
+  const exited: NormalizedEvent = { type: 'session.exited', code: null, reason: 'gone' }
   const agentOf = (...events: NormalizedEvent[]) => {
     const a = buildTimeline(log(...events)).find((i) => i.kind === 'action')
     if (!a || !isAgent(a)) throw new Error('expected agent')
     return a
+  }
+  const statusOf = (id: string, ...events: NormalizedEvent[]) => {
+    const find = (items: TimelineItem[]): ActionItem | undefined => {
+      for (const i of items) {
+        if (i.kind !== 'action') continue
+        if (i.id === id) return i
+        const hit = find(i.children)
+        if (hit) return hit
+      }
+      return undefined
+    }
+    const a = find(buildTimeline(log(...events)))
+    if (!a) throw new Error(`no action ${id}`)
+    return agentInfo(a).status
   }
 
   it('isAgent is true for Agent and Task only', () => {
@@ -294,7 +310,47 @@ describe('agents', () => {
   })
 
   it('a background agent is stopped when the session exits', () => {
-    expect(agentInfo(agentOf(call('a1', 'Agent'), result('a1', true), task('progress'), { type: 'session.exited', code: null, reason: 'gone' })).status).toBe('stopped')
+    expect(agentInfo(agentOf(call('a1', 'Agent'), result('a1', true), task('progress'), exited)).status).toBe('stopped')
+  })
+
+  // Real logs: every Agent call, foreground or background, gets task frames naming its tool_use_id (FINDINGS #2).
+  it('a foreground agent cut off by the turn ending is stopped, task frames or not', () => {
+    expect(statusOf('a1', call('a1', 'Agent'), task('started'), task('progress'), turnDone)).toBe('stopped')
+  })
+
+  it('an agent interrupted by a stop is stopped, not failed', () => {
+    for (const ok of [false, true]) {
+      const end: NormalizedEvent = { type: 'turn.done', ok, stopped: true }
+      expect(statusOf('a1', call('a1', 'Agent'), task('started'), result('a1', false), end)).toBe('stopped')
+    }
+  })
+
+  it('an agent whose result is an error, with no stop, failed', () => {
+    expect(statusOf('a1', call('a1', 'Agent'), task('started'), result('a1', false), turnDone)).toBe('failed')
+    expect(statusOf('a1', call('a1', 'Agent'), task('started'), result('a1', false))).toBe('failed')
+  })
+
+  it('a rejection from an earlier turn stays failed when a later turn is stopped', () => {
+    expect(statusOf('a1', call('a1', 'Agent'), result('a1', false), turnDone, stoppedTurn)).toBe('failed')
+  })
+
+  it('a background agent and its nested agent keep running past the turn, then finish', () => {
+    const base = [call('a1', 'Agent'), result('a1', true), task('started'), task('progress'), call('n1', 'Agent', {}, 'a1'), task('started', 'n1'), turnDone]
+    expect(statusOf('a1', ...base)).toBe('running')
+    expect(statusOf('n1', ...base)).toBe('running')
+    const later = [...base, task('completed', 'n1'), result('n1', true), task('completed')]
+    expect(statusOf('a1', ...later)).toBe('done')
+    expect(statusOf('n1', ...later)).toBe('done')
+  })
+
+  it('a final task status wins over the result', () => {
+    expect(statusOf('a1', call('a1', 'Agent'), result('a1', true), task('failed'))).toBe('failed')
+    expect(statusOf('a1', call('a1', 'Agent'), result('a1', true), task('killed'))).toBe('stopped')
+    expect(statusOf('a1', call('a1', 'Agent'), result('a1', false), task('completed'))).toBe('done')
+  })
+
+  it('an agent with no task and no result is stopped when the session exits', () => {
+    expect(statusOf('a1', call('a1', 'Agent'), exited)).toBe('stopped')
   })
 
   it('labels a decision with the agent its call sits under', () => {
@@ -308,6 +364,16 @@ describe('agents', () => {
       expect(d?.kind).toBe('decision')
       expect(d).not.toHaveProperty('agentLabel')
     }
+  })
+
+  it('a decision asked by an Agent call itself names no agent; a nested agent names the nearest', () => {
+    const open = (toolUseId: string): NormalizedEvent =>
+      ({ type: 'decision.open', decision: { id: 'd', sessionId: 's', createdAt: 't', kind: 'permission', toolName: 'Agent', input: {}, toolUseId } })
+    const base = [call('a1', 'Agent', { description: 'Outer' }), call('a2', 'Agent', { description: 'Inner' }, 'a1'), call('c2', 'Bash', {}, 'a2')]
+    const label = (id: string) => buildTimeline(log(...base, open(id))).find((i) => i.kind === 'decision')
+    expect(label('a1')).not.toHaveProperty('agentLabel')
+    expect(label('a2')).toMatchObject({ agentLabel: 'Outer' })
+    expect(label('c2')).toMatchObject({ agentLabel: 'Inner' })
   })
 })
 

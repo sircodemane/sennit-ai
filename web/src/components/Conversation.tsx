@@ -127,8 +127,9 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
 
   const view = useRef<HTMLDivElement>(null)
   const wide = useWide(view, WIDE_MIN_PX) && subagentPanel === true
-  // The pick belongs to one session: another session starts from the rule again.
+  // The pick belongs to one session: leaving it drops the pick, so any session (this one again too) starts from the rule.
   const [pick, setPick] = useState<{ sessionId: string | null; agentId: string }>()
+  if (pick && pick.sessionId !== id) setPick(undefined)
   const agents = useMemo(() => listSubagents(items), [items])
   const selectedId = pickAgent(agents, pick?.sessionId === id ? pick.agentId : undefined)
   const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])

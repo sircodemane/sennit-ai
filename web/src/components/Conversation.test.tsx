@@ -75,6 +75,10 @@ describe('Conversation subagent panel', () => {
     act(() => useSennit.setState({ selectedSessionId: 's2' }))
     expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
     expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+    // Coming back starts from the rule again: the newest running agent, not the old pick.
+    act(() => useSennit.setState({ selectedSessionId: 's1' }))
+    expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
+    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
   })
 
   it('opens agents in place with no panel when narrow', async () => {
