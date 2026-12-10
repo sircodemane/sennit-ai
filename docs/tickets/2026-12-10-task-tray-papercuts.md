@@ -3,6 +3,7 @@ title: Small rough edges left in the background task tray
 type: bug
 status: done
 found: 2026-12-10, final review of feat/background-tasks
+closed: 2026-12-10, built as a Sennit feature on sennit/task-tray-papercuts (f30cbb7..6df013d)
 ---
 
 Each of these was judged too rare, or unreachable from the UI, to hold up the merge.
