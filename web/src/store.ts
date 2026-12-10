@@ -28,6 +28,8 @@ export type State = {
   featurePane: FeaturePane
   /** The task panel's overlay on a narrow screen. */
   panelOpen: boolean
+  /** The subagent panel opened in Needs you's place (middle window widths), and the session it was opened in. See agentPanel.ts. */
+  agentPanel: { sessionId: string } | null
   /** Shown over the middle column until dismissed. */
   featureNotice: string | null
   view: 'main' | 'settings'
@@ -50,6 +52,7 @@ export const initialState: State = {
   selectedFeatureId: null,
   featurePane: { kind: 'live' },
   panelOpen: false,
+  agentPanel: null,
   featureNotice: null,
   view: 'main',
   connection: 'connecting',

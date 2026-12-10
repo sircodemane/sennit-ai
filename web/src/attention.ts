@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { Decision } from '../../shared/types.ts'
+import { watchAgentPanel } from './agentPanel.ts'
 import { watchFeatureLive } from './featureActions.ts'
 import { featureCards } from './featureLabels.ts'
 import { selectSession, watchViewed } from './sessionActions.ts'
@@ -63,11 +64,12 @@ export function watchAttention(): () => void {
 }
 
 /**
- * Mount once, in App: the tab title, notifications, marking the session on screen viewed (R20), and keeping a live
- * feature pane on what the feature is doing.
+ * Mount once, in App: the tab title, notifications, marking the session on screen viewed (R20), keeping a live
+ * feature pane on what the feature is doing, and closing the agent panel when the screen changes.
  */
 export function useAttention(): void {
   useEffect(() => watchAttention(), [])
   useEffect(() => watchViewed(), [])
   useEffect(() => watchFeatureLive(), [])
+  useEffect(() => watchAgentPanel(), [])
 }
