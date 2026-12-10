@@ -15,6 +15,8 @@ export type TimelineItem =
       result?: { ok: boolean; content: string; truncated?: boolean }
       children: TimelineItem[]
       task?: { status: string; description?: string; summary?: string }
+      /** Agents only: the turn or session ended while it had no final word. */
+      stopped?: true
       /** For a Skill call: the text of the skill it loaded. */
       skillText?: string
     }
@@ -28,13 +30,19 @@ export type TimelineItem =
       toolName: string
       input: Record<string, unknown>
       closed?: { how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
+      /** The agent whose tool call asked, when it sits under one. */
+      agentLabel?: string
     }
   | { kind: 'turn'; ok: boolean; error?: string; durationMs?: number; stopped?: true }
 
 export type UserItem = Extract<TimelineItem, { kind: 'user' }>
 export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
-type ActionItem = Extract<TimelineItem, { kind: 'action' }>
+export type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 type KeyedItem = Extract<TimelineItem, { id: string }>
+
+const ACTIVE_TASK = new Set(['started', 'progress', 'running', 'pending'])
+
+export const isAgent = (item: TimelineItem): item is ActionItem => item.kind === 'action' && (item.name === 'Agent' || item.name === 'Task')
 
 /**
  * Folds an event log into the conversation timeline. Frames arrive in whatever order Claude sent them, so a child,
@@ -165,6 +173,43 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     }
   }
 
+  // Pass 2a-stopped: an agent still unfinished when its turn or the session ended was stopped.
+  const seenAgents: ActionItem[] = []
+  const seenIds = new Set<string>()
+  const parentOf = new Map<string, string>()
+  for (const { event: e } of events) {
+    if (e.type === 'tool.call') {
+      if (e.parentToolUseId !== undefined && !parentOf.has(e.id)) parentOf.set(e.id, e.parentToolUseId)
+      const a = actions.get(e.id)
+      if (a && isAgent(a) && !seenIds.has(a.id)) {
+        seenIds.add(a.id)
+        seenAgents.push(a)
+      }
+    } else if (e.type === 'turn.done') {
+      for (const a of seenAgents) if (!a.result && !a.task) a.stopped = true
+    } else if (e.type === 'session.exited') {
+      for (const a of seenAgents) {
+        const finished = a.task ? !ACTIVE_TASK.has(a.task.status) : a.result !== undefined
+        if (!finished) a.stopped = true
+      }
+    }
+  }
+
+  // Decision labels: the nearest agent at or above the call that asked.
+  for (const { event: e } of events) {
+    const d = e.type === 'decision.open' ? decisions.get(e.decision.id) : undefined
+    if (!d || e.type !== 'decision.open' || e.decision.toolUseId === undefined) continue
+    const seen = new Set<string>()
+    for (let id: string | undefined = e.decision.toolUseId; id !== undefined && !seen.has(id); id = parentOf.get(id)) {
+      seen.add(id)
+      const a = actions.get(id)
+      if (a && isAgent(a)) {
+        d.agentLabel = actionSummary(a.name, a.input)
+        break
+      }
+    }
+  }
+
   // Pass 2b: placement. `placedUnder` holds the parents actually used, so a cycle is cut where it closes.
   const top: TimelineItem[] = []
   const placedUnder = new Map<string, string>()
@@ -208,6 +253,33 @@ export function splitUpNext(items: TimelineItem[]): { timeline: TimelineItem[]; 
     else timeline.push(item)
   }
   return { timeline, upNext }
+}
+
+export type AgentStatus = 'running' | 'done' | 'failed' | 'stopped'
+export type AgentInfo = { status: AgentStatus; description: string; calls: number; now?: string }
+
+export function agentInfo(item: ActionItem): AgentInfo {
+  let calls = 0
+  let last: ActionItem | undefined
+  const walk = (items: TimelineItem[]) => {
+    for (const c of items) {
+      if (c.kind !== 'action') continue
+      calls++
+      if (!c.result) last = c
+      walk(c.children)
+    }
+  }
+  walk(item.children)
+  let status: AgentStatus
+  if (item.result?.ok === false || item.task?.status === 'failed') status = 'failed'
+  else if (item.task) status = item.stopped ? 'stopped' : ACTIVE_TASK.has(item.task.status) ? 'running' : item.task.status === 'completed' ? 'done' : 'stopped'
+  else status = item.result ? 'done' : item.stopped ? 'stopped' : 'running'
+  return {
+    status,
+    description: actionSummary(item.name, item.input),
+    calls,
+    ...(status === 'running' && last ? { now: actionSummary(last.name, last.input) } : {}),
+  }
 }
 
 export { actionSummary }

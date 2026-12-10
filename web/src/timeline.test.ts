@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
-import { buildTimeline, splitUpNext } from './timeline.ts'
+import { actionSummary, agentInfo, buildTimeline, isAgent, splitUpNext } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -232,5 +232,69 @@ describe('queue, decision and turn fields', () => {
     const { timeline, upNext } = splitUpNext(items)
     expect(upNext.map((u) => u.id)).toEqual(['a', 'c'])
     expect(timeline.map((t) => (t as { id: string }).id)).toEqual(['b'])
+  })
+})
+
+describe('agents', () => {
+  const call = (id: string, name: string, input: unknown = {}, parentToolUseId?: string): NormalizedEvent =>
+    ({ type: 'tool.call', id, name, input, ...(parentToolUseId ? { parentToolUseId } : {}) })
+  const result = (id: string, ok: boolean): NormalizedEvent => ({ type: 'tool.result', id, ok, content: '' })
+  const turnDone: NormalizedEvent = { type: 'turn.done', ok: true }
+  const task = (status: string): NormalizedEvent => ({ type: 'task', taskId: 't', toolUseId: 'a1', kind: 'agent', status } as NormalizedEvent)
+  const agentOf = (...events: NormalizedEvent[]) => {
+    const a = buildTimeline(log(...events)).find((i) => i.kind === 'action')
+    if (!a || !isAgent(a)) throw new Error('expected agent')
+    return a
+  }
+
+  it('isAgent is true for Agent and Task only', () => {
+    const items = buildTimeline(log(call('a', 'Agent'), call('t', 'Task'), call('r', 'Read'), { type: 'assistant.text', id: 'x', text: 'hi' }))
+    expect(items.map(isAgent)).toEqual([true, true, false, false])
+  })
+
+  it('counts calls at any depth', () => {
+    const a = agentOf(call('a1', 'Agent'), call('c1', 'Read', {}, 'a1'), call('c2', 'Bash', {}, 'a1'), call('n', 'Agent', {}, 'a1'), call('d1', 'Read', {}, 'n'), call('d2', 'Read', {}, 'n'))
+    expect(agentInfo(a).calls).toBe(5)
+  })
+
+  it('running shows the latest unfinished call', () => {
+    const input = { file_path: 'a.ts' }
+    const a = agentOf(call('a1', 'Agent', { description: 'dig' }), call('c0', 'Bash', { command: 'ls' }, 'a1'), result('c0', true), call('c1', 'Read', input, 'a1'))
+    expect(agentInfo(a)).toMatchObject({ status: 'running', now: actionSummary('Read', input), calls: 2 })
+  })
+
+  it('done and failed carry no now', () => {
+    const ev = [call('a1', 'Agent'), call('c1', 'Read', { file_path: 'a.ts' }, 'a1')]
+    const done = agentInfo(agentOf(...ev, result('a1', true)))
+    expect(done.status).toBe('done')
+    expect(done).not.toHaveProperty('now')
+    expect(agentInfo(agentOf(...ev, result('a1', false))).status).toBe('failed')
+  })
+
+  it('an agent with no result at turn end is stopped', () => {
+    expect(agentInfo(agentOf(call('a1', 'Agent'), turnDone)).status).toBe('stopped')
+  })
+
+  it('a background agent keeps running past the turn, then completes', () => {
+    const base = [call('a1', 'Agent'), result('a1', true), task('progress'), turnDone]
+    expect(agentInfo(agentOf(...base)).status).toBe('running')
+    expect(agentInfo(agentOf(...base, task('completed'))).status).toBe('done')
+  })
+
+  it('a background agent is stopped when the session exits', () => {
+    expect(agentInfo(agentOf(call('a1', 'Agent'), result('a1', true), task('progress'), { type: 'session.exited', code: null, reason: 'gone' })).status).toBe('stopped')
+  })
+
+  it('labels a decision with the agent its call sits under', () => {
+    const open = (toolUseId?: string): NormalizedEvent =>
+      ({ type: 'decision.open', decision: { id: 'd', sessionId: 's', createdAt: 't', kind: 'permission', toolName: 'Bash', input: {}, ...(toolUseId ? { toolUseId } : {}) } })
+    const base = [call('a1', 'Agent', { description: 'Review task 3' }), call('c1', 'Bash', {}, 'a1'), call('top', 'Bash')]
+    const d1 = buildTimeline(log(...base, open('c1'))).find((i) => i.kind === 'decision')
+    expect(d1).toMatchObject({ agentLabel: 'Review task 3' })
+    for (const id of [undefined, 'top']) {
+      const d = buildTimeline(log(...base, open(id))).find((i) => i.kind === 'decision')
+      expect(d?.kind).toBe('decision')
+      expect(d).not.toHaveProperty('agentLabel')
+    }
   })
 })
