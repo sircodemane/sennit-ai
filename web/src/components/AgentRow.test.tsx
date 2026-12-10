@@ -35,6 +35,21 @@ describe('AgentRow inline', () => {
   })
 })
 
+describe('AgentRow ending', () => {
+  it('marks a failed agent and shows its status word', () => {
+    render(<AgentRow item={agent({ result: { ok: false, content: 'boom' } })} />)
+    const row = screen.getByRole('button', { name: /dig/ })
+    expect(row.className).toContain('failed')
+    expect(row.textContent).toContain('failed')
+  })
+  it('shows stopped without the failed mark', () => {
+    render(<AgentRow item={agent({ stopped: true })} />)
+    const row = screen.getByRole('button', { name: /dig/ })
+    expect(row.className).not.toContain('failed')
+    expect(row.textContent).toContain('stopped')
+  })
+})
+
 describe('AgentRow panel', () => {
   it('selects on click, opens nothing, and reflects the selection', async () => {
     const select = vi.fn()

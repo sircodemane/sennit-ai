@@ -15,7 +15,7 @@ export function AgentRow({ item }: { item: ActionItem }) {
   const { status, description, calls, now } = agentInfo(item)
   const panel = view.mode === 'panel'
   const selected = panel && view.selectedId === item.id
-  const headClass = [actionStyles.head, styles.head, status === 'running' ? styles.running : styles.dim, status === 'failed' && actionStyles.failed, selected && styles.selected]
+  const headClass = [actionStyles.head, styles.head, status === 'running' ? styles.running : styles.dim, status === 'failed' && styles.failed, selected && styles.selected]
     .filter(Boolean)
     .join(' ')
   const onClick = () => (view.mode === 'panel' ? view.select(item.id) : setOpen(!open))

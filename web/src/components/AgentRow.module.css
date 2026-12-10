@@ -51,3 +51,7 @@
     animation: none;
   }
 }
+.failed .state,
+.failed .dot {
+  color: var(--need);
+}
