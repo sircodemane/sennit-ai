@@ -1,4 +1,6 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { post } from '../api.ts'
+import { shownAgents } from '../subagents.ts'
 import { agentInfo, foldRuns } from '../timeline.ts'
 import type { ActionItem } from '../timeline.ts'
 import actionStyles from './ActionRow.module.css'
@@ -64,18 +66,40 @@ function Detail({ agent }: { agent: ActionItem }) {
   )
 }
 
-/** The session's subagents beside the chat: one line each, and under them what the selected one did. */
-export function SubagentPanel({ agents, selectedId, onSelect }: { agents: ActionItem[]; selectedId: string | undefined; onSelect(id: string): void }) {
-  const selected = agents.find((a) => a.id === selectedId)
+type PanelProps = { agents: ActionItem[]; selectedId: string | undefined; sessionId: string; cleared: Set<string>; onSelect(id: string): void }
+
+/** The session's subagents beside the chat: running ones, then the finished under a fold, and under them what the selected one did. */
+export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect }: PanelProps) {
+  const [finishedOpen, setFinishedOpen] = useState(true)
+  const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
+  const running = shown.filter((a) => agentInfo(a).status === 'running')
+  const finished = shown.filter((a) => agentInfo(a).status !== 'running')
+  const selected = shown.find((a) => a.id === selectedId)
+  const entry = (a: ActionItem) => <Entry key={a.id} agent={a} selected={a.id === selectedId} onSelect={onSelect} />
+  const clear = () => {
+    post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch(() => undefined)
+  }
   return (
     <aside className={styles.panel} aria-label="Subagents">
-      {agents.length > 0 && (
+      {shown.length > 0 && (
         <>
           <h2 className={styles.heading}>Subagents</h2>
           <div className={styles.entries}>
-            {agents.map((a) => (
-              <Entry key={a.id} agent={a} selected={a.id === selectedId} onSelect={onSelect} />
-            ))}
+            {running.map(entry)}
+            {finished.length > 0 && (
+              <>
+                <div className={styles.fold}>
+                  <button type="button" className={styles.toggle} aria-expanded={finishedOpen} onClick={() => setFinishedOpen(!finishedOpen)}>
+                    <span aria-hidden="true">{finishedOpen ? '▾' : '▸'}</span>
+                    <span>{`Finished (${finished.length})`}</span>
+                  </button>
+                  <button type="button" className={styles.link} onClick={clear}>
+                    Clear
+                  </button>
+                </div>
+                {finishedOpen && finished.map(entry)}
+              </>
+            )}
           </div>
         </>
       )}

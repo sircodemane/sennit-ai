@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
-import { listBackgroundTasks } from '../backgroundTasks.ts'
-import { listSubagents, pickAgent, topAgentFor } from '../subagents.ts'
+import { clearedIds, listBackgroundTasks } from '../backgroundTasks.ts'
+import { listSubagents, pickAgent, shownAgents, topAgentFor } from '../subagents.ts'
 import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
@@ -133,7 +133,9 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
   const [pick, setPick] = useState<{ sessionId: string | null; agentId: string }>()
   if (pick && pick.sessionId !== id) setPick(undefined)
   const agents = useMemo(() => listSubagents(items), [items])
-  const selectedId = pickAgent(agents, pick?.sessionId === id ? pick.agentId : undefined)
+  const cleared = useMemo(() => clearedIds(events ?? []), [events])
+  const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
+  const selectedId = pickAgent(shown, pick?.sessionId === id ? pick.agentId : undefined)
   const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])
   const liveTasks = session?.liveTasks
   const tasks = useMemo(() => listBackgroundTasks(events ?? [], liveTasks ?? []), [events, liveTasks])
@@ -156,7 +158,7 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
     ) : (
       <div className={styles.sessionView} ref={view} data-wide={wide}>
         <AgentViewContext.Provider value={agentView}>{main}</AgentViewContext.Provider>
-        {wide && <SubagentPanel agents={agents} selectedId={selectedId} onSelect={select} />}
+        {wide && <SubagentPanel agents={agents} selectedId={selectedId} sessionId={id!} cleared={cleared} onSelect={select} />}
       </div>
     )
 

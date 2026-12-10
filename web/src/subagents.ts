@@ -6,6 +6,11 @@ export function listSubagents(items: TimelineItem[]): ActionItem[] {
   return items.filter(isAgent)
 }
 
+/** The agents the panel lists: those cleared while finished are left out, unless they run again. */
+export function shownAgents(agents: ActionItem[], cleared: Set<string>): ActionItem[] {
+  return agents.filter((a) => !cleared.has(a.id) || agentInfo(a).status === 'running')
+}
+
 /** The agent the panel shows: the one picked while it is listed, else the newest running one, else the newest. */
 export function pickAgent(agents: ActionItem[], picked: string | undefined): string | undefined {
   if (picked !== undefined && agents.some((a) => a.id === picked)) return picked
