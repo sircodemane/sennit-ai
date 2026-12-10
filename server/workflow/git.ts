@@ -217,7 +217,9 @@ export const git: GitOps = {
     const baseCommit = await git.head(projectPath)
     await fs.mkdir(path.dirname(clonePath), { recursive: true })
     try {
-      await runGit(gitRoot, ['clone', '--local', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
+      // A plain path already clones locally, hardlinking objects where it can and copying where it can't (another
+      // drive). An explicit --local makes a failed hardlink fatal instead, so it is left out.
+      await runGit(gitRoot, ['clone', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
       // The checkout's settings go in first: core.autocrlf and core.eol decide how files are written out.
       const copyConfig = async (keys: string[]) => {
         for (const key of keys) {

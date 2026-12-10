@@ -59,6 +59,22 @@ describe('git', () => {
     expect((await run('git', ['config', 'remote.origin.pushurl'], { cwd: clone })).stdout.trim()).toBe('sennit-blocks-pushes-from-this-clone')
   })
 
+  it('clones onto another drive, where object files cannot be hardlinked', async (ctx) => {
+    // The project's own folder and the temp folder are on different volumes on some machines (D:\projects and C:\Users
+    // on Windows, a separate /home on Linux). That is the only way to get a real cross-device clone here.
+    const base = path.join(process.cwd(), 'node_modules')
+    if ((await fs.stat(base)).dev === (await fs.stat(repo)).dev) return ctx.skip() // one volume: nothing to test
+    const far = await fs.realpath(await fs.mkdtemp(path.join(base, '.sennit-git-clone-')))
+    try {
+      const farClone = path.join(far, 'clones', 'csv')
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: farClone, branch: 'sennit/csv' })
+      expect(await currentBranch(farClone)).toBe('sennit/csv')
+      expect(await fs.readFile(path.join(farClone, 'a.txt'), 'utf8')).toBe('a\n')
+    } finally {
+      await git.removeClone(far)
+    }
+  })
+
   it('a plain git push in the clone fails', async () => {
     await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
     await expect(run('git', ['push'], { cwd: clone })).rejects.toThrow()
