@@ -55,16 +55,47 @@ it('M1: a cache save racing gate saves does not bring back old gates; the stored
   // A session start saves the cache while several settings changes are in flight.
   const created = post(sennit.port, '/api/sessions', { projectId: project.body.id, cwd: projectDir, model: 'm', permissionMode: 'default', prompt: 'hi' })
   const gates = (id: string) => ({ personal: [{ id, tool: 'shell', pattern: 'npm publish', action: 'block' }], projects: {} })
-  const saves = ['one', 'two', 'three'].map((id) => post(sennit.port, '/api/settings', { ...current, gates: gates(id) }))
-  const results = await Promise.all(saves)
-  expect(results.map((r) => r.status)).toEqual([200, 200, 200])
+  // The gate saves go one after another (concurrent posts may reach the server in any order, and the last
+  // one handled wins), all while the session start's cache save is in flight.
+  for (const id of ['one', 'two', 'three']) {
+    expect((await post(sennit.port, '/api/settings', { ...current, gates: gates(id) })).status).toBe(200)
+  }
   await created
-  await new Promise((r) => setTimeout(r, 300))
+  // Wait for the cache save to land rather than for a fixed time.
+  const deadline = Date.now() + 5_000
+  while (stored().cache.cliVersion !== '2.1.337' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
 
   const row = stored()
   expect(row.gates.personal.map((r) => r.id)).toEqual(['three'])
   expect(row.cache.cliVersion).toBe('2.1.337')
   const snap = (await post(sennit.port, '/api/settings', { ...row })).body as Settings
   expect(snap.gates.personal.map((r) => r.id)).toEqual(['three'])
+  await fs.rm(fake.transcript, { force: true })
+}, 20_000)
+
+it('a settings save keeps the cache Sennit saved, not the stale copy the page sent', async () => {
+  const fake = fakeLaunch('hello.json')
+  const sennit = await createSennit({
+    home, port: 0, token: TOKEN, staticDir: null,
+    resolveClaude: async () => ({ command: 'fake', version: '2.1.337' }),
+    claudeCommand: async () => fake,
+  })
+  running.push(sennit)
+  const projectDir = path.join(home, 'project')
+  await fs.mkdir(projectDir)
+  const project = await post(sennit.port, '/api/projects', { path: projectDir })
+  // The page's copy of the settings, taken before Sennit learned the CLI version.
+  const stale = (await post(sennit.port, '/api/settings', defaultSettings())).body as Settings
+  expect(stale.cache.cliVersion).toBeNull()
+
+  await post(sennit.port, '/api/sessions', { projectId: project.body.id, cwd: projectDir, model: 'm', permissionMode: 'default', prompt: 'hi' })
+  const deadline = Date.now() + 5_000
+  while (stored().cache.cliVersion !== '2.1.337' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
+  expect(stored().cache.cliVersion).toBe('2.1.337')
+
+  const reply = await post(sennit.port, '/api/settings', { ...stale, gates: { personal: [], projects: {} } })
+  expect(reply.status).toBe(200)
+  expect(reply.body.cache.cliVersion).toBe('2.1.337')
+  expect(stored().cache.cliVersion).toBe('2.1.337')
   await fs.rm(fake.transcript, { force: true })
 }, 20_000)

@@ -138,11 +138,12 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       return loaded(runner, 'Workflow runner is')
     },
     getSettings: currentSettings,
-    // The route has validated the body already and broadcasts `settings` after this resolves.
+    // The route has validated the body already and broadcasts `settings` after this resolves. The cache is
+    // Sennit's own (CLI version, models, account): the copy a caller sends may be older, so it is kept as is.
     setSettings: async (s) => {
       const save = loaded(writeSettings, 'Settings are')
       const previous = currentSettings()
-      const next = validateSettings(s)
+      const next = { ...validateSettings(s), cache: previous.cache }
       settings = next
       try {
         await save()

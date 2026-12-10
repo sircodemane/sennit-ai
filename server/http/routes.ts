@@ -427,8 +427,8 @@ function apiRoutes(app: App): Route[] {
     }),
 
     route('POST /api/settings', async ({ body }) => {
-      const settings = validateSettings(body)
-      await app.setSettings(settings)
+      await app.setSettings(validateSettings(body))
+      const settings = app.getSettings() // as saved: Sennit keeps its own cache
       app.hub.broadcast({ type: 'settings', settings })
       app.workflow.gatesChanged() // a push waiting on a gate now set to auto goes out
       return settings
