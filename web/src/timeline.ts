@@ -263,8 +263,10 @@ export type AgentInfo = { status: AgentStatus; description: string; calls: numbe
 export function agentInfo(item: ActionItem): AgentInfo {
   let calls = 0
   let last: ActionItem | undefined
+  // The page passes folded items, so a run's calls count too.
   const walk = (items: TimelineItem[]) => {
     for (const c of items) {
+      if (c.kind === 'run') walk(c.actions)
       if (c.kind !== 'action') continue
       calls++
       if (!c.result) last = c

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
-import type { TimelineItem } from './timeline.ts'
+import type { ActionItem, TimelineItem } from './timeline.ts'
 import { actionSummary, agentInfo, buildTimeline, foldRuns, isAgent, runSummary, splitUpNext } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
@@ -256,6 +256,17 @@ describe('agents', () => {
   it('counts calls at any depth', () => {
     const a = agentOf(call('a1', 'Agent'), call('c1', 'Read', {}, 'a1'), call('c2', 'Bash', {}, 'a1'), call('n', 'Agent', {}, 'a1'), call('d1', 'Read', {}, 'n'), call('d2', 'Read', {}, 'n'))
     expect(agentInfo(a).calls).toBe(5)
+  })
+
+  it('counts calls and finds the latest one inside folded runs too', () => {
+    // The page reads agents from the folded timeline, where an agent's back-to-back calls sit inside run items.
+    const input = { command: 'npm test' }
+    const [a] = foldRuns([agentOf(
+      call('a1', 'Agent'), call('c1', 'Read', {}, 'a1'), result('c1', true), call('c2', 'Read', {}, 'a1'), result('c2', true),
+      call('n', 'Agent', {}, 'a1'), call('d1', 'Read', {}, 'n'), result('d1', true), call('d2', 'Grep', {}, 'n'), result('d2', true), result('n', true),
+      call('c3', 'Grep', {}, 'a1'), result('c3', true), call('c4', 'Bash', input, 'a1'),
+    )])
+    expect(agentInfo(a as ActionItem)).toMatchObject({ status: 'running', calls: 7, now: actionSummary('Bash', input) })
   })
 
   it('running shows the latest unfinished call', () => {

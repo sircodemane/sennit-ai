@@ -1,7 +1,7 @@
 ---
 title: Subagent work and long runs of tool calls flood the conversation
 type: qol
-status: open
+status: closed
 found: 2026-12-08, raised by the user while watching part 2 plan 1 being built
 ---
 
@@ -31,3 +31,7 @@ Ideas to choose from when this is picked up (none decided):
 - The activity line already ignores subagent calls (`web/src/activity.ts:27`); a folded subagent row could reuse that kind of "now doing" summary for its own calls.
 - Ties in with part 2's workflow view, where roles run as subagents or sessions: decide there how much of a role's work shows in the feature view.
 - UI change: check it in a browser, not only jsdom.
+
+## Done
+
+2026-12-09, on branch `qol-browse-and-subagent-panel` (design `docs/superpowers/specs/2026-12-09-subagent-panel-design.md`). Back-to-back tool calls fold into one summary row (`foldRuns`, `RunRow`); a failed call stays its own row. Each subagent is one fixed-height line (`AgentRow`). On wide screens the session view reserves a 300px track for a Subagents panel (`SubagentPanel`) that lists every agent in start order and shows the selected one's work; the chat column widens to 760px. Below 1000px of session view, and always on the feature screen, agent rows open in place. A decision raised inside a subagent stays a top-level card and says which agent asked (`Decision.toolUseId`). Checked in headless Edge at 1920, 1600, 1580/1579 (the cutoff) and 1366; the starting numbers held. The check found agent call counts and the "now:" line ignoring calls folded into runs; fixed in `agentInfo`.
