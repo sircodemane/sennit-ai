@@ -401,6 +401,20 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect((await stops()).sort()).toEqual(['bg1', 'bg2'])
   })
 
+  it('stopTasks still stops every live task when the interrupt itself fails', async () => {
+    const h = await setup(['background-two.json'])
+    const created = await h.manager.create(h.request({ prompt: 'start two' }))
+    await waitFor(() => h.manager.get(created.id)?.liveTasks.length === 2, 'two tasks live')
+    const conn = (h.manager as unknown as { must(id: string): { conn: { interrupt(): Promise<void> } } }).must(created.id).conn
+    vi.spyOn(conn, 'interrupt').mockRejectedValue(new Error('Claude did not answer the interrupt'))
+    await expect(h.manager.interrupt(created.id, { stopTasks: true })).rejects.toThrow('did not answer')
+    const stops = await waitFor(async () => {
+      const ids = (await h.transcript(0)).filter((f) => f.request?.subtype === 'stop_task').map((f) => f.request.task_id)
+      return ids.length === 2 && ids
+    }, 'both stop_task frames')
+    expect([...stops].sort()).toEqual(['bg1', 'bg2'])
+  })
+
   it('clearFinishedTasks logs a tasks.cleared event', async () => {
     const h = await setup(['background.json'])
     const created = await h.manager.create(h.request({ prompt: 'start' }))

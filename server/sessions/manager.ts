@@ -239,8 +239,12 @@ export class SessionManager {
     const s = this.must(id)
     const conn = s.conn
     if (!conn || s.stopping === conn) return
-    await conn.interrupt()
-    if (opts.stopTasks) await Promise.all(s.liveTasks.map((t) => conn.stopTask(t.id).catch(() => {})))
+    try {
+      await conn.interrupt()
+    } finally {
+      // Even when the interrupt failed, the user's Stop still reaches every task.
+      if (opts.stopTasks) await Promise.all(s.liveTasks.map((t) => conn.stopTask(t.id).catch(() => {})))
+    }
   }
 
   async stopTask(id: string, taskId: string): Promise<void> {
