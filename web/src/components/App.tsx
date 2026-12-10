@@ -65,7 +65,7 @@ export function App() {
               {selectedFeatureId !== null ? (
                 <FeatureScreen />
               ) : (
-                <Conversation>
+                <Conversation subagentPanel>
                   <Composer />
                 </Conversation>
               )}

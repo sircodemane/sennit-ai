@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
 import { get } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
+import { useWide } from '../useWide.ts'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
+vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), useWide: vi.fn(() => false) }))
 const mockGet = vi.mocked(get)
+const mockWide = vi.mocked(useWide)
 
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'opus', permissionMode: 'default',
@@ -24,9 +27,69 @@ function show(events: NormalizedEvent[], over: Partial<SessionSummary> = {}, dec
 
 beforeEach(() => {
   mockGet.mockReset()
+  mockWide.mockReturnValue(false)
   useSennit.setState({ ...initialState })
 })
 afterEach(cleanup)
+
+describe('Conversation subagent panel', () => {
+  const agents: NormalizedEvent[] = [
+    { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } },
+    { type: 'tool.call', id: 'r1', name: 'Read', input: { file_path: 'one.ts' }, parentToolUseId: 'a1' },
+    { type: 'tool.call', id: 'a2', name: 'Agent', input: { description: 'second' } },
+    { type: 'tool.call', id: 'r2', name: 'Read', input: { file_path: 'two.ts' }, parentToolUseId: 'a2' },
+  ]
+  const wide = (sessions = 1, isWide = true) => {
+    mockWide.mockReturnValue(isWide)
+    useSennit.setState({
+      sessions: { s1: summary(), s2: summary({ id: 's2', title: 'Other' }) },
+      selectedSessionId: 's1',
+      events: { s1: envelopes(...agents), ...(sessions > 1 ? { s2: envelopes(...agents) } : {}) },
+    })
+    return render(<Conversation subagentPanel />)
+  }
+  const panel = () => screen.getByRole('complementary', { name: 'Subagents' })
+  const conversation = () => screen.getByRole('main', { name: 'Conversation' })
+  const entry = (name: RegExp) => within(panel()).getByRole('button', { name })
+
+  it('lists the subagents beside the chat, the newest running one selected', () => {
+    wide()
+    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+    expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
+    expect(within(panel()).getByRole('button', { name: /Read two.ts/ })).toBeTruthy()
+  })
+
+  it('selects the agent clicked in the conversation instead of opening it in place', async () => {
+    wide()
+    await userEvent.click(within(conversation()).getByRole('button', { name: /first/ }))
+    expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+    expect(within(conversation()).getByRole('button', { name: /first/ }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(conversation()).queryByRole('button', { name: /Read one.ts/ })).toBeNull()
+    expect(within(panel()).getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
+  })
+
+  it('forgets the pick when the session changes', async () => {
+    wide(2)
+    await userEvent.click(entry(/first/))
+    expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+    act(() => useSennit.setState({ selectedSessionId: 's2' }))
+    expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
+    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('opens agents in place with no panel when narrow', async () => {
+    wide(1, false)
+    expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /first/ }))
+    expect(screen.getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
+  })
+
+  it('never shows the panel without subagentPanel', () => {
+    mockWide.mockReturnValue(true)
+    show(agents)
+    expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
+  })
+})
 
 describe('Conversation', () => {
   it('says what to do with no session selected', () => {

@@ -1,20 +1,25 @@
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { useSennit } from '../store.ts'
+import { listSubagents, pickAgent } from '../subagents.ts'
 import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
+import { useWide, WIDE_MIN_PX } from '../useWide.ts'
 import { modelLabel, effortLabel } from '../sessionLabels.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import styles from './Conversation.module.css'
+import { AgentViewContext } from './agentView.ts'
+import type { AgentView } from './agentView.ts'
 import { Item } from './Item.tsx'
+import { SubagentPanel } from './SubagentPanel.tsx'
 import { TurnFooter } from './TurnFooter.tsx'
 
 /** How close to the bottom (px) still counts as "at the bottom" for sticking. */
-const STICK_PX = 40
+export const STICK_PX = 40
 
 /**
  * Used while the scroller reports no size (jsdom never lays out; a hidden pane measures 0), so rows still render.
@@ -105,8 +110,11 @@ function Timeline({ sessionId, items }: { sessionId: string; items: TimelineItem
   )
 }
 
-/** The middle region: header, the virtualised timeline, and a slot (children) under it for the composer. */
-export function Conversation({ children, heading }: { children?: ReactNode; heading?: string }) {
+/**
+ * The middle region: header, the virtualised timeline, and a slot (children) under it for the composer.
+ * With subagentPanel, a wide view also lists the session's subagents in a track beside it.
+ */
+export function Conversation({ children, heading, subagentPanel }: { children?: ReactNode; heading?: string; subagentPanel?: boolean }) {
   const id = useSennit((s) => s.selectedSessionId)
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
   const models = useSennit((s) => s.settings?.cache.models ?? null)
@@ -117,18 +125,38 @@ export function Conversation({ children, heading }: { children?: ReactNode; head
     return { ...split, timeline: foldRuns(split.timeline) }
   }, [events])
 
+  const view = useRef<HTMLDivElement>(null)
+  const wide = useWide(view, WIDE_MIN_PX) && subagentPanel === true
+  // The pick belongs to one session: another session starts from the rule again.
+  const [pick, setPick] = useState<{ sessionId: string | null; agentId: string }>()
+  const agents = useMemo(() => listSubagents(items), [items])
+  const selectedId = pickAgent(agents, pick?.sessionId === id ? pick.agentId : undefined)
+  const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])
+  const agentView = useMemo<AgentView>(() => (wide ? { mode: 'panel', selectedId, select } : { mode: 'inline' }), [wide, selectedId, select])
+
+  // The same wrapper in every state, so the chat column does not move when a session opens or loads.
+  const wrap = (main: ReactNode) =>
+    !subagentPanel ? (
+      main
+    ) : (
+      <div className={styles.sessionView} ref={view} data-wide={wide}>
+        <AgentViewContext.Provider value={agentView}>{main}</AgentViewContext.Provider>
+        {wide && <SubagentPanel agents={agents} selectedId={selectedId} onSelect={select} />}
+      </div>
+    )
+
   if (id === null || !session) {
-    return (
+    return wrap(
       <main className={styles.conversation} aria-label="Conversation">
         <div className={styles.body}>
           <div className={styles.status}>Pick a session on the left, or start a new one.</div>
         </div>
         {children}
-      </main>
+      </main>,
     )
   }
 
-  return (
+  return wrap(
     <main className={styles.conversation} aria-label="Conversation">
       <div className={styles.header}>
         <div className={styles.title}>{heading ?? session.title}</div>
@@ -165,6 +193,6 @@ export function Conversation({ children, heading }: { children?: ReactNode; head
       )}
       <TurnFooter sessionId={id} />
       {children}
-    </main>
+    </main>,
   )
 }

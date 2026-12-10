@@ -10,6 +10,26 @@
   container-type: inline-size;
 }
 
+/* The session view: the conversation alone, or (wide) the conversation and the subagent panel's track beside it. */
+.sessionView {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sessionView > main {
+  flex: 1;
+  min-height: 0;
+}
+/* Header, rows, footer and message box all size against --column-max, so the wider value widens them together. */
+.sessionView[data-wide='true'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--panel-width);
+  grid-template-rows: minmax(0, 1fr);
+  --column-max: var(--column-max-wide);
+}
+
 .header {
   width: 100%;
   max-width: var(--column-max);
