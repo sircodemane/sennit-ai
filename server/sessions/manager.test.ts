@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import type { EventEnvelope, NewSessionRequest, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
+import type { EventEnvelope, NewSessionRequest, NormalizedEvent, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
 import { openStore } from '../db/migrations.ts'
 import { sessionDir } from '../paths.ts'
@@ -34,7 +35,12 @@ async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefin
 }
 
 /** A manager on a temp home with one project; each Claude start takes the next scenario (the last one repeats). */
-async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir: string) => Promise<string | undefined>; workflowLaunch?: SessionManagerDeps['workflowLaunch'] } = {}) {
+async function setup(scenarios: string[], opts: {
+  home?: string
+  branchOf?: (dir: string) => Promise<string | undefined>
+  workflowLaunch?: SessionManagerDeps['workflowLaunch']
+  repairCrash?: SessionManagerDeps['repairCrash']
+} = {}) {
   let home = opts.home
   if (!home) {
     const tmp = await tmpHome()
@@ -68,6 +74,7 @@ async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir
     broadcast: (e) => events.push(e),
     branchOf: opts.branchOf ?? (async () => undefined),
     ...(opts.workflowLaunch ? { workflowLaunch: opts.workflowLaunch } : {}),
+    ...(opts.repairCrash ? { repairCrash: opts.repairCrash } : {}),
   })
   managers.push(manager)
   const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
@@ -82,6 +89,22 @@ async function setup(scenarios: string[], opts: { home?: string; branchOf?: (dir
   const userFrames = async (n: number) => (await transcript(n)).filter((f) => f.type === 'user')
   return { home, db, project, settings, inbox, events, launches, manager, request, stateIs, statesSeen, transcript, userFrames }
 }
+
+/** Write a session's log straight to the store, as an earlier Sennit would have left it. */
+async function writeLog(h: Awaited<ReturnType<typeof setup>>, events: NormalizedEvent[], id = randomUUID()): Promise<string> {
+  const now = new Date().toISOString()
+  const log = await SessionLog.create(h.db, h.home, {
+    id, projectId: h.project.id, title: 'Earlier', cwd: h.project.path, model: 'haiku', permissionMode: 'default', createdAt: now, lastActiveAt: now,
+  })
+  for (const event of events) log.append(event)
+  await log.close()
+  return id
+}
+
+const ready: NormalizedEvent = { type: 'session.ready', claudeSessionId: 'c1', cliVersion: '1', account: null, models: [] }
+const decisionOpen = (sessionId: string, id: string): NormalizedEvent => ({
+  type: 'decision.open', decision: { id, sessionId, createdAt: new Date().toISOString(), kind: 'permission', toolName: 'Bash', input: {} },
+})
 
 const pidAlive = (pid: number) => {
   try { process.kill(pid, 0); return true } catch { return false }
@@ -374,6 +397,60 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(h.manager.get(bg.id)?.state).toBe('done_unread')
     expect(h.manager.get(dec.id)?.state).toBe('needs_you')
     expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+  })
+
+  it('repairs a session Sennit crashed out of, before anyone sees it', async () => {
+    const h = await setup([])
+    const id = randomUUID()
+    await writeLog(h, [
+      ready,
+      { type: 'state', state: 'running' },
+      { type: 'user.message', id: 'm1', text: 'and then', mode: 'next' },
+      decisionOpen(id, 'd1'),
+    ], id)
+
+    await h.manager.load()
+    expect(h.manager.get(id)?.interruptedByShutdown).toBe(true)
+    const events = (await h.manager.events(id)).map((e) => e.event)
+    expect(events.filter((e) => e.type === 'session.exited')).toHaveLength(1)
+    expect(events).toContainEqual({ type: 'decision.closed', id: 'd1', how: 'withdrawn' })
+    expect(events).toContainEqual({ type: 'user.queue', id: 'm1', queue: 'cancelled' })
+    expect(h.events).toEqual([]) // repaired before it was visible: nothing to broadcast
+
+    const h2 = await setup([], { home: h.home })
+    await h2.manager.load()
+    expect(await h2.manager.events(id)).toHaveLength(events.length)
+    expect(h2.manager.get(id)?.interruptedByShutdown).toBe(true)
+  })
+
+  it('leaves alone at load a session whose log ends with its exit', async () => {
+    const h = await setup([])
+    const id = await writeLog(h, [ready, { type: 'state', state: 'running' }, { type: 'session.exited', code: 0, reason: 'closed' }])
+    await h.manager.load()
+    expect((await h.manager.events(id)).map((e) => e.event.type)).toEqual(['session.ready', 'state', 'session.exited'])
+    expect(h.manager.get(id)?.interruptedByShutdown).toBeUndefined()
+    const reopened = await SessionLog.open(h.db, h.home, id)
+    expect(reopened.meta.wasWorking).toBeUndefined()
+    await reopened.close()
+  })
+
+  it('still loads a session it could not repair, and every other one', async () => {
+    const tmp = await tmpHome()
+    cleanups.push(tmp.cleanup)
+    const first = await setup([], { home: tmp.dir })
+    const ids = [await writeLog(first, [ready]), await writeLog(first, [ready]), await writeLog(first, [ready])]
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const h = await setup([], {
+      home: tmp.dir,
+      repairCrash: async (log) => {
+        if (log.meta.id === ids[1]) throw new Error('disk on fire')
+        return false
+      },
+    })
+    await expect(h.manager.load()).resolves.toBeUndefined()
+    expect(h.manager.list().map((s) => s.id).sort()).toEqual([...ids].sort())
+    expect(warn).toHaveBeenCalledWith(`Sennit could not repair session ${ids[1]} after a crash: disk on fire`)
   })
 
   it('counts no background tasks after a restart, though the log still lists one', async () => {

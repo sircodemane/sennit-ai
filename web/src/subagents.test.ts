@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { listSubagents, pickAgent, topAgentFor } from './subagents.ts'
+import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
+import { clearedIds } from './backgroundTasks.ts'
+import { listSubagents, pickAgent, shownAgents, topAgentFor } from './subagents.ts'
+import { agentInfo, buildTimeline } from './timeline.ts'
 import type { ActionItem, TimelineItem } from './timeline.ts'
 
 const agent = (id: string, over: Partial<ActionItem> = {}): ActionItem => ({
@@ -61,5 +64,21 @@ describe('topAgentFor', () => {
     expect(topAgentFor([a1, a3], 'a2')).toBe('a1')
     expect(topAgentFor([a1, a3], 'a3')).toBe('a3')
     expect(topAgentFor([a1, a3], 'nope')).toBeUndefined()
+  })
+})
+
+describe('an agent cut off by a crash, once the log is repaired', () => {
+  // Sennit appends session.exited at load when it crashed (or was forced to quit) after session.ready.
+  const events: EventEnvelope[] = ([
+    { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'review spec' } },
+    { type: 'session.exited', code: null, reason: 'Sennit closed before Claude exited' },
+    { type: 'tasks.cleared', live: [] },
+  ] satisfies NormalizedEvent[]).map((event, i) => ({ seq: i + 1, at: '2026-12-10T00:00:00.000Z', event }))
+
+  it('is stopped, and Clear hides it', () => {
+    const agents = listSubagents(buildTimeline(events))
+    expect(agents.map((a) => a.id)).toEqual(['a1'])
+    expect(agentInfo(agents[0]).status).toBe('stopped')
+    expect(shownAgents(agents, clearedIds(events))).toEqual([])
   })
 })

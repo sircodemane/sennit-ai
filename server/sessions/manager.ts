@@ -14,6 +14,7 @@ import type { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { settingsWriter } from '../store/settings.ts'
+import { repairCrash } from './crash-repair.ts'
 import { InboxGone } from './inbox.ts'
 import type { Inbox } from './inbox.ts'
 import { deriveState } from './state.ts'
@@ -47,6 +48,8 @@ export type SessionManagerDeps = {
   branchOf?(dir: string): Promise<string | undefined>
   /** The launch for a workflow session (called on every start and wake); undefined when its feature is gone. */
   workflowLaunch?(meta: SessionMeta): WorkflowLaunch | undefined
+  /** Write into a crashed session's log what a clean exit would have. Default: `repairCrash`. */
+  repairCrash?(log: SessionLog): Promise<boolean>
 }
 
 const MINUTE_MS = 60_000
@@ -118,6 +121,7 @@ function startError(err: unknown): string {
 export class SessionManager {
   private readonly deps: SessionManagerDeps
   private readonly start: typeof startClaude
+  private readonly repairCrash: (log: SessionLog) => Promise<boolean>
   private readonly saveSettings: () => Promise<void>
   private readonly sessions = new Map<string, Session>()
   private closing = false
@@ -126,10 +130,14 @@ export class SessionManager {
   constructor(deps: SessionManagerDeps) {
     this.deps = deps
     this.start = deps.start ?? startClaude
+    this.repairCrash = deps.repairCrash ?? repairCrash
     this.saveSettings = deps.saveSettings ?? settingsWriter(deps.db, deps.settings)
   }
 
-  /** Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted. */
+  /**
+   * Read every stored session. All come back asleep; one that was mid-turn at shutdown is marked interrupted.
+   * A session Sennit crashed out of is repaired first, before any client can see it, so nothing is broadcast.
+   */
   async load(): Promise<void> {
     for (const id of SessionLog.listIds(this.deps.db)) {
       if (this.sessions.has(id)) continue
@@ -139,6 +147,11 @@ export class SessionManager {
       } catch (err) {
         console.warn(`Sennit skipped session ${id}: ${message(err)}`)
         continue
+      }
+      try {
+        await this.repairCrash(log)
+      } catch (err) {
+        console.warn(`Sennit could not repair session ${id} after a crash: ${message(err)}`) // its log opened: still show it
       }
       const s = this.track(log)
       s.interrupted = log.meta.wasWorking === true
