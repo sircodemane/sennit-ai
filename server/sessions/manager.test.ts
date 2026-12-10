@@ -420,7 +420,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     const created = await h.manager.create(h.request({ prompt: 'start' }))
     await waitFor(() => h.manager.get(created.id)?.liveTasks.length === 1, 'task live')
     h.manager.clearFinishedTasks(created.id)
-    expect((await h.manager.events(created.id)).at(-1)?.event).toEqual({ type: 'tasks.cleared' })
+    expect((await h.manager.events(created.id)).at(-1)?.event).toEqual({ type: 'tasks.cleared', live: ['bg1'] })
   })
 
   it('an ambient watcher is live and marked, and still keeps the session awake', async () => {

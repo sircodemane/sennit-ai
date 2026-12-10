@@ -9,6 +9,7 @@ const bg = (...tasks: { id: string; description?: string; kind?: string; parentT
 const task = (taskId: string, status: string, extra: Record<string, unknown> = {}) =>
   env({ type: 'task', taskId, status, ...extra } as NormalizedEvent)
 const cleared = () => env({ type: 'tasks.cleared' } as NormalizedEvent)
+const clearedLive = (live: string[]) => env({ type: 'tasks.cleared', live } as NormalizedEvent)
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id)
 
 describe('listBackgroundTasks', () => {
@@ -134,5 +135,36 @@ describe('clearedIds', () => {
       cleared(),
     ]
     expect([...clearedIds(events)]).toEqual(['ag1'])
+  })
+
+  it('a task orphaned by a crash (no session.exited) is cleared when the marker records nothing live', () => {
+    const events = [bg({ id: 'a' }), clearedLive([])]
+    expect(clearedIds(events).has('a')).toBe(true)
+    expect(listBackgroundTasks(events, []).finished).toEqual([])
+  })
+
+  it('a task the marker records as live is not cleared', () => {
+    const got = clearedIds([bg({ id: 'a' }, { id: 'b' }), clearedLive(['b'])])
+    expect(got.has('a')).toBe(true)
+    expect(got.has('b')).toBe(false)
+  })
+
+  it('a task seen only in a task frame before the marker is not cleared by the live rule', () => {
+    const events = [task('s', 'started'), clearedLive([])]
+    expect(clearedIds(events).has('s')).toBe(false)
+    expect(ids(listBackgroundTasks([...events, bg({ id: 's' })], []).finished)).toEqual(['s'])
+  })
+
+  it('the live rule adds no Agent tool-use ids', () => {
+    const before = [
+      env({ type: 'tool.call', id: 'ag', name: 'Agent', input: {} } as NormalizedEvent),
+      bg({ id: 't' }),
+      task('t', 'started', { toolUseId: 'ag' }),
+    ]
+    const withLive = clearedIds([...before, clearedLive([])])
+    const without = clearedIds([...before, cleared()])
+    expect(withLive.has('t')).toBe(true)
+    expect(withLive.has('ag')).toBe(without.has('ag'))
+    expect([...withLive].filter((id) => id !== 't').sort()).toEqual([...without].sort())
   })
 })

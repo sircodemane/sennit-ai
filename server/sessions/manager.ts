@@ -261,7 +261,8 @@ export class SessionManager {
 
   /** Hide the finished tasks from the tray. Only Sennit's log knows; Claude is not told. */
   clearFinishedTasks(id: string): void {
-    this.record(this.must(id), { type: 'tasks.cleared' })
+    const s = this.must(id)
+    this.record(s, { type: 'tasks.cleared', live: s.liveTasks.map((t) => t.id) })
   }
 
   markViewed(id: string): void {

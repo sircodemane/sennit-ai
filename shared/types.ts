@@ -27,7 +27,7 @@ export type NormalizedEvent =
   | { type: 'tool.result'; id: string; ok: boolean; content: string; truncated?: boolean }
   | { type: 'task'; taskId: string; toolUseId?: string; kind?: string; status: string; description?: string; summary?: string }
   | { type: 'background'; tasks: BackgroundTask[] }
-  | { type: 'tasks.cleared' }
+  | { type: 'tasks.cleared'; live?: string[] }
   | { type: 'decision.open'; decision: Decision }
   | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }

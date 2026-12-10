@@ -104,7 +104,12 @@ export function listBackgroundTasks(events: EventEnvelope[], live: { id: string;
   return list
 }
 
-/** Ids (task ids and Agent tool-use ids) that had finished when the last tasks.cleared was logged. */
+/**
+ * Ids (task ids and Agent tool-use ids) that had finished when the last tasks.cleared was logged.
+ * When that marker records the live set (`live`, even []), every task id listed in a background
+ * event before it and not in `live` also counts as finished: this clears tasks orphaned by a hard
+ * crash, which never get a session.exited. That rule adds task ids only, never tool-use ids.
+ */
 export function clearedIds(events: EventEnvelope[]): Set<string> {
   let marker = -1
   events.forEach((env, i) => {
@@ -113,6 +118,9 @@ export function clearedIds(events: EventEnvelope[]): Set<string> {
   const out = new Set<string>()
   if (marker < 0) return out
 
+  const markerEvent = events[marker].event
+  const live = markerEvent.type === 'tasks.cleared' && markerEvent.live ? new Set(markerEvent.live) : undefined
+  const listedBefore = new Set<string>()
   let prev = new Set<string>()
   const agentIds = new Set<string>()
   const resultBefore = new Set<string>()
@@ -134,6 +142,7 @@ export function clearedIds(events: EventEnvelope[]): Set<string> {
     if (i >= marker) continue
     if (e.type === 'background') {
       const now = new Set(e.tasks.map((t) => t.id))
+      for (const id of now) listedBefore.add(id)
       for (const id of prev) if (!now.has(id)) endTask(id)
       for (const id of now) open.add(id)
       prev = now
@@ -156,5 +165,6 @@ export function clearedIds(events: EventEnvelope[]): Set<string> {
     }
   }
   for (const id of resultBefore) if (!framed.has(id)) out.add(id)
+  if (live) for (const id of listedBefore) if (!live.has(id)) out.add(id)
   return out
 }
