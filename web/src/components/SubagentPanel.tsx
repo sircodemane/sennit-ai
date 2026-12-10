@@ -70,7 +70,7 @@ type PanelProps = { agents: ActionItem[]; selectedId: string | undefined; sessio
 
 /** The session's subagents beside the chat: running ones, then the finished under a fold, and under them what the selected one did. */
 export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect }: PanelProps) {
-  const [finishedOpen, setFinishedOpen] = useState(true)
+  const [finishedOpen, setFinishedOpen] = useState(false)
   const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
   const running = shown.filter((a) => agentInfo(a).status === 'running')
   const finished = shown.filter((a) => agentInfo(a).status !== 'running')

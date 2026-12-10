@@ -22,10 +22,13 @@ describe('SubagentPanel', () => {
   const first = agent('a1', 'dig', { result: { ok: true, content: 'x' }, children: [read('r1', 'a.ts'), read('r2', 'b.ts')] })
   const second = agent('a2', 'probe', { children: [read('r3', 'c.ts')] })
 
-  it('lists running agents before finished ones, marks the selected one and shows its folded items', () => {
+  it('lists running agents before finished ones, marks the selected one and shows its folded items', async () => {
     render(<SubagentPanel agents={[first, second]} selectedId="a1" sessionId="s1" cleared={none} onSelect={() => {}} />)
     const panel = screen.getByRole('complementary', { name: 'Subagents' })
-    const entries = within(panel).getAllByRole('button').filter((b) => b.hasAttribute('aria-pressed'))
+    const entriesOf = () => within(panel).getAllByRole('button').filter((b) => b.hasAttribute('aria-pressed'))
+    expect(entriesOf().map((b) => b.getAttribute('title'))).toEqual(['probe']) // Finished starts collapsed
+    await userEvent.click(within(panel).getByRole('button', { name: /Finished \(1\)/ }))
+    const entries = entriesOf()
     expect(entries.map((b) => b.getAttribute('title'))).toEqual(['probe', 'dig'])
     expect(entries[1]!.getAttribute('aria-pressed')).toBe('true')
     expect(entries[0]!.getAttribute('aria-pressed')).toBe('false')
@@ -66,13 +69,22 @@ describe('SubagentPanel', () => {
     render(<SubagentPanel agents={[first, second]} selectedId="a2" sessionId="s1" cleared={none} onSelect={() => {}} />)
     const panel = screen.getByRole('complementary', { name: 'Subagents' })
     const fold = within(panel).getByRole('button', { name: /Finished \(1\)/ })
-    expect(fold.getAttribute('aria-expanded')).toBe('true')
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    expect(within(panel).queryByRole('button', { name: /dig/ })).toBeNull()
+    await userEvent.click(fold)
     expect(within(panel).getByRole('button', { name: /dig/ })).toBeTruthy()
     await userEvent.click(within(panel).getByRole('button', { name: 'Clear' }))
     expect(mockPost).toHaveBeenCalledWith('/api/sessions/s1/tasks/clear-finished')
     await userEvent.click(fold)
     expect(within(panel).queryByRole('button', { name: /dig/ })).toBeNull()
     expect(within(panel).getByRole('button', { name: /probe/ })).toBeTruthy()
+  })
+
+  it('a selected finished agent still shows its detail under the collapsed fold', () => {
+    render(<SubagentPanel agents={[first, second]} selectedId="a1" sessionId="s1" cleared={none} onSelect={() => {}} />)
+    const panel = screen.getByRole('complementary', { name: 'Subagents' })
+    expect(within(panel).getByRole('button', { name: /Finished \(1\)/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(within(panel).getByRole('button', { name: /Read 2 files/ })).toBeTruthy()
   })
 
   it('a cleared finished agent is hidden; a cleared id that is running again is shown', () => {
