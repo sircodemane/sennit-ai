@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
 import { get } from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
-import { useWide } from '../useWide.ts'
+import { usePanelMode } from '../useWide.ts'
+import { openAgentPanel } from '../agentPanel.ts'
 import { Composer } from './Composer.tsx'
 import { Conversation } from './Conversation.tsx'
 
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), get: vi.fn(), post: vi.fn() }))
-vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), useWide: vi.fn(() => false) }))
+vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), usePanelMode: vi.fn(() => 'inline') }))
 const scrollToIndex = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-virtual', async (orig) => {
   const real = await orig<typeof import('@tanstack/react-virtual')>()
@@ -24,7 +26,7 @@ vi.mock('@tanstack/react-virtual', async (orig) => {
   }
 })
 const mockGet = vi.mocked(get)
-const mockWide = vi.mocked(useWide)
+const mockMode = vi.mocked(usePanelMode)
 
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'opus', permissionMode: 'default',
@@ -39,7 +41,7 @@ function show(events: NormalizedEvent[], over: Partial<SessionSummary> = {}, dec
 
 beforeEach(() => {
   mockGet.mockReset()
-  mockWide.mockReturnValue(false)
+  mockMode.mockReturnValue('inline')
   useSennit.setState({ ...initialState })
 })
 afterEach(cleanup)
@@ -52,7 +54,7 @@ describe('Conversation subagent panel', () => {
     { type: 'tool.call', id: 'r2', name: 'Read', input: { file_path: 'two.ts' }, parentToolUseId: 'a2' },
   ]
   const wide = (sessions = 1, isWide = true) => {
-    mockWide.mockReturnValue(isWide)
+    mockMode.mockReturnValue(isWide ? 'wide' : 'inline')
     useSennit.setState({
       sessions: { s1: summary(), s2: summary({ id: 's2', title: 'Other' }) },
       selectedSessionId: 's1',
@@ -101,8 +103,143 @@ describe('Conversation subagent panel', () => {
   })
 
   it('never shows the panel without subagentPanel', () => {
-    mockWide.mockReturnValue(true)
+    mockMode.mockReturnValue('wide')
     show(agents)
+    expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
+  })
+
+  it('in wide mode has no × and no heading while nothing is listed', () => {
+    mockMode.mockReturnValue('wide')
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', events: { s1: envelopes() } })
+    render(<Conversation subagentPanel />)
+    expect(panel()).toBeTruthy()
+    expect(within(panel()).queryByRole('heading')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Close subagents' })).toBeNull()
+  })
+
+  it('in wide mode with agents listed has no ×', () => {
+    wide()
+    expect(screen.queryByRole('button', { name: 'Close subagents' })).toBeNull()
+  })
+
+  describe('in the middle range', () => {
+    const middle = (events: NormalizedEvent[] = agents, over: Partial<SessionSummary> = {}, children?: ReactNode) => {
+      mockMode.mockReturnValue('middle')
+      useSennit.setState({ sessions: { s1: summary(over) }, selectedSessionId: 's1', events: { s1: envelopes(...events) } })
+      return render(<Conversation subagentPanel>{children}</Conversation>)
+    }
+    const noPanel = () => screen.queryByRole('complementary', { name: 'Subagents' })
+    const chatRow = (name: RegExp) => within(conversation()).getByRole('button', { name })
+
+    it('an agent row opens the panel', async () => {
+      middle()
+      expect(noPanel()).toBeNull()
+      const row = chatRow(/first/)
+      await userEvent.click(row)
+      expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+      expect(within(panel()).getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
+      expect(within(conversation()).queryByRole('button', { name: /Read one.ts/ })).toBeNull()
+      expect(document.activeElement).toBe(row)
+      await userEvent.click(screen.getByRole('button', { name: 'Close subagents' }))
+      expect(noPanel()).toBeNull()
+    })
+
+    it("the tray's agent › opens the panel with that agent selected", () => {
+      localStorage.clear()
+      middle(
+        [
+          ...agents,
+          { type: 'background', tasks: [{ id: 'bg1', description: 'Do the first', kind: 'local_agent' }] },
+          { type: 'task', taskId: 'bg1', toolUseId: 'a1', kind: 'local_agent', status: 'running' },
+        ] as NormalizedEvent[],
+        { liveTasks: [{ id: 'bg1', ambient: false }] },
+      )
+      expect(noPanel()).toBeNull()
+      fireEvent.click(screen.getByText(/running in the background/))
+      fireEvent.click(screen.getByText('Do the first'))
+      expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+      expect(entry(/second/).getAttribute('aria-pressed')).toBe('false')
+    })
+
+    it('× closes the panel and focus returns to the row that opened it', async () => {
+      middle()
+      const row = chatRow(/first/)
+      await userEvent.click(row)
+      await userEvent.click(screen.getByRole('button', { name: 'Close subagents' }))
+      expect(noPanel()).toBeNull()
+      expect(document.activeElement).toBe(row)
+    })
+
+    it('Esc on a panel entry closes it and focus returns to the opener', async () => {
+      middle()
+      const row = chatRow(/first/)
+      await userEvent.click(row)
+      entry(/second/).focus()
+      await userEvent.keyboard('{Escape}')
+      expect(noPanel()).toBeNull()
+      expect(document.activeElement).toBe(row)
+    })
+
+    it('focus goes to the message box when the opener is gone', async () => {
+      middle(agents, {}, <Composer />)
+      const opener = document.body.appendChild(document.createElement('button'))
+      act(() => openAgentPanel('s1', opener))
+      opener.remove()
+      await userEvent.click(screen.getByRole('button', { name: 'Close subagents' }))
+      expect(noPanel()).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message' }))
+    })
+
+    it('Esc in the message box leaves the panel open', async () => {
+      middle(agents, {}, <Composer />)
+      await userEvent.click(chatRow(/first/))
+      screen.getByRole('textbox', { name: 'Message' }).focus()
+      await userEvent.keyboard('{Escape}')
+      expect(panel()).toBeTruthy()
+    })
+
+    it('an Esc already handled (defaultPrevented) leaves the panel open', async () => {
+      middle()
+      await userEvent.click(chatRow(/first/))
+      const target = entry(/first/)
+      target.addEventListener('keydown', (e) => e.preventDefault())
+      fireEvent.keyDown(target, { key: 'Escape' })
+      expect(panel()).toBeTruthy()
+    })
+
+    it('closes by itself when every agent is cleared', async () => {
+      const finished: NormalizedEvent[] = [
+        ...agents,
+        { type: 'tool.result', id: 'a1', ok: true, content: 'done' },
+        { type: 'tool.result', id: 'a2', ok: true, content: 'done' },
+      ]
+      middle(finished)
+      await userEvent.click(chatRow(/first/))
+      expect(panel()).toBeTruthy()
+      act(() => useSennit.setState({ events: { s1: envelopes(...finished, { type: 'tasks.cleared', live: [] }) } }))
+      expect(noPanel()).toBeNull()
+      expect(useSennit.getState().agentPanel).toBeNull()
+    })
+  })
+
+  it('inline: the tray’s agent › scrolls the chat and opens no panel', () => {
+    scrollToIndex.mockClear()
+    localStorage.clear()
+    useSennit.setState({
+      sessions: { s1: summary({ liveTasks: [{ id: 'bg1', ambient: false }] }) },
+      selectedSessionId: 's1',
+      events: {
+        s1: envelopes(
+          ...agents,
+          { type: 'background', tasks: [{ id: 'bg1', description: 'Do the first', kind: 'local_agent' }] } as NormalizedEvent,
+          { type: 'task', taskId: 'bg1', toolUseId: 'a1', kind: 'local_agent', status: 'running' } as NormalizedEvent,
+        ),
+      },
+    })
+    render(<Conversation subagentPanel />)
+    fireEvent.click(screen.getByText(/running in the background/))
+    fireEvent.click(screen.getByText('Do the first'))
+    expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'center' })
     expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
   })
 })

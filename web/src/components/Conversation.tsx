@@ -2,13 +2,14 @@ import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MutableRefObject, ReactNode } from 'react'
 import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
+import { closeAgentPanel, isAgentPanelOpen, openAgentPanel } from '../agentPanel.ts'
 import { useSennit } from '../store.ts'
 import { clearedIds, listBackgroundTasks } from '../backgroundTasks.ts'
 import { listSubagents, pickAgent, shownAgents, topAgentFor } from '../subagents.ts'
 import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
-import { useWide, WIDE_MIN_PX } from '../useWide.ts'
+import { usePanelMode } from '../useWide.ts'
 import { modelLabel, effortLabel } from '../sessionLabels.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
@@ -122,7 +123,8 @@ function Timeline({ sessionId, items, scrollTo }: { sessionId: string; items: Ti
 
 /**
  * The middle region: header, the virtualised timeline, and a slot (children) under it for the composer.
- * With subagentPanel, a wide view also lists the session's subagents in a track beside it.
+ * With subagentPanel, a wide window also lists the session's subagents in a track beside it; a middle-width one shows
+ * that track only while it is open (agentPanel.ts), in Needs you's place.
  */
 export function Conversation({ children, heading, subagentPanel }: { children?: ReactNode; heading?: string; subagentPanel?: boolean }) {
   const id = useSennit((s) => s.selectedSessionId)
@@ -135,8 +137,11 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
     return { ...split, timeline: foldRuns(split.timeline) }
   }, [events])
 
-  const view = useRef<HTMLDivElement>(null)
-  const wide = useWide(view, WIDE_MIN_PX) && subagentPanel === true
+  const mode = usePanelMode()
+  const wide = subagentPanel === true && mode === 'wide'
+  const middle = subagentPanel === true && mode === 'middle'
+  const open = useSennit(isAgentPanelOpen)
+  const showPanel = wide || (middle && open)
   // The pick belongs to one session: leaving it drops the pick, so any session (this one again too) starts from the rule.
   const [pick, setPick] = useState<{ sessionId: string | null; agentId: string }>()
   if (pick && pick.sessionId !== id) setPick(undefined)
@@ -145,32 +150,65 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
   const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
   const selectedId = pickAgent(shown, pick?.sessionId === id ? pick.agentId : undefined)
   const select = useCallback((agentId: string) => setPick({ sessionId: id, agentId }), [id])
+  // Middle range: open the panel (remembering what had focus, for × and Esc to return to), then pick the agent.
+  const openInPanel = useCallback(
+    (agentId: string) => {
+      if (!open && id !== null) openAgentPanel(id, document.activeElement)
+      select(agentId)
+    },
+    [open, id, select],
+  )
+  // Nothing left to list (Clear, say): the panel closes and Needs you comes back. Focus moves only if it was lost with the panel.
+  useEffect(() => {
+    if (middle && open && shown.length === 0) {
+      closeAgentPanel({ restoreFocus: document.activeElement === document.body || document.activeElement === null })
+    }
+  }, [middle, open, shown.length])
   const liveTasks = session?.liveTasks
   const tasks = useMemo(() => listBackgroundTasks(events ?? [], liveTasks ?? []), [events, liveTasks])
-  // From a tray row: the panel shows the top-level agent holding that call; narrow, the timeline scrolls to its row (through the virtualizer: the row may not be rendered).
+  // From a tray row: the panel shows the top-level agent holding that call (opening it in the middle range); narrow, the timeline scrolls to its row (through the virtualizer: the row may not be rendered).
   const timelineScroll = useRef<((index: number) => void) | null>(null)
   const openAgent = useCallback(
     (toolUseId: string) => {
       const top = topAgentFor(agents, toolUseId)
       if (top === undefined) return
       if (wide) select(top)
+      else if (middle) openInPanel(top)
       else {
         const index = items.findIndex((it) => it.kind === 'action' ? it.id === top : it.kind === 'run' && it.actions.some((a) => a.id === top))
         if (index >= 0) timelineScroll.current?.(index)
       }
     },
-    [agents, items, wide, select],
+    [agents, items, wide, middle, select, openInPanel],
   )
-  const agentView = useMemo<AgentView>(() => (wide ? { mode: 'panel', selectedId, select } : { mode: 'inline' }), [wide, selectedId, select])
+  // Middle range: a chat agent row opens the panel rather than expanding, and shows as picked only while it is open.
+  const agentView = useMemo<AgentView>(
+    () =>
+      wide
+        ? { mode: 'panel', selectedId, select }
+        : middle
+          ? { mode: 'panel', selectedId: open ? selectedId : undefined, select: openInPanel }
+          : { mode: 'inline' },
+    [wide, middle, open, selectedId, select, openInPanel],
+  )
 
   // The same wrapper in every state, so the chat column does not move when a session opens or loads.
   const wrap = (main: ReactNode) =>
     !subagentPanel ? (
       main
     ) : (
-      <div className={styles.sessionView} ref={view} data-wide={wide}>
+      <div className={styles.sessionView} data-wide={showPanel}>
         <AgentViewContext.Provider value={agentView}>{main}</AgentViewContext.Provider>
-        {wide && <SubagentPanel agents={agents} selectedId={selectedId} sessionId={id!} cleared={cleared} onSelect={select} />}
+        {showPanel && (
+          <SubagentPanel
+            agents={agents}
+            selectedId={selectedId}
+            sessionId={id!}
+            cleared={cleared}
+            onSelect={select}
+            onClose={middle ? () => closeAgentPanel({ restoreFocus: true }) : undefined}
+          />
+        )}
       </div>
     )
 

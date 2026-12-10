@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, post } from '../api.ts'
@@ -106,5 +106,66 @@ describe('SubagentPanel', () => {
     expect(within(panel).queryByRole('button', { name: /dig/ })).toBeNull()
     expect(within(panel).queryByRole('button', { name: /Finished/ })).toBeNull()
     expect(within(panel).getByRole('button', { name: /probe/ })).toBeTruthy()
+  })
+
+  describe('with onClose (the middle range)', () => {
+    const withClose = (agents: ActionItem[] = [first, second]) => {
+      const onClose = vi.fn()
+      render(<SubagentPanel agents={agents} selectedId="a2" sessionId="s1" cleared={none} onSelect={() => {}} onClose={onClose} />)
+      return { onClose, panel: screen.getByRole('complementary', { name: 'Subagents' }) }
+    }
+
+    it('always has the Subagents heading and a × that calls onClose, even with nothing listed', async () => {
+      const { onClose, panel } = withClose([])
+      expect(within(panel).getByRole('heading', { name: 'Subagents' })).toBeTruthy()
+      await userEvent.click(within(panel).getByRole('button', { name: 'Close subagents' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('Esc inside the panel calls onClose and prevents the default', () => {
+      const { onClose } = withClose()
+      const notCancelled = fireEvent.keyDown(screen.getByRole('button', { name: /probe/ }), { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(notCancelled).toBe(false)
+    })
+
+    it('other keys do nothing', () => {
+      const { onClose } = withClose()
+      fireEvent.keyDown(screen.getByRole('button', { name: /probe/ }), { key: 'Enter' })
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('Esc in an input, textarea, select or editable text inside the panel does not close it', () => {
+      const { onClose, panel } = withClose()
+      for (const make of [
+        () => document.createElement('input'),
+        () => document.createElement('textarea'),
+        () => document.createElement('select'),
+        () => {
+          const div = document.createElement('div')
+          div.setAttribute('contenteditable', 'true')
+          return div
+        },
+      ]) {
+        const el = panel.appendChild(make())
+        fireEvent.keyDown(el, { key: 'Escape' })
+        el.remove()
+      }
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('an Esc already defaultPrevented does not close it', () => {
+      const { onClose } = withClose()
+      const target = screen.getByRole('button', { name: /probe/ })
+      target.addEventListener('keydown', (e) => e.preventDefault())
+      fireEvent.keyDown(target, { key: 'Escape' })
+      expect(onClose).not.toHaveBeenCalled()
+    })
+  })
+
+  it('without onClose has no × and ignores Esc', () => {
+    render(<SubagentPanel agents={[first, second]} selectedId="a2" sessionId="s1" cleared={none} onSelect={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Close subagents' })).toBeNull()
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: /probe/ }), { key: 'Escape' })).toBe(true)
   })
 })

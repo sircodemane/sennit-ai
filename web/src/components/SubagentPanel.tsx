@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { errorMessage, post } from '../api.ts'
 import { shownAgents } from '../subagents.ts'
 import { agentInfo, foldRuns } from '../timeline.ts'
@@ -66,10 +67,26 @@ function Detail({ agent }: { agent: ActionItem }) {
   )
 }
 
-type PanelProps = { agents: ActionItem[]; selectedId: string | undefined; sessionId: string; cleared: Set<string>; onSelect(id: string): void }
+type PanelProps = {
+  agents: ActionItem[]
+  selectedId: string | undefined
+  sessionId: string
+  cleared: Set<string>
+  onSelect(id: string): void
+  /** Given in the middle range, where the panel is opened and closed: a header with × always, and Esc closes it. */
+  onClose?: () => void
+}
+
+/** Where Esc belongs to the field (clearing, cancelling a pick), not to the panel. */
+const editable = (el: EventTarget): boolean =>
+  el instanceof HTMLInputElement ||
+  el instanceof HTMLTextAreaElement ||
+  el instanceof HTMLSelectElement ||
+  // The selector rather than isContentEditable, which jsdom lacks; it matches inside an editable element too.
+  (el instanceof HTMLElement && el.closest('[contenteditable]:not([contenteditable="false"])') !== null)
 
 /** The session's subagents beside the chat: running ones, then the finished under a fold, and under them what the selected one did. */
-export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect }: PanelProps) {
+export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect, onClose }: PanelProps) {
   const [finishedOpen, setFinishedOpen] = useState(false)
   const [clearError, setClearError] = useState<string>()
   const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
@@ -81,11 +98,25 @@ export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect
     setClearError(undefined)
     post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch((err) => setClearError(errorMessage(err)))
   }
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!onClose || e.key !== 'Escape' || e.defaultPrevented || editable(e.target)) return
+    e.preventDefault()
+    onClose()
+  }
+  const heading = <h2 className={styles.heading}>Subagents</h2>
   return (
-    <aside className={styles.panel} aria-label="Subagents">
+    <aside className={styles.panel} aria-label="Subagents" onKeyDown={onKeyDown}>
+      {onClose && (
+        <div className={styles.header}>
+          {heading}
+          <button type="button" className={styles.close} aria-label="Close subagents" onClick={onClose}>
+            ×
+          </button>
+        </div>
+      )}
       {shown.length > 0 && (
         <>
-          <h2 className={styles.heading}>Subagents</h2>
+          {!onClose && heading}
           <div className={styles.entries}>
             {running.map(entry)}
             {finished.length > 0 && (

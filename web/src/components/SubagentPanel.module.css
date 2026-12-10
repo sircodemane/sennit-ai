@@ -18,6 +18,36 @@
   color: var(--muted);
 }
 
+/* The middle range's header row: the heading, and × to close the panel. */
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.header .heading {
+  margin: 0;
+}
+.close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+}
+.close:hover {
+  background: var(--chip);
+  color: var(--text);
+}
+
 /* At most a few lines tall before the list scrolls, so the detail below keeps its room. */
 .entries {
   flex: none;
