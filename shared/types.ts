@@ -12,6 +12,9 @@ export type ModelInfo = { value: string; displayName: string; description?: stri
 
 export type BackgroundTask = { id: string; description: string; kind?: string; subagentType?: string; parentTaskId?: string; ambient?: true }
 
+/** The tail of a background task's output, as plain text. */
+export type TaskOutput = { output: string; totalBytes: number; truncated: boolean }
+
 export type NormalizedEvent =
   | { type: 'session.ready'; claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
   | { type: 'session.info'; claudeSessionId: string; model: string; permissionMode: string; cwd: string }

@@ -29,6 +29,9 @@
 //   { sh: command }                    run `command` in a shell (cmd.exe on Windows, sh on POSIX) in the fake's cwd,
 //        stdio ignored, and record { sh, ok } in the transcript; a failing command records ok: false and the steps carry on.
 //        Keep the quoting portable to both shells: double quotes outside, single quotes inside (e.g. node -e "...").
+// Scenario `"controlReplies": { "<subtype>": {...response} }`: a control request with a listed subtype gets that
+// response instead of `{}`. The key `"<subtype>!error"` answers { subtype: 'error', error: <value> }.
+//
 // After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
 // stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
 // sleep/stderr/exit steps (a real CLI keeps running after the host closes stdin).
@@ -126,6 +129,13 @@ const onFrame = (frame) => {
       if (frame.request?.subtype === 'interrupt') {
         write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { still_queued: [] } } })
         return deliver('interrupt', frame)
+      }
+      if (frame.request?.subtype && scenario.controlReplies) {
+        const sub = frame.request.subtype
+        const err = scenario.controlReplies[`${sub}!error`]
+        if (err !== undefined) return write({ type: 'control_response', response: { subtype: 'error', request_id: frame.request_id, error: err } })
+        const reply = scenario.controlReplies[sub]
+        if (reply !== undefined) return write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: reply } })
       }
       // Anything else (set_model, ...) is acknowledged with an empty success.
       return write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: {} } })

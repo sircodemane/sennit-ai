@@ -115,11 +115,12 @@ describe('createLineBuffer', () => {
   })
 })
 
-async function scenario(steps: unknown[]): Promise<string> {
+async function scenario(steps: unknown[], extra: Record<string, unknown> = {}): Promise<string> {
   const file = path.join(os.tmpdir(), `sennit-scenario-${randomUUID()}.json`)
   await fs.writeFile(file, JSON.stringify({
     initialize: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337', account: { email: 'test@example.invalid' }, models: [] },
     steps,
+    ...extra,
   }))
   transcripts.push(file)
   return file
@@ -461,6 +462,27 @@ describe('startClaude', () => {
     const t = await s.transcript()
     expect(t.some((f) => f.request?.subtype === 'interrupt')).toBe(true)
     expect(t.find((f) => f.request?.subtype === 'cancel_async_message')?.request).toEqual({ subtype: 'cancel_async_message', message_uuid: 'm9' })
+  })
+
+  it('stopTask sends stop_task with the task id', async () => {
+    const s = await start('hello.json')
+    await s.conn.stopTask('b1')
+    const t = await s.transcript()
+    expect(t.find((f) => f.request?.subtype === 'stop_task')?.request).toEqual({ subtype: 'stop_task', task_id: 'b1' })
+  })
+
+  it('taskOutput returns the tail, plain text', async () => {
+    const s = await start(await scenario([], {
+      controlReplies: { get_task_output: { output: '\u001b[32mready\u001b[0m\n10%\r55%\r100%\n', total_bytes: 9000, truncated: true } },
+    }))
+    expect(await s.conn.taskOutput('b1')).toEqual({ output: 'ready\n100%\n', totalBytes: 9000, truncated: true })
+    const t = await s.transcript()
+    expect(t.find((f) => f.request?.subtype === 'get_task_output')?.request).toEqual({ subtype: 'get_task_output', task_id: 'b1' })
+  })
+
+  it('taskOutput rejects when Claude refuses', async () => {
+    const s = await start(await scenario([], { controlReplies: { 'get_task_output!error': 'not a shell task' } }))
+    await expect(s.conn.taskOutput('b1')).rejects.toThrow('not a shell task')
   })
 
   describe('stopping a turn', () => {

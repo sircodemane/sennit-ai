@@ -2,12 +2,12 @@ import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
-  AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode,
+  AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode, TaskOutput,
 } from '../../shared/types.ts'
 import { createKillOnCloseJob } from './job-object.ts'
 import type { KillOnCloseJob } from './job-object.ts'
 import { killTree } from './kill-tree.ts'
-import { sanitizeText } from './sanitize.ts'
+import { sanitizeText, stripAnsi } from './sanitize.ts'
 import { translateFrame } from './translate.ts'
 import { compareVersions, MIN_CLI_VERSION, parseVersionOutput } from './version.ts'
 
@@ -43,6 +43,8 @@ export interface ClaudeConnection {
   send(id: string, text: string, mode: SendMode): void
   cancelMessage(id: string): Promise<void>
   interrupt(): Promise<void>
+  stopTask(taskId: string): Promise<void>
+  taskOutput(taskId: string): Promise<TaskOutput>
   answer(decisionId: string, answer: DecisionAnswer): void
   stop(graceMs?: number): Promise<void>
   readonly exited: Promise<{ code: number | null; stderrTail: string }>
@@ -362,6 +364,20 @@ class Connection implements ClaudeConnection {
     this.assertRunning()
     if (this.turnRunning) this.stopRequested = true
     await this.request({ subtype: 'interrupt' }, 'the interrupt')
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    this.assertRunning()
+    await this.request({ subtype: 'stop_task', task_id: taskId }, 'the stop request')
+  }
+
+  async taskOutput(taskId: string): Promise<TaskOutput> {
+    this.assertRunning()
+    const r = await this.request({ subtype: 'get_task_output', task_id: taskId }, 'the output request')
+    const o = isObj(r) ? r : {}
+    // A progress bar redraws its line with \r; keep what the line ends up showing. \r\n is an ordinary line end.
+    const output = stripAnsi(str(o.output) ? o.output : '').replace(/\r\n/g, '\n').split('\n').map((l) => l.slice(l.lastIndexOf('\r') + 1)).join('\n')
+    return { output, totalBytes: typeof o.total_bytes === 'number' ? o.total_bytes : output.length, truncated: o.truncated === true }
   }
 
   answer(decisionId: string, answer: DecisionAnswer): void {
