@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { post } from '../api.ts'
+import { ApiError, post } from '../api.ts'
 import type { ActionItem } from '../timeline.ts'
 import { SubagentPanel } from './SubagentPanel.tsx'
 
@@ -78,6 +78,19 @@ describe('SubagentPanel', () => {
     await userEvent.click(fold)
     expect(within(panel).queryByRole('button', { name: /dig/ })).toBeNull()
     expect(within(panel).getByRole('button', { name: /probe/ })).toBeTruthy()
+  })
+
+  it('a failed Clear shows why under the Finished fold, and a Clear that succeeds hides it', async () => {
+    mockPost.mockRejectedValueOnce(new ApiError(500, 'disk full'))
+    render(<SubagentPanel agents={[first, second]} selectedId="a2" sessionId="s1" cleared={none} onSelect={() => {}} />)
+    const panel = screen.getByRole('complementary', { name: 'Subagents' })
+    const clearButton = within(panel).getByRole('button', { name: 'Clear' })
+    await userEvent.click(clearButton)
+    const err = within(panel).getByText('disk full')
+    expect(err.getAttribute('title')).toBe('disk full')
+    expect(clearButton.parentElement!.nextElementSibling).toBe(err)
+    await userEvent.click(clearButton)
+    expect(within(panel).queryByText('disk full')).toBeNull()
   })
 
   it('a selected finished agent still shows its detail under the collapsed fold', () => {

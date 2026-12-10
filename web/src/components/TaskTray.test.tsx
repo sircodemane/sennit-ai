@@ -257,4 +257,60 @@ describe('TaskTray', () => {
       expect(fold().getAttribute('aria-expanded')).toBe('false')
     })
   })
+
+  describe('a failed Clear', () => {
+    const done = (id: string) => row(id, { status: 'completed' })
+    const rerender = (r: ReturnType<typeof tray>, tasks: TaskList) => r.rerender(<TaskTray sessionId="s1" tasks={tasks} onOpenAgent={vi.fn()} />)
+    /** The line just below the one holding Clear. */
+    const belowClear = () => screen.getByText('Clear').parentElement!.nextElementSibling
+
+    it('a failed Clear shows why under the header, and the next Clear hides it', async () => {
+      mockPost.mockRejectedValueOnce(new ApiError(500, 'disk full'))
+      tray(list({ finished: [done('a')] }))
+      fireEvent.click(screen.getByText(/finished/))
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      const err = screen.getByText('disk full')
+      expect(err.getAttribute('title')).toBe('disk full')
+      expect(belowClear()).toBe(err)
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      expect(screen.queryByText('disk full')).toBeNull()
+    })
+
+    it('a plain Error shows its message too', async () => {
+      mockPost.mockRejectedValueOnce(new Error('disk full'))
+      tray(list({ finished: [done('a')] }))
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      expect(screen.getByText('disk full').getAttribute('title')).toBe('disk full')
+    })
+
+    it('shows under the header while the tray is closed', async () => {
+      mockPost.mockRejectedValueOnce(new ApiError(500, 'disk full'))
+      tray(list({ finished: [done('a')] }))
+      expect(screen.getByText(/finished/).closest('button')!.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      expect(belowClear()).toBe(screen.getByText('disk full'))
+    })
+
+    it('stays when Clear moves from the header to the Finished fold', async () => {
+      mockPost.mockRejectedValueOnce(new ApiError(500, 'disk full'))
+      const r = tray(list({ finished: [done('a')] }))
+      fireEvent.click(screen.getByText(/finished/))
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      rerender(r, list({ running: [row('b')], finished: [done('a')] }))
+      expect(screen.getByText('Finished (1)')).toBeTruthy()
+      expect(belowClear()).toBe(screen.getByText('disk full'))
+    })
+
+    it('a successful Clear shows nothing', async () => {
+      tray(list({ finished: [done('a')] }))
+      fireEvent.click(screen.getByText('Clear'))
+      await flush()
+      expect(belowClear()).toBeNull()
+    })
+  })
 })

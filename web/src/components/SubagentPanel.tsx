@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { post } from '../api.ts'
+import { errorMessage, post } from '../api.ts'
 import { shownAgents } from '../subagents.ts'
 import { agentInfo, foldRuns } from '../timeline.ts'
 import type { ActionItem } from '../timeline.ts'
@@ -71,13 +71,15 @@ type PanelProps = { agents: ActionItem[]; selectedId: string | undefined; sessio
 /** The session's subagents beside the chat: running ones, then the finished under a fold, and under them what the selected one did. */
 export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect }: PanelProps) {
   const [finishedOpen, setFinishedOpen] = useState(false)
+  const [clearError, setClearError] = useState<string>()
   const shown = useMemo(() => shownAgents(agents, cleared), [agents, cleared])
   const running = shown.filter((a) => agentInfo(a).status === 'running')
   const finished = shown.filter((a) => agentInfo(a).status !== 'running')
   const selected = shown.find((a) => a.id === selectedId)
   const entry = (a: ActionItem) => <Entry key={a.id} agent={a} selected={a.id === selectedId} onSelect={onSelect} />
   const clear = () => {
-    post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch(() => undefined)
+    setClearError(undefined)
+    post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch((err) => setClearError(errorMessage(err)))
   }
   return (
     <aside className={styles.panel} aria-label="Subagents">
@@ -97,6 +99,11 @@ export function SubagentPanel({ agents, selectedId, sessionId, cleared, onSelect
                     Clear
                   </button>
                 </div>
+                {clearError && (
+                  <div className={styles.clearError} title={clearError}>
+                    {clearError}
+                  </div>
+                )}
                 {finishedOpen && finished.map(entry)}
               </>
             )}

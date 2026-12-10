@@ -1,7 +1,7 @@
 ---
 title: Small rough edges left in the background task tray
 type: bug
-status: open
+status: done
 found: 2026-12-10, final review of feat/background-tasks
 ---
 

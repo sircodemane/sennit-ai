@@ -147,6 +147,8 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
   const [finishedOpen, setFinishedOpen] = useState(false)
   // Kept here, not in the row: a task that finishes moves to another list and its open output box stays open.
   const [shown, setShown] = useState<Set<string>>(() => new Set())
+  // Kept here, not in a Clear button: Clear moves between the header and the Finished fold, and its error stays.
+  const [clearError, setClearError] = useState<string>()
   const { running, watching, finished } = tasks
   const onlyFinished = running.length + watching.length === 0
   // The fold opens on its own only when a row with an open box moves into it: it finished, or the fold
@@ -166,8 +168,14 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
     writeOpen(sessionId, value)
   }
   const clear = () => {
-    post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch(() => undefined)
+    setClearError(undefined)
+    post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch((err) => setClearError(errorMessage(err)))
   }
+  const clearErrorLine = clearError && (
+    <div className={styles.summary} title={clearError}>
+      {clearError}
+    </div>
+  )
   const arrow = open ? '▾' : '▸'
   const onlyWatching = running.length === 0 && finished.length === 0
   const toggleOutput = (id: string) =>
@@ -204,6 +212,7 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
             </button>
           )}
         </div>
+        {onlyFinished && clearErrorLine}
         {open && (
           <>
             {rows(running)}
@@ -235,6 +244,7 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
                       Clear
                     </button>
                   </div>
+                  {clearErrorLine}
                   {finishedOpen && rows(finished)}
                 </>
               ))}
