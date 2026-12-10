@@ -12,6 +12,7 @@ import { SessionManager } from '../server/sessions/manager.ts'
 import { ProjectStore } from '../server/store/projects.ts'
 import { openStore } from '../server/db/migrations.ts'
 import { loadSettings, saveSettings } from '../server/store/settings.ts'
+import type { PickOutcome } from '../server/pick-folder.ts'
 import { fakeLaunch, tmpHome } from './helpers.ts'
 
 export const TOKEN = 'test-token'
@@ -131,12 +132,25 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     branchOf: async () => undefined, // no git in the way of temp-dir cleanup
   })
   const calls = { quit: 0, refreshHealth: 0 }
+  // A stand-in for the OS folder dialog: tests set availableResult and next, and read calls.
+  const picker = {
+    availableResult: true,
+    next: async (): Promise<PickOutcome> => ({ cancelled: true }),
+    calls: [] as Array<string | undefined>,
+  }
   const app: App = {
     manager,
     projects,
     inbox,
     hub,
     workflow: workflowStub as unknown as WorkflowRunner,
+    pickFolder: {
+      available: async () => picker.availableResult,
+      pick: (start) => {
+        picker.calls.push(start)
+        return picker.next()
+      },
+    },
     getSettings: () => settings,
     setSettings: async (s) => {
       saveSettings(db, s)
@@ -184,7 +198,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     await tmp.cleanup()
   }
 
-  return { home, projectDir, projects, inbox, hub, manager, app, workflow: workflowStub, calls, server, base, api, events, close, getSettings: () => settings }
+  return { home, projectDir, projects, inbox, hub, manager, app, workflow: workflowStub, picker, calls, server, base, api, events, close, getSettings: () => settings }
 }
 
 export type TestServer = Awaited<ReturnType<typeof startTestServer>>

@@ -4,6 +4,7 @@ import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
 import { computeHealth } from './health.ts'
 import type { App } from './http/routes.ts'
+import { defaultFolderPicker } from './pick-folder.ts'
 import { startHttpServer } from './http/server.ts'
 import { SseHub } from './http/sse.ts'
 import { Inbox } from './sessions/inbox.ts'
@@ -137,6 +138,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     get workflow() {
       return loaded(runner, 'Workflow runner is')
     },
+    pickFolder: defaultFolderPicker(),
     getSettings: currentSettings,
     // The route has validated the body already and broadcasts `settings` after this resolves. The cache is
     // Sennit's own (CLI version, models, account): the copy a caller sends may be older, so it is kept as is.

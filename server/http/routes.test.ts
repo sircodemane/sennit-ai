@@ -8,6 +8,7 @@ import { startTestServer, waitFor } from '../../test/http-harness.ts'
 import type { TestServer } from '../../test/http-harness.ts'
 import { tmpHome } from '../../test/helpers.ts'
 import { samePath } from '../paths.ts'
+import { PickerBusy, PickerUnavailable } from '../pick-folder.ts'
 import { resolveStatic } from './routes.ts'
 
 const run = promisify(execFile)
@@ -462,5 +463,54 @@ describe('resolveStatic', () => {
     expect(await resolveStatic(dir, '/..%5csecret.txt')).toEqual({ kind: 'error', status: 400 })
     expect(await resolveStatic(dir, '/index.html%00')).toEqual({ kind: 'error', status: 400 })
     expect(await resolveStatic(dir, '/%E0%A4%A')).toEqual({ kind: 'error', status: 400 })
+  })
+})
+
+describe('pick-folder', { timeout: 60_000 }, () => {
+  it('GET says whether a folder dialog is available', async () => {
+    const s = await start()
+    expect((await s.api('GET', '/api/pick-folder')).body).toEqual({ available: true })
+    s.picker.availableResult = false
+    expect((await s.api('GET', '/api/pick-folder')).body).toEqual({ available: false })
+  })
+
+  it('POST opens the dialog from the given folder and returns the pick', async () => {
+    const s = await start()
+    s.picker.next = async () => ({ path: 'D:\\y' })
+    const res = await s.api('POST', '/api/pick-folder', { start: 'D:\\x' })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ path: 'D:\\y' })
+    expect(s.picker.calls).toEqual(['D:\\x'])
+  })
+
+  it('POST with no body: a cancel', async () => {
+    const s = await start()
+    const res = await s.api('POST', '/api/pick-folder')
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ cancelled: true })
+    expect(s.picker.calls).toEqual([undefined])
+  })
+
+  it('a dialog already open: 409', async () => {
+    const s = await start()
+    s.picker.next = async () => { throw new PickerBusy() }
+    const res = await s.api('POST', '/api/pick-folder', {})
+    expect(res.status).toBe(409)
+    expect(res.body.error).toBe('A folder dialog is already open.')
+  })
+
+  it('no dialog tool: 501 saying what to install', async () => {
+    const s = await start()
+    s.picker.next = async () => { throw new PickerUnavailable() }
+    const res = await s.api('POST', '/api/pick-folder', {})
+    expect(res.status).toBe(501)
+    expect(res.body.error).toBe('Install zenity or kdialog to browse for folders.')
+  })
+
+  it('needs the token', async () => {
+    const s = await start()
+    const res = await fetch(`${s.base}/api/pick-folder`, { method: 'POST' })
+    expect(res.status).toBe(401)
+    expect(s.picker.calls).toEqual([])
   })
 })

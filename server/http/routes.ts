@@ -6,6 +6,8 @@ import { pipeline } from 'node:stream/promises'
 import type { DecisionAnswer, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
 import { samePath } from '../paths.ts'
+import { PickerBusy, PickerUnavailable } from '../pick-folder.ts'
+import type { FolderPicker } from '../pick-folder.ts'
 import { InboxGone } from '../sessions/inbox.ts'
 import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
@@ -21,6 +23,8 @@ export type App = {
   inbox: Inbox
   hub: SseHub
   workflow: WorkflowRunner
+  /** Opens the OS folder dialog on this machine, for Add project's Browse…. */
+  pickFolder: FolderPicker
   getSettings(): Settings
   setSettings(s: Settings): Promise<void>
   refreshHealth(): Promise<Health>
@@ -307,6 +311,19 @@ function apiRoutes(app: App): Route[] {
       const added = await app.projects.add(text(object(body), 'path'))
       broadcastProjects()
       return added
+    }),
+
+    route('GET /api/pick-folder', async () => ({ available: await app.pickFolder.available() })),
+
+    // Waits as long as the dialog is open: the person is choosing.
+    route('POST /api/pick-folder', async ({ body }) => {
+      try {
+        return await app.pickFolder.pick(optionalText(optionalObject(body), 'start'))
+      } catch (err) {
+        if (err instanceof PickerBusy) throw new HttpError(409, err.message)
+        if (err instanceof PickerUnavailable) throw new HttpError(501, err.message)
+        throw err
+      }
     }),
 
     route('POST /api/projects/:id/rename', async ({ params: [id], body }) => {
