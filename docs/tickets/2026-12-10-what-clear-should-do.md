@@ -19,5 +19,7 @@ To be decided. The user's own framing: maybe the real answer is "should I just b
 
 ## Notes
 
+- How the user actually works (2026-12-10): one long-lived session, reset with `/clear` again and again, rather than a new session per task. The background task tray piled up across those clears until it was long enough that the user cleared it by hand. So `/clear` is a main path, not an edge case, and the tray's own clear is standing in for it today.
+
 - First find out what headless `/clear` actually does. Does a new `system/init` arrive with a new `session_id`? Do background tasks survive it?
 - The background task design (`docs/superpowers/specs/2026-12-09-background-tasks-design.md`) adds a `tasks.cleared` log marker that hides finished tasks and agents. Whatever `/clear` ends up doing can reuse it.
