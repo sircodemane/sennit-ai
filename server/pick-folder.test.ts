@@ -13,6 +13,12 @@ describe('pickCommand', () => {
     for (const part of ['OutputEncoding', 'FolderBrowserDialog', 'TopMost', '$env:SENNIT_PICK_START']) expect(script(cmd)).toContain(part)
   })
 
+  it('Windows: the owner sits on the monitor under the cursor, not off-screen, so the dialog opens beside the browser', () => {
+    const s = script(pickCommand('win32', 'D:\\'))
+    expect(s).toContain('Screen]::FromPoint([System.Windows.Forms.Cursor]::Position)')
+    expect(s).not.toContain('-32000')
+  })
+
   it('Windows: a hostile start folder never reaches the script text', () => {
     const start = "x'; rm -rf / #$(evil)"
     const cmd = pickCommand('win32', start)

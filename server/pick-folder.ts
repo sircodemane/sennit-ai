@@ -28,18 +28,25 @@ export class PickerUnavailable extends Error {
 export type FolderPicker = { available(): Promise<boolean>; pick(start?: string): Promise<PickOutcome>; close(): void }
 
 /**
- * Windows: the dialog gets an off-screen topmost owner so it opens in front of the browser. Output is UTF-8 without a
- * BOM, or a non-ASCII path comes back garbled. The start folder is read from the environment, never pasted in.
+ * Windows: the dialog gets an invisible topmost owner, so it opens in front of the browser (Windows won't hand a
+ * background process the focus, but topmost still puts the dialog on top). The dialog centres on its owner's monitor,
+ * so the owner sits on the monitor under the cursor: the person just clicked Browse… there. Off-screen (-32000) is not
+ * a monitor; it sent the dialog to the primary one, behind everything, and Windows dropped the topmost flag.
+ * Output is UTF-8 without a BOM, or a non-ASCII path comes back garbled. The start folder is read from the
+ * environment, never pasted in.
  */
 const WINDOWS_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false',
   'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
+  '$area = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea',
   '$owner = New-Object System.Windows.Forms.Form',
   '$owner.TopMost = $true',
   '$owner.ShowInTaskbar = $false',
+  "$owner.FormBorderStyle = 'None'",
+  '$owner.Opacity = 0',
   "$owner.StartPosition = 'Manual'",
-  '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+  '$owner.Location = New-Object System.Drawing.Point(($area.X + $area.Width / 2), ($area.Y + $area.Height / 2))',
   '$owner.Size = New-Object System.Drawing.Size(1, 1)',
   '$owner.Show()',
   '$owner.Activate()',
