@@ -152,6 +152,13 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(await s.api('GET', `/api/sessions/${created.id}/tasks/bg1/output`)).toMatchObject({ status: 409, body: { error: "Output isn't available after Claude restarted." } })
   })
 
+  it('stop for a session with no Claude running is 409', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path) // no prompt: Claude is not started
+    expect(await s.api('POST', `/api/sessions/${created.id}/tasks/bg1/stop`)).toMatchObject({ status: 409, body: { error: "Claude isn't running, so this task can't be stopped." } })
+  })
+
   it('a refused output request is 409 "No output for this task."', async () => {
     const s = await start({ scenarios: ['background-refused.json'] })
     const project = await addProject(s)

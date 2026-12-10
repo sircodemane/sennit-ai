@@ -429,7 +429,12 @@ function apiRoutes(app: App): Route[] {
     }),
 
     route('POST /api/sessions/:id/tasks/:taskId/stop', async ({ params: [id, taskId] }) => {
-      await app.manager.stopTask(session(id), taskId)
+      try {
+        await app.manager.stopTask(session(id), taskId)
+      } catch (err) {
+        if (err instanceof NotRunning) throw new HttpError(409, "Claude isn't running, so this task can't be stopped.")
+        throw err
+      }
       return {}
     }),
 
