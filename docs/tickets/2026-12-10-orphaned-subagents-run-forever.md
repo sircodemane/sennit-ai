@@ -1,8 +1,9 @@
 ---
 title: Subagents orphaned by a crash show as running forever in the panel
 type: bug
-status: open
+status: done
 found: 2026-12-10, spec review for task-tray-papercuts
+closed: 2026-12-10, built as a Sennit feature on sennit/sennit-bugs (7d250bd..f66b5a1)
 ---
 
 ## What happens
