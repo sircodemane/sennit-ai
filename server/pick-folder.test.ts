@@ -26,6 +26,9 @@ describe('pickCommand', () => {
     expect(cmd.args.join(' ')).toContain('on run argv')
     expect(cmd.args.join(' ')).toContain('choose folder')
     expect(cmd.args[cmd.args.length - 1]).toBe('/Users/a')
+    // osascript is a background process: without activate the dialog can open behind the browser.
+    expect(cmd.args.indexOf('activate')).toBeGreaterThan(-1)
+    expect(cmd.args.indexOf('activate')).toBeLessThan(cmd.args.findIndex((a) => a.includes('choose folder')))
   })
 
   it('Linux: zenity or kdialog', () => {
@@ -67,18 +70,20 @@ describe('parsePick', () => {
 describe('createFolderPicker', () => {
   function setup(opts: { platform?: NodeJS.Platform; dirs?: string[]; tool?: LinuxTool } = {}) {
     const runs: PickCommand[] = []
+    const signals: AbortSignal[] = []
     const pending: Array<{ resolve(r: RunResult): void; reject(e: Error): void }> = []
     const picker = createFolderPicker({
       platform: opts.platform ?? 'linux',
       homeDir: '/home/me',
-      run: (cmd) => {
+      run: (cmd, signal) => {
         runs.push(cmd)
+        signals.push(signal)
         return new Promise((resolve, reject) => pending.push({ resolve, reject }))
       },
       findLinuxTool: async () => opts.tool,
       isDir: async (p) => (opts.dirs ?? []).includes(p),
     })
-    return { picker, runs, pending }
+    return { picker, runs, pending, signals }
   }
   const flush = () => new Promise((r) => setTimeout(r, 0))
 
@@ -129,6 +134,19 @@ describe('createFolderPicker', () => {
     expect(runs).toHaveLength(2)
     pending[1]!.resolve({ code: 0, stdout: '/b\n', stderr: '' })
     expect(await third).toEqual({ path: '/b' })
+  })
+
+  it('close() ends an open dialog, so it does not outlive Sennit', async () => {
+    const { picker, signals } = setup({ platform: 'win32' })
+    void picker.pick().catch(() => {})
+    await new Promise((r) => setTimeout(r, 0))
+    expect(signals[0]!.aborted).toBe(false)
+    picker.close()
+    expect(signals[0]!.aborted).toBe(true)
+  })
+
+  it('close() with no dialog open does nothing', () => {
+    expect(() => setup({ platform: 'win32' }).picker.close()).not.toThrow()
   })
 
   it('a failed run frees the picker', async () => {

@@ -150,6 +150,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
         picker.calls.push(start)
         return picker.next()
       },
+      close: () => {},
     },
     getSettings: () => settings,
     setSettings: async (s) => {

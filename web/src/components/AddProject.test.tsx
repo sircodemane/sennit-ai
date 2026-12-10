@@ -78,6 +78,18 @@ describe('AddProject Browse…', () => {
     expect(box().value).toBe('D:\\old')
   })
 
+  it('a pick that lands after the form was cancelled does not fill the reopened form', async () => {
+    let finish!: (v: unknown) => void
+    mockPost.mockReturnValueOnce(new Promise((r) => { finish = r }))
+    await openForm()
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add project' }))
+    finish({ path: 'D:/late' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(box().value).toBe('')
+  })
+
   it('Browse… is disabled while the dialog is open', async () => {
     let finish!: (v: unknown) => void
     mockPost.mockReturnValueOnce(new Promise((r) => { finish = r }))

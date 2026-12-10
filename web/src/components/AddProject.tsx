@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { errorMessage, get, post } from '../api.ts'
 import { Button } from '../ui/Button.tsx'
@@ -12,6 +12,8 @@ export function AddProject() {
   // Whether Sennit's server can open the OS folder dialog; asked each time the form opens. A failed check hides Browse….
   const [canBrowse, setCanBrowse] = useState(false)
   const [picking, setPicking] = useState(false)
+  // Bumped when the form closes: a pick that lands after that belongs to a form that is gone.
+  const opening = useRef(0)
 
   useEffect(() => {
     if (!open) return
@@ -32,6 +34,7 @@ export function AddProject() {
   }
 
   const close = () => {
+    opening.current++
     setOpen(false)
     setPath('')
     setError(null)
@@ -54,14 +57,15 @@ export function AddProject() {
 
   // The dialog runs on the server's machine; the request waits while it is open. The pick only fills the box.
   const browse = async () => {
+    const mine = opening.current
     setPicking(true)
     setError(null)
     try {
       const start = path.trim()
       const r = await post<{ path?: string; cancelled?: true }>('/api/pick-folder', start === '' ? {} : { start })
-      if (r.path !== undefined) setPath(r.path)
+      if (mine === opening.current && r.path !== undefined) setPath(r.path)
     } catch (err) {
-      setError(errorMessage(err))
+      if (mine === opening.current) setError(errorMessage(err))
     } finally {
       setPicking(false)
     }

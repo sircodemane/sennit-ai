@@ -103,12 +103,14 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     features: runner?.list() ?? [],
   }))
 
+  const pickFolder = defaultFolderPicker()
   let server: Awaited<ReturnType<typeof startHttpServer>>
   let tick: NodeJS.Timeout | undefined
   let stopping: Promise<void> | undefined
   const shutdown = (): Promise<void> => {
     stopping ??= (async () => {
       clearInterval(tick)
+      pickFolder.close() // an open folder dialog would outlive Sennit
       try {
         await runner?.shutdown()
       } finally {
@@ -138,7 +140,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     get workflow() {
       return loaded(runner, 'Workflow runner is')
     },
-    pickFolder: defaultFolderPicker(),
+    pickFolder,
     getSettings: currentSettings,
     // The route has validated the body already and broadcasts `settings` after this resolves. The cache is
     // Sennit's own (CLI version, models, account): the copy a caller sends may be older, so it is kept as is.

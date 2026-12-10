@@ -24,7 +24,8 @@ export class PickerUnavailable extends Error {
   }
 }
 
-export type FolderPicker = { available(): Promise<boolean>; pick(start?: string): Promise<PickOutcome> }
+/** `close` ends an open dialog: called on shutdown, so a dialog never outlives Sennit (or stacks on a restarted one's). */
+export type FolderPicker = { available(): Promise<boolean>; pick(start?: string): Promise<PickOutcome>; close(): void }
 
 /**
  * Windows: the dialog gets an off-screen topmost owner so it opens in front of the browser. Output is UTF-8 without a
@@ -54,7 +55,7 @@ export function pickCommand(platform: NodeJS.Platform, start: string, linuxTool?
   if (platform === 'darwin') {
     return {
       file: 'osascript',
-      args: ['-e', 'on run argv', '-e', 'POSIX path of (choose folder default location (POSIX file (item 1 of argv)))', '-e', 'end run', start],
+      args: ['-e', 'on run argv', '-e', 'activate', '-e', 'POSIX path of (choose folder default location (POSIX file (item 1 of argv)))', '-e', 'end run', start],
     }
   }
   if (linuxTool === 'kdialog') return { file: 'kdialog', args: ['--getexistingdirectory', start] }
@@ -76,11 +77,12 @@ export function parsePick(platform: NodeJS.Platform, r: RunResult): PickOutcome 
 export function createFolderPicker(deps: {
   platform: NodeJS.Platform
   homeDir: string
-  run(cmd: PickCommand): Promise<RunResult>
+  run(cmd: PickCommand, signal: AbortSignal): Promise<RunResult>
   findLinuxTool(): Promise<LinuxTool | undefined>
   isDir(p: string): Promise<boolean>
 }): FolderPicker {
   let busy = false
+  let open: AbortController | undefined
   const tool = async (): Promise<LinuxTool | undefined> => (deps.platform === 'linux' ? deps.findLinuxTool() : undefined)
   return {
     available: async () => deps.platform !== 'linux' || (await tool()) !== undefined,
@@ -91,18 +93,21 @@ export function createFolderPicker(deps: {
         const linuxTool = await tool()
         if (deps.platform === 'linux' && linuxTool === undefined) throw new PickerUnavailable()
         const from = start !== undefined && start !== '' && (await deps.isDir(start)) ? start : deps.homeDir
-        return parsePick(deps.platform, await deps.run(pickCommand(deps.platform, from, linuxTool)))
+        open = new AbortController()
+        return parsePick(deps.platform, await deps.run(pickCommand(deps.platform, from, linuxTool), open.signal))
       } finally {
         busy = false
+        open = undefined
       }
     },
+    close: () => open?.abort(),
   }
 }
 
-/** Runs a command to its end: a non-zero exit resolves (the caller reads it); only failing to start rejects. No timeout: the dialog stays open as long as the person needs. */
-function runCommand(cmd: PickCommand): Promise<RunResult> {
+/** Runs a command to its end: a non-zero exit resolves (the caller reads it); failing to start, or being aborted, rejects. No timeout: the dialog stays open as long as the person needs. */
+function runCommand(cmd: PickCommand, signal: AbortSignal): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    execFile(cmd.file, cmd.args, { encoding: 'utf8', env: { ...process.env, ...cmd.env }, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cmd.file, cmd.args, { encoding: 'utf8', env: { ...process.env, ...cmd.env }, maxBuffer: 1024 * 1024, signal }, (err, stdout, stderr) => {
       if (err && typeof err.code !== 'number') return reject(err)
       resolve({ code: err ? (err.code as number) : 0, stdout, stderr })
     })
