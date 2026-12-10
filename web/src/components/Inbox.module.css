@@ -8,6 +8,10 @@
   background: var(--rail);
   color: var(--text);
 }
+/* Hidden, still mounted, while the subagent panel has its place: the display above would override the attribute. */
+.inbox[hidden] {
+  display: none;
+}
 .title {
   display: flex;
   align-items: center;

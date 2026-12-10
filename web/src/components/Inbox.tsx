@@ -6,13 +6,16 @@ import { DecisionCard } from './DecisionCard.tsx'
 import { FeatureCard } from './feature/FeatureCard.tsx'
 import styles from './Inbox.module.css'
 
-/** Features waiting on you, then every open decision across all sessions, oldest first (the server's order). */
-export function Inbox() {
+/**
+ * Features waiting on you, then every open decision across all sessions, oldest first (the server's order).
+ * `hidden` hides it without unmounting, so half-typed answers and notes in its cards survive (see NeedsYouTab).
+ */
+export function Inbox({ hidden }: { hidden?: boolean }) {
   const decisions = useSennit((s) => s.decisions)
   const features = useSennit((s) => s.features)
   const cards = useMemo(() => featureCards(features), [features])
   return (
-    <aside className={styles.inbox} data-region="inbox" aria-label="Needs you">
+    <aside className={styles.inbox} data-region="inbox" aria-label="Needs you" hidden={hidden}>
       <h2 className={styles.title}>
         Needs you <Badge count={decisions.length + cards.length} />
       </h2>

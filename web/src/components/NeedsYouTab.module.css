@@ -1,0 +1,39 @@
+/* The strip in Needs you's column while the subagent panel is open: the name reading down, the count under it. */
+.tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4) 0;
+  border: 0;
+  background: var(--rail);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tab[data-waiting='true'] {
+  color: var(--need);
+}
+.tab:hover {
+  color: var(--text);
+}
+.tab[data-waiting='true']:hover {
+  color: var(--need);
+}
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.label {
+  writing-mode: vertical-rl;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.count {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

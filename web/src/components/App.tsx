@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
+import { closeAgentPanel, isAgentPanelOpen } from '../agentPanel.ts'
 import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
 import { useAppearance } from '../theme.ts'
+import { usePanelMode } from '../useWide.ts'
 import { Button } from '../ui/Button.tsx'
 import { Logo } from '../ui/Logo.tsx'
 import styles from './App.module.css'
@@ -10,6 +12,7 @@ import { Conversation } from './Conversation.tsx'
 import { FeatureScreen } from './feature/FeatureScreen.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
+import { NeedsYouTab } from './NeedsYouTab.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { StreamList } from './StreamList.tsx'
 
@@ -41,8 +44,18 @@ export function App() {
   const stopped = useSennit((s) => s.stopped)
   const view = useSennit((s) => s.view)
   const selectedFeatureId = useSennit((s) => s.selectedFeatureId)
+  const mode = usePanelMode()
+  const panelOpen = useSennit(isAgentPanelOpen)
+  const panelSet = useSennit((s) => s.agentPanel !== null)
+  // The subagent panel has Needs you's place (middle widths only): Needs you hides, still mounted, behind a tab.
+  const agentsOpen = panelOpen && mode === 'middle' && view === 'main' && selectedFeatureId === null
   useAttention()
   useAppearance()
+
+  // Resizing out of the middle range closes the panel, so wide and narrow look exactly as they do without it.
+  useEffect(() => {
+    if (mode !== 'middle' && panelSet) closeAgentPanel()
+  }, [mode, panelSet])
 
   if (stopped) return <PageMessage>Sennit has stopped.</PageMessage>
 
@@ -54,7 +67,7 @@ export function App() {
     <div className={styles.app}>
       {connection === 'lost' && <div className={styles.reconnect}>Reconnecting…</div>}
       <HealthStrip />
-      <div className={styles.layout}>
+      <div className={styles.layout} data-agents-open={agentsOpen}>
         <StreamList />
         {view === 'settings' ? (
           <SettingsPage />
@@ -70,7 +83,8 @@ export function App() {
                 </Conversation>
               )}
             </div>
-            <Inbox />
+            <Inbox hidden={agentsOpen} />
+            {agentsOpen && <NeedsYouTab />}
           </>
         )}
       </div>

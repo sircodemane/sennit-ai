@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App.tsx'
 import * as api from '../api.ts'
 import { handleServerEvent, initialState, useSennit } from '../store.ts'
 import { featureView } from '../test/features.ts'
-import type { Health } from '../../../shared/types.ts'
+import { usePanelMode } from '../useWide.ts'
+import type { Decision, EventEnvelope, Health, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
+
+vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), usePanelMode: vi.fn(() => 'inline') }))
+const mockMode = vi.mocked(usePanelMode)
 
 const okHealth: Health = { claude: { status: 'ok', message: 'fine' }, account: null, store: { path: 'p', writable: true } }
 
-beforeEach(() => useSennit.setState({ ...initialState, health: okHealth, connection: 'open' }))
+beforeEach(() => {
+  mockMode.mockReturnValue('inline')
+  useSennit.setState({ ...initialState, health: okHealth, connection: 'open' })
+})
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -105,6 +112,92 @@ describe('App', () => {
     useSennit.setState({ health: { ...okHealth, store: { path: 'C:/x', writable: false } } })
     render(<App />)
     expect(screen.getByRole('alert').textContent).toContain('C:/x')
+  })
+})
+
+describe('App with the subagent panel open in the middle range', () => {
+  const summary = (): SessionSummary => ({
+    id: 's1', projectId: 'p', title: 'My session', cwd: '/a', model: 'opus', permissionMode: 'default',
+    createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, liveTasks: [],
+  })
+  const agents: NormalizedEvent[] = [{ type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } }]
+  const envelopes: EventEnvelope[] = agents.map((event, i) => ({ seq: i + 1, at: 't', event }))
+  const decision = (id: string): Decision => ({
+    id, sessionId: 's1', createdAt: new Date().toISOString(), kind: 'permission', toolName: 'Bash', input: { command: `echo ${id}` },
+  })
+  const open = (decisions: Decision[], mode: 'middle' | 'wide' | 'inline' = 'middle') => {
+    mockMode.mockReturnValue(mode)
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', events: { s1: envelopes }, decisions, agentPanel: { sessionId: 's1' } })
+    return render(<App />)
+  }
+  // By selector: Testing Library gives a hidden element no accessible name, so it can't be found by role and name.
+  const needsYou = () => document.querySelector<HTMLElement>('aside[aria-label="Needs you"]')!
+  const tab = () => screen.queryByRole('button', { name: /^Needs you, / })
+  const layout = () => needsYou().parentElement!
+
+  it('in the middle range the open panel swaps Needs you for a tab', async () => {
+    open([decision('d1'), decision('d2')])
+    expect(needsYou().hidden).toBe(true)
+    expect(layout().getAttribute('data-agents-open')).toBe('true')
+    const button = screen.getByRole('button', { name: 'Needs you, 2 waiting' })
+    expect(button.getAttribute('data-waiting')).toBe('true')
+    await userEvent.click(button)
+    expect(useSennit.getState().agentPanel).toBeNull()
+    expect(needsYou().hidden).toBe(false)
+    expect(screen.getByRole('complementary', { name: 'Needs you' })).toBe(needsYou())
+    expect(layout().getAttribute('data-agents-open')).toBe('false')
+    expect(tab()).toBeNull()
+  })
+
+  it('Esc on the tab closes the panel', async () => {
+    open([])
+    tab()!.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(useSennit.getState().agentPanel).toBeNull()
+    expect(needsYou().hidden).toBe(false)
+  })
+
+  it('the tab shows 0 in the muted style, and a decision arriving only updates the count', () => {
+    open([])
+    expect(tab()!.getAttribute('aria-label')).toBe('Needs you, 0 waiting')
+    expect(tab()!.getAttribute('data-waiting')).toBe('false')
+    act(() => useSennit.setState({ decisions: [decision('d1')] }))
+    expect(tab()!.getAttribute('aria-label')).toBe('Needs you, 1 waiting')
+    expect(tab()!.getAttribute('data-waiting')).toBe('true')
+    expect(useSennit.getState().agentPanel).toEqual({ sessionId: 's1' })
+    expect(needsYou().hidden).toBe(true)
+  })
+
+  it('keeps a half-typed note in Needs you through an open and close of the panel', async () => {
+    mockMode.mockReturnValue('middle')
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', events: { s1: envelopes }, decisions: [decision('d1')] })
+    render(<App />)
+    const note = () => needsYou().querySelector<HTMLInputElement>('input[aria-label="Note for Claude (optional)"]')!
+    await userEvent.type(note(), 'half typed')
+    act(() => useSennit.setState({ agentPanel: { sessionId: 's1' } }))
+    expect(needsYou().hidden).toBe(true)
+    await userEvent.click(tab()!)
+    expect(needsYou().hidden).toBe(false)
+    expect(note().value).toBe('half typed')
+  })
+
+  it.each(['wide', 'inline'] as const)('closes the panel when the window leaves the middle range for %s', (mode) => {
+    const { rerender } = open([decision('d1')])
+    expect(tab()).not.toBeNull()
+    mockMode.mockReturnValue(mode)
+    rerender(<App />)
+    expect(useSennit.getState().agentPanel).toBeNull()
+    expect(needsYou().hidden).toBe(false)
+    expect(tab()).toBeNull()
+  })
+
+  it.each(['wide', 'inline'] as const)('in %s mode shows no tab and keeps Needs you and the grid as they are', (mode) => {
+    mockMode.mockReturnValue(mode)
+    useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', events: { s1: envelopes }, decisions: [decision('d1')] })
+    render(<App />)
+    expect(tab()).toBeNull()
+    expect(needsYou().hidden).toBe(false)
+    expect(layout().getAttribute('data-agents-open')).toBe('false')
   })
 })
 

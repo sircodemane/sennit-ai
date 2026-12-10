@@ -8,10 +8,17 @@
 
 /* Three regions, no borders between them: the tinted rail and inbox separate themselves. */
 .layout {
+  /* Needs you's column while the subagent panel has its place (middle widths): just the tab. */
+  --needs-tab-width: 32px;
+
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--inbox-width);
+}
+
+.layout[data-agents-open='true'] {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--needs-tab-width);
 }
 
 /* Takes the middle grid cell as the conversation did; its child fills it. */
