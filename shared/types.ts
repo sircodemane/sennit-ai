@@ -42,13 +42,20 @@ export type EventEnvelope = { seq: number; at: string; event: NormalizedEvent }
 
 export type GateAction = 'allow' | 'ask' | 'block'
 export type GateRule = { id: string; tool: string; pattern?: string; action: GateAction; reason?: string }
-export type GateVerdict = { action: GateAction; rule?: GateRule; unclear?: boolean }
+/**
+ * `rule` is the rule that matched. An unclear ask (Sennit couldn't fully read the command) names no rule;
+ * `candidates` then lists the rules it might hit, left out when nothing about the command could be read.
+ */
+export type GateVerdict = { action: GateAction; rule?: GateRule; unclear?: boolean; candidates?: GateRule[] }
 
 export type DecisionKind = 'permission' | 'gate' | 'question' | 'plan' | 'other'
 export type Decision = {
   id: string; sessionId: string; createdAt: string; kind: DecisionKind
   toolName: string; input: Record<string, unknown>; reason?: string
   gateRule?: GateRule
+  /** A gate asked because it couldn't fully read the command; `gateCandidates` are the rules it might hit. */
+  gateUnclear?: true
+  gateCandidates?: GateRule[]
   /** Set when a workflow session raised this decision. */
   origin?: SessionWorkflowTag
   suggestions?: unknown[]          // Claude's permission_suggestions, returned unchanged

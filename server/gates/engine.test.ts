@@ -143,6 +143,20 @@ describe('isShellRuleTool', () => {
   });
 });
 
+describe('an unclear ask names no single rule', () => {
+  it('an opaque command asks without naming any rule', () => {
+    const v = evaluateGate({ toolName: 'PowerShell', toolInput: { command: '& $tool push' } }, starter);
+    expect(v).toEqual({ action: 'ask', unclear: true });
+  });
+  it('dynamic arguments list the rules for that program as candidates', () => {
+    const rules = [...starter, r('shell', 'ask', 'npm publish')];
+    expect(bash('X=push; git $X', rules)).toEqual({ action: 'ask', unclear: true, candidates: starter });
+  });
+  it('a clear match still wins and names its rule', () => {
+    expect(bash('X=push; git $X; git merge main', starter)).toEqual({ action: 'ask', rule: starter[1] });
+  });
+});
+
 describe('PowerShell status strings', () => {
   it('an agent command ending in "exit=$LASTEXITCODE" is allowed under the starter rules', () => {
     const command =

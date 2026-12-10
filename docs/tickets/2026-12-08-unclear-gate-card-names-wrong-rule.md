@@ -1,8 +1,9 @@
 ---
 title: A gate card for a command Sennit couldn't read names an unrelated rule
 type: bug
-status: open
+status: done
 found: 2026-12-08, gate cards during the SQLite store branch
+closed: 2026-12-09, fix(gates): an unclear gate card says so and names no single rule
 ---
 
 ## What happens

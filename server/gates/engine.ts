@@ -139,6 +139,7 @@ export function evaluateGate(call: { toolName: string; toolInput: unknown }, rul
     typeof call.toolInput === 'object' && call.toolInput !== null ? (call.toolInput as Record<string, unknown>) : {};
   const parsed = shell ? split(call.toolName, input.command) : null;
   let best: Candidate | null = null;
+  const unclear: GateRule[] = []; // rules the command might hit; each one only asks
   for (const rule of rules) {
     if (!toolMatches(rule.tool, call.toolName)) continue;
     let cand: Candidate | null;
@@ -146,14 +147,12 @@ export function evaluateGate(call: { toolName: string; toolInput: unknown }, rul
     else if (parsed) cand = shellCandidate(rule, parsed, input.command);
     else continue; // a pattern on a non-shell tool is ignored
     if (!cand) continue;
-    if (
-      !best ||
-      ACTION_RANK[cand.action] > ACTION_RANK[best.action] ||
-      (cand.action === best.action && best.unclear && !cand.unclear)
-    ) {
-      best = cand;
-    }
+    if (cand.unclear) unclear.push(rule);
+    else if (!best || ACTION_RANK[cand.action] > ACTION_RANK[best.action]) best = cand;
   }
-  if (!best) return { action: 'allow' };
-  return best.unclear ? { action: best.action, rule: best.rule, unclear: true } : { action: best.action, rule: best.rule };
+  // A rule that really matched wins over an unclear ask of the same or lower rank.
+  if (best && (unclear.length === 0 || ACTION_RANK[best.action] >= ACTION_RANK.ask)) return { action: best.action, rule: best.rule };
+  if (unclear.length === 0) return { action: 'allow' };
+  // No rule really matched. When nothing could be read, none is named; otherwise the ones it might hit are.
+  return parsed?.unclear === 'opaque' ? { action: 'ask', unclear: true } : { action: 'ask', unclear: true, candidates: unclear };
 }

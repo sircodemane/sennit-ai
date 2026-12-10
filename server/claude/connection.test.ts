@@ -238,6 +238,25 @@ describe('startClaude', () => {
       .toBe('Sennit gate: Bash. Sennit could not read this command with confidence.')
   })
 
+  it('an unclear ask with candidates: the reason lists them and the gate card says it is unclear', async () => {
+    const reset: GateRule = { id: 'r3', tool: 'shell', pattern: 'git reset --hard', action: 'ask' }
+    const s = await start('gate.json', { gate: () => ({ action: 'ask', unclear: true, candidates: [PUSH_RULE, reset] }) })
+    expect((await s.replyTo(1)).response.hookSpecificOutput.permissionDecisionReason)
+      .toBe('Sennit gate: Bash. Sennit could not read this command with confidence. It may run something these gates ask about: git push, git reset --hard.')
+    const d = await s.opened()
+    expect(d).toMatchObject({ kind: 'gate', gateUnclear: true, gateCandidates: [PUSH_RULE, reset] })
+    expect(d.gateRule).toBeUndefined()
+  })
+
+  it('an unclear ask without candidates is still a gate card, marked unclear', async () => {
+    const s = await start('gate.json', { gate: () => ({ action: 'ask', unclear: true }) })
+    expect((await s.replyTo(1)).response.hookSpecificOutput.permissionDecisionReason)
+      .toBe('Sennit gate: Bash. Sennit could not read this command with confidence.')
+    const d = await s.opened()
+    expect(d).toMatchObject({ kind: 'gate', gateUnclear: true })
+    expect(d.gateCandidates).toBeUndefined()
+  })
+
   it('a throwing gate asks instead and warns', async () => {
     const s = await start('gate.json', { gate: () => { throw new Error('rules corrupt') } })
     expect((await s.replyTo(1)).response.hookSpecificOutput).toEqual({

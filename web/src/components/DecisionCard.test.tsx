@@ -72,6 +72,30 @@ describe('DecisionCard', () => {
     expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull()
   })
 
+  describe('an unclear gate', () => {
+    const push = { id: 'r1', tool: 'shell', pattern: 'git push', action: 'ask' as const }
+    const reset = { id: 'r2', tool: 'shell', pattern: 'git reset --hard', action: 'ask' as const }
+
+    it('with candidates of one program: names the program and lists what it may run', () => {
+      open(decision({ kind: 'gate', gateUnclear: true, gateCandidates: [push, reset], input: { command: 'git $X' } }))
+      expect(screen.getByText("Sennit couldn't fully read this git command")).toBeTruthy()
+      expect(screen.getByText('It may run something your gates ask about: git push, git reset --hard')).toBeTruthy()
+      expect(screen.queryByText(/Ask before/)).toBeNull()
+      expect(screen.queryByText(/Your gate:/)).toBeNull()
+    })
+
+    it('without candidates: names no rule', () => {
+      open(decision({ kind: 'gate', gateUnclear: true, input: { command: '& $tool push' } }))
+      expect(screen.getByText("Sennit couldn't fully read this command")).toBeTruthy()
+      expect(screen.queryByText(/Ask before|Your gate:|may run/)).toBeNull()
+    })
+
+    it('compact: says it is unclear in the note line', () => {
+      open(decision({ kind: 'gate', gateUnclear: true, gateCandidates: [push], input: { command: 'git $X' } }), true)
+      expect(screen.getByText("Sennit couldn't fully read this git command. It may run something your gates ask about: git push")).toBeTruthy()
+    })
+  })
+
   it('question: multi-select joins labels, single choice, and requires every answer', async () => {
     open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }))
     const submit = screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement

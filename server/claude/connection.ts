@@ -84,6 +84,8 @@ const GATE_HOOKS = { PreToolUse: GATE_HOOK, PreSkillShellCommand: GATE_HOOK }
 const SKILL_EVENT = 'PreSkillShellCommand'
 const UNCLEAR = 'Sennit could not read this command with confidence.'
 const ACTION_RANK: Record<string, number> = { allow: 0, ask: 1, block: 2 }
+/** What a gate asked about, kept until Claude's permission prompt for that call turns it into a gate card. */
+type GateAsk = { rule?: GateRule; unclear?: true; candidates?: GateRule[] }
 const DEFAULT_DENY = 'The user denied this in Sennit.'
 const DENY_WITH_NOTE = 'The user denied this in Sennit, with this note:'
 const STDERR_TAIL_CHARS = 2048
@@ -215,7 +217,7 @@ class Connection implements ClaudeConnection {
   private readonly pending = new Map<string, Pending>()
   private readonly decisions = new Map<string, OpenDecision>()
   private readonly decisionByRequest = new Map<string, string>()
-  private readonly gateAsks = new Map<string, GateRule | undefined>() // tool_use_id -> rule that asked
+  private readonly gateAsks = new Map<string, GateAsk>() // tool_use_id -> what the gate asked about
   private startup: { resolve(): void; reject(e: Error): void; timer: NodeJS.Timeout | undefined } | undefined
   private initRequestId: string | undefined
   private held: NormalizedEvent[] = [] // events from before session.ready
@@ -605,6 +607,8 @@ class Connection implements ClaudeConnection {
     const rule = verdict?.rule
     const label = rule ? (rule.pattern ? `${rule.tool} ${rule.pattern}` : rule.tool) : toolName || 'shell'
     const unclear = verdict?.unclear === true
+    const candidates = unclear && verdict?.candidates?.length ? verdict.candidates : undefined
+    const mayRun = candidates ? ` It may run something these gates ask about: ${candidates.map((r) => r.pattern || r.tool).join(', ')}.` : ''
     if (failure === undefined && verdict?.action === 'allow') return {}
     if (failure === undefined && verdict?.action === 'block') {
       return this.gateDeny(eventName, rule?.reason ?? `Blocked by your Sennit gate "${label}". Do not retry; ask the user.${unclear ? ` ${UNCLEAR}` : ''}`, skill ? input : undefined)
@@ -613,13 +617,14 @@ class Connection implements ClaudeConnection {
       // Only a rule with the same tool and pattern replaces a gate; a narrower allow loses to it (strictest wins).
       const fix = rule ? " To run it, set that rule to allow, either in your gates or with a project rule of the same tool and pattern. A narrower allow rule won't override it." : ''
       const reason = `Sennit gate: '${label}' needs approval; skill commands can't be approved interactively.${fix}`
-      return this.gateDeny(eventName, unclear || !rule ? `${reason} ${UNCLEAR}` : reason, input)
+      return this.gateDeny(eventName, unclear || !rule ? `${reason} ${UNCLEAR}${mayRun}` : reason, input)
     }
-    return this.gateAsk(eventName, toolUseId, rule, failure ?? `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}` : ''}`)
+    const ask: GateAsk = failure !== undefined ? {} : { ...(rule ? { rule } : {}), ...(unclear ? { unclear: true as const } : {}), ...(candidates ? { candidates } : {}) }
+    return this.gateAsk(eventName, toolUseId, ask, failure ?? `Sennit gate: ${label}${unclear ? `. ${UNCLEAR}${mayRun}` : ''}`)
   }
 
-  private gateAsk(eventName: string, toolUseId: string, rule: GateRule | undefined, reason: string): Obj {
-    if (toolUseId) this.gateAsks.set(toolUseId, rule)
+  private gateAsk(eventName: string, toolUseId: string, ask: GateAsk, reason: string): Obj {
+    if (toolUseId) this.gateAsks.set(toolUseId, ask)
     return { hookSpecificOutput: { hookEventName: eventName, permissionDecision: 'ask', permissionDecisionReason: reason } }
   }
 
@@ -638,11 +643,15 @@ class Connection implements ClaudeConnection {
     const toolName = str(req.tool_name) ? req.tool_name : ''
     const toolUseId = str(req.tool_use_id) ? req.tool_use_id : undefined
     const gated = toolUseId !== undefined && this.gateAsks.has(toolUseId)
-    const gateRule = toolUseId !== undefined ? this.gateAsks.get(toolUseId) : undefined
+    const ask = toolUseId !== undefined ? this.gateAsks.get(toolUseId) : undefined
     if (toolUseId !== undefined) this.gateAsks.delete(toolUseId)
     const kind: DecisionKind = toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : gated ? 'gate' : 'permission'
     const decision = this.newDecision(kind, toolName, isObj(req.input) ? req.input : {}, req.decision_reason)
-    if (kind === 'gate' && gateRule) decision.gateRule = gateRule
+    if (kind === 'gate' && ask) {
+      if (ask.rule) decision.gateRule = ask.rule
+      if (ask.unclear) decision.gateUnclear = true
+      if (ask.candidates) decision.gateCandidates = ask.candidates
+    }
     const suggestions = Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0 && req.suppress_always_allow_rule !== true
       ? req.permission_suggestions as unknown[]
       : undefined

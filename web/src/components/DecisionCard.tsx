@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { Decision, DecisionAnswer } from '../../../shared/types.ts'
+import type { Decision, DecisionAnswer, GateRule } from '../../../shared/types.ts'
 import { ApiError, errorMessage, post } from '../api.ts'
 import { originLine } from '../featureLabels.ts'
 import { selectSession } from '../sessionActions.ts'
@@ -228,6 +228,18 @@ function DenyBox({ id, busy, label, placeholder }: { id: string; busy: boolean; 
   )
 }
 
+/**
+ * Wording for a gate that asked because it couldn't fully read the command. It never says a rule matched:
+ * it names the program when every rule it might hit is for the same one, and lists those rules.
+ */
+function unclearGate(candidates: GateRule[]): { title: string; mayRun?: string } {
+  const programs = new Set(candidates.map((r) => (r.pattern ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? ''))
+  const program = programs.size === 1 ? [...programs][0] : ''
+  const title = `Sennit couldn't fully read this ${program ? `${program} ` : ''}command`
+  if (candidates.length === 0) return { title }
+  return { title, mayRun: `It may run something your gates ask about: ${candidates.map((r) => r.pattern || r.tool).join(', ')}` }
+}
+
 function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; compact: boolean }) {
   const id = decision.id
   switch (decision.kind) {
@@ -235,11 +247,20 @@ function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; 
     case 'gate': {
       const summary = actionSummary(decision.toolName, decision.input)
       const gateRule = decision.kind === 'gate' ? decision.gateRule : undefined
-      const gateLine = gateRule && (
-        <div className={styles.note}>
-          Your gate: {gateRule.tool}
-          {gateRule.pattern ? ` ${gateRule.pattern}` : ''}
-        </div>
+      const unclear = decision.kind === 'gate' && decision.gateUnclear === true ? unclearGate(decision.gateCandidates ?? []) : undefined
+      const gateLine = unclear ? (
+        compact ? (
+          <div className={styles.note}>{unclear.mayRun ? `${unclear.title}. ${unclear.mayRun}` : unclear.title}</div>
+        ) : (
+          unclear.mayRun && <div className={styles.note}>{unclear.mayRun}</div>
+        )
+      ) : (
+        gateRule && (
+          <div className={styles.note}>
+            Your gate: {gateRule.tool}
+            {gateRule.pattern ? ` ${gateRule.pattern}` : ''}
+          </div>
+        )
       )
       if (compact) {
         // One row: the command in bold, the buttons on the right.
@@ -264,7 +285,9 @@ function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; 
       }
       return (
         <>
-          <div className={styles.kind}>{gateRule ? `Ask before ${gateRule.pattern || gateRule.tool}` : `Allow ${decision.toolName}?`}</div>
+          <div className={styles.kind}>
+            {unclear ? unclear.title : gateRule ? `Ask before ${gateRule.pattern || gateRule.tool}` : `Allow ${decision.toolName}?`}
+          </div>
           {summary !== '' && <div className={styles.code}>{summary}</div>}
           <Reason decision={decision} />
           {gateLine}
