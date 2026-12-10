@@ -32,6 +32,14 @@ export function Item({ item }: { item: TimelineItem }) {
       )
     case 'action':
       return <ActionRow item={item} />
+    case 'run':
+      return (
+        <>
+          {item.actions.map((a) => (
+            <ActionRow item={a} key={a.id} />
+          ))}
+        </>
+      )
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
     case 'skill':

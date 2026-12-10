@@ -34,6 +34,8 @@ export type TimelineItem =
       agentLabel?: string
     }
   | { kind: 'turn'; ok: boolean; error?: string; durationMs?: number; stopped?: true }
+  /** Two or more adjacent plain tool calls folded into one row. */
+  | { kind: 'run'; id: string; actions: ActionItem[] }
 
 export type UserItem = Extract<TimelineItem, { kind: 'user' }>
 export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
@@ -283,3 +285,50 @@ export function agentInfo(item: ActionItem): AgentInfo {
 }
 
 export { actionSummary }
+
+const isPlainCall = (item: TimelineItem): item is ActionItem => item.kind === 'action' && item.result?.ok !== false && !isAgent(item)
+
+/** Folds runs of 2+ adjacent plain tool calls into one 'run' item, at every depth. Pure: returns copies. */
+export function foldRuns(items: TimelineItem[]): TimelineItem[] {
+  const out: TimelineItem[] = []
+  let run: ActionItem[] = []
+  const flush = () => {
+    if (run.length >= 2) out.push({ kind: 'run', id: run[0]!.id, actions: run })
+    else out.push(...run)
+    run = []
+  }
+  for (const item of items) {
+    const next = item.kind === 'action' ? { ...item, children: foldRuns(item.children) } : item
+    if (next.kind === 'action' && isPlainCall(next)) run.push(next)
+    else {
+      flush()
+      out.push(next)
+    }
+  }
+  flush()
+  return out
+}
+
+const RUN_VERBS: Record<string, [verb: string, noun: string]> = {
+  Read: ['read', 'file'],
+  Grep: ['searched', 'time'],
+  Glob: ['searched', 'time'],
+  Bash: ['ran', 'command'],
+  PowerShell: ['ran', 'command'],
+  Edit: ['edited', 'file'],
+  Write: ['edited', 'file'],
+  NotebookEdit: ['edited', 'file'],
+}
+
+/** 'Read 2 files, searched 1 time': counts per verb, in order of first appearance. */
+export function runSummary(actions: ActionItem[]): string {
+  const groups = new Map<string, { verb: string; noun: string; n: number }>()
+  for (const a of actions) {
+    const [verb, noun] = RUN_VERBS[a.name] ?? [`used ${a.name}`, 'time']
+    const g = groups.get(verb) ?? { verb, noun, n: 0 }
+    g.n++
+    groups.set(verb, g)
+  }
+  const text = [...groups.values()].map((g) => `${g.verb} ${g.n} ${g.noun}${g.n === 1 ? '' : 's'}`).join(', ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}

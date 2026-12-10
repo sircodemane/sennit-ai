@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
-import { actionSummary, agentInfo, buildTimeline, isAgent, splitUpNext } from './timeline.ts'
+import type { TimelineItem } from './timeline.ts'
+import { actionSummary, agentInfo, buildTimeline, foldRuns, isAgent, runSummary, splitUpNext } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -296,5 +297,55 @@ describe('agents', () => {
       expect(d?.kind).toBe('decision')
       expect(d).not.toHaveProperty('agentLabel')
     }
+  })
+})
+
+describe('foldRuns', () => {
+  type Act = Extract<TimelineItem, { kind: 'action' }>
+  const act = (id: string, name: string, over: Partial<Act> = {}): Act => ({ kind: 'action', id, name, input: {}, children: [], ...over })
+  const failed = (id: string) => act(id, 'Read', { result: { ok: false, content: '' } })
+  const kinds = (items: TimelineItem[]) => items.map((i) => (i.kind === 'run' ? `run${i.actions.length}` : i.kind === 'action' ? i.id : i.kind))
+
+  it('folds Read, Read, Grep into one run', () => {
+    const out = foldRuns([act('a', 'Read'), act('b', 'Read'), act('c', 'Grep')])
+    expect(out).toHaveLength(1)
+    const run = out[0]!
+    if (run.kind !== 'run') throw new Error('expected run')
+    expect(run.actions).toHaveLength(3)
+    expect(run.id).toBe('a')
+    expect(runSummary(run.actions)).toBe('Read 2 files, searched 1 time')
+  })
+
+  it('leaves a single call alone', () => {
+    expect(kinds(foldRuns([act('a', 'Read')]))).toEqual(['a'])
+  })
+
+  it('a failed call ends a run', () => {
+    expect(kinds(foldRuns([act('a', 'Read'), failed('f'), act('b', 'Read'), act('c', 'Read')]))).toEqual(['a', 'f', 'run2'])
+  })
+
+  it('never makes a run of one', () => {
+    expect(kinds(foldRuns([act('a', 'Read'), failed('f'), act('b', 'Read')]))).toEqual(['a', 'f', 'b'])
+  })
+
+  it('keeps an agent out of runs', () => {
+    expect(kinds(foldRuns([act('a', 'Read'), act('g', 'Agent'), act('b', 'Read'), act('c', 'Read')]))).toEqual(['a', 'g', 'run2'])
+  })
+
+  it('text ends a run', () => {
+    expect(kinds(foldRuns([act('a', 'Read'), { kind: 'text', id: 't', text: 'hi' }, act('b', 'Read')]))).toEqual(['a', 'text', 'b'])
+  })
+
+  it('folds an agent\x27s children without touching the input', () => {
+    const agent = act('g', 'Agent', { children: [act('a', 'Read'), act('b', 'Read')] })
+    const out = foldRuns([agent])
+    const folded = out[0] as Act
+    expect(kinds(folded.children)).toEqual(['run2'])
+    expect(agent.children.length).toBe(2)
+    expect(agent.children[0]!.kind).toBe('action')
+  })
+
+  it('summarises other tools and capitalises the first letter', () => {
+    expect(runSummary([act('a', 'Bash'), act('b', 'Edit'), act('c', 'Bash'), act('d', 'WebFetch')])).toBe('Ran 2 commands, edited 1 file, used WebFetch 1 time')
   })
 })
