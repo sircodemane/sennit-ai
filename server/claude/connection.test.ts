@@ -132,7 +132,7 @@ describe('startClaude', () => {
     const gateHook = [{ hookCallbackIds: ['gate'], timeout: 30, onFailure: 'block' }]
     expect(t[1]).toMatchObject({
       type: 'control_request',
-      request: { subtype: 'initialize', hooks: { PreToolUse: gateHook, PreSkillShellCommand: gateHook } },
+      request: { subtype: 'initialize', perTaskStopAffordance: true, hooks: { PreToolUse: gateHook, PreSkillShellCommand: gateHook } },
     })
     expect(s.events.find((e) => e.type === 'session.ready')).toEqual({
       type: 'session.ready', claudeSessionId: '', cliVersion: '2.1.337', account: { email: 'test@example.invalid' }, models: [],

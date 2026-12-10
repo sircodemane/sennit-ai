@@ -10,6 +10,8 @@ export type NoticeLevel = 'info' | 'notice' | 'suggestion' | 'warning' | 'error'
 export type AccountInfo = { email?: string; organization?: string; subscriptionType?: string }
 export type ModelInfo = { value: string; displayName: string; description?: string; supportedEffortLevels?: string[] }
 
+export type BackgroundTask = { id: string; description: string; kind?: string; subagentType?: string; parentTaskId?: string; ambient?: true }
+
 export type NormalizedEvent =
   | { type: 'session.ready'; claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
   | { type: 'session.info'; claudeSessionId: string; model: string; permissionMode: string; cwd: string }
@@ -20,8 +22,9 @@ export type NormalizedEvent =
   | { type: 'assistant.thinking'; id: string; text: string; parentToolUseId?: string }
   | { type: 'tool.call'; id: string; name: string; input: unknown; parentToolUseId?: string }
   | { type: 'tool.result'; id: string; ok: boolean; content: string; truncated?: boolean }
-  | { type: 'task'; taskId: string; toolUseId?: string; kind: string; status: string; description?: string; summary?: string }
-  | { type: 'background'; tasks: { id: string; description: string }[] }
+  | { type: 'task'; taskId: string; toolUseId?: string; kind?: string; status: string; description?: string; summary?: string }
+  | { type: 'background'; tasks: BackgroundTask[] }
+  | { type: 'tasks.cleared' }
   | { type: 'decision.open'; decision: Decision }
   | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }

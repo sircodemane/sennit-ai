@@ -285,7 +285,7 @@ class Connection implements ClaudeConnection {
       const timer = setTimeout(() => this.failStartup('exited', () => `Claude did not finish start-up within ${ms / 1000} s`), ms)
       this.startup = { resolve, reject, timer }
       this.initRequestId = `sennit-${++this.reqN}`
-      this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', hooks: GATE_HOOKS, ...(this.deps.tools ? { sdkMcpServers: [SENNIT_SERVER] } : {}) } })
+      this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', perTaskStopAffordance: true, hooks: GATE_HOOKS, ...(this.deps.tools ? { sdkMcpServers: [SENNIT_SERVER] } : {}) } })
     })
   }
 

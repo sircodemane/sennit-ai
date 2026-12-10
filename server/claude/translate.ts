@@ -1,4 +1,4 @@
-import type { NormalizedEvent, NoticeLevel } from '../../shared/types.ts'
+import type { BackgroundTask, NormalizedEvent, NoticeLevel } from '../../shared/types.ts'
 import { SKILL_TEXT_PREFIX } from '../../shared/tools.ts'
 import { sanitizeText, stripAnsi } from './sanitize.ts'
 
@@ -97,7 +97,8 @@ function translateUser(f: Frame): Event[] {
 
 function translateTask(f: Frame, status: unknown, extra: { description?: unknown; summary?: unknown }): Event[] {
   if (!str(f.task_id) || !str(status)) return []
-  const ev: Extract<Event, { type: 'task' }> = { type: 'task', taskId: f.task_id, kind: str(f.task_type) ? f.task_type : 'agent', status }
+  const ev: Extract<Event, { type: 'task' }> = { type: 'task', taskId: f.task_id, status }
+  if (str(f.task_type)) ev.kind = f.task_type
   if (str(f.tool_use_id)) ev.toolUseId = f.tool_use_id
   if (str(extra.description)) ev.description = sanitizeText(extra.description)
   if (str(extra.summary)) ev.summary = sanitizeText(extra.summary)
@@ -119,7 +120,14 @@ function translateSystem(f: Frame): Event[] {
       if (!Array.isArray(f.tasks)) return []
       return [{
         type: 'background',
-        tasks: f.tasks.filter((t: unknown) => isObj(t) && str(t.task_id)).map((t: Frame) => ({ id: t.task_id, description: sanitizeText(str(t.description) ? t.description : '') })),
+        tasks: f.tasks.filter((t: unknown) => isObj(t) && str(t.task_id)).map((t: Frame): BackgroundTask => {
+          const task: BackgroundTask = { id: t.task_id, description: sanitizeText(str(t.description) ? t.description : '') }
+          if (str(t.task_type)) task.kind = t.task_type
+          if (str(t.subagent_type)) task.subagentType = t.subagent_type
+          if (str(t.parent_task_id)) task.parentTaskId = t.parent_task_id
+          if (t.ambient === true) task.ambient = true
+          return task
+        }),
       }]
     case 'notification':
       if (!str(f.text)) return []

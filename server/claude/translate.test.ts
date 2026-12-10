@@ -76,11 +76,37 @@ describe('translateFrame', () => {
     expect(translateFrame({ type: 'system', subtype: 'task_started', task_id: 'k', tool_use_id: 'tu', task_type: 'bash', description: 'd' }))
       .toEqual([{ type: 'task', taskId: 'k', toolUseId: 'tu', kind: 'bash', status: 'started', description: 'd' }])
     expect(translateFrame({ type: 'system', subtype: 'task_progress', task_id: 'k', description: 'd2' }))
-      .toEqual([{ type: 'task', taskId: 'k', kind: 'agent', status: 'progress', description: 'd2' }])
+      .toEqual([{ type: 'task', taskId: 'k', status: 'progress', description: 'd2' }])
     expect(translateFrame({ type: 'system', subtype: 'task_updated', task_id: 'k', patch: { status: 'completed', end_time: 5 } }))
-      .toEqual([{ type: 'task', taskId: 'k', kind: 'agent', status: 'completed' }])
+      .toEqual([{ type: 'task', taskId: 'k', status: 'completed' }])
     expect(translateFrame({ type: 'system', subtype: 'task_notification', task_id: 'k', tool_use_id: 'tu', status: 'completed', summary: 's', output_file: 'f' }))
-      .toEqual([{ type: 'task', taskId: 'k', toolUseId: 'tu', kind: 'agent', status: 'completed', summary: 's' }])
+      .toEqual([{ type: 'task', taskId: 'k', toolUseId: 'tu', status: 'completed', summary: 's' }])
+  })
+  it('task_notification without task_type has no kind', () => {
+    const [ev] = translateFrame({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed', summary: 'ok', output_file: 'f' })
+    expect(ev).not.toHaveProperty('kind')
+    expect(translateFrame({ type: 'system', subtype: 'task_started', task_id: 'b1', task_type: 'local_bash', description: 'd' }))
+      .toEqual([{ type: 'task', taskId: 'b1', kind: 'local_bash', status: 'started', description: 'd' }])
+  })
+  it('background_tasks_changed keeps kind, subagent type, parent and ambient', () => {
+    const frame = {
+      type: 'system', subtype: 'background_tasks_changed',
+      tasks: [
+        { task_id: 'b1', task_type: 'local_bash', description: 'npm run dev' },
+        { task_id: 'w1', task_type: 'monitor_mcp', description: 'watch', ambient: true },
+        { task_id: 'a2', task_type: 'local_agent', subagent_type: 'general-purpose', parent_task_id: 'a1', description: 'x' },
+      ],
+    }
+    const [ev] = translateFrame(frame)
+    expect(ev).toEqual({
+      type: 'background',
+      tasks: [
+        { id: 'b1', description: 'npm run dev', kind: 'local_bash' },
+        { id: 'w1', description: 'watch', kind: 'monitor_mcp', ambient: true },
+        { id: 'a2', description: 'x', kind: 'local_agent', subagentType: 'general-purpose', parentTaskId: 'a1' },
+      ],
+    })
+    expect(Object.keys((ev as { tasks: object[] }).tasks[0])).toEqual(['id', 'description', 'kind'])
   })
   it('background_tasks_changed -> background', () => {
     expect(translateFrame({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a', description: 'x', other: 1 }] }))
