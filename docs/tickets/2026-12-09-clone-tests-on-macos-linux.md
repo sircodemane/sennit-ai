@@ -15,3 +15,8 @@ found: 2026-12-08, final review of the clone-per-feature branch (moved here from
 ## Want
 
 `npm test` run once on macOS and once on Linux, with both tests passing there (not skipped). Note the machine and the result here.
+
+## Evidence
+
+- **Linux: passed.** Run 2026-12-10 on Ubuntu 26.04.1 (kernel 7.3.3) at 009c588, with Node 26.15.0 and git 2.53.0. Both tests ran and passed, neither skipped: "leaves a symlinked include writable at its source" and "removeClone leaves the checkout's shared object files as they were".
+- **macOS: still to do.** CI's macOS job (run 48624936116, git from the runner) fails the second test with `ENOENT: stat '.git/objects/maintenance.lock'`. The file walk seems to pick up a lock file that git's background maintenance creates and removes, so it looks like a test race rather than a mode change. Not reproduced on a Mac.
