@@ -148,6 +148,17 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
   // Kept here, not in the row: a task that finishes moves to another list and its open output box stays open.
   const [shown, setShown] = useState<Set<string>>(() => new Set())
   const { running, watching, finished } = tasks
+  const onlyFinished = running.length + watching.length === 0
+  // The fold opens on its own only when a row with an open box moves into it: it finished, or the fold
+  // comes back after the 'only finished' view (which shows finished rows directly).
+  const liveKey = [...running, ...watching].map((t) => t.id).join('\n')
+  const [prev, setPrev] = useState({ liveKey, onlyFinished })
+  if (prev.liveKey !== liveKey || prev.onlyFinished !== onlyFinished) {
+    const wasLive = new Set(prev.liveKey.split('\n'))
+    const foldReturns = prev.onlyFinished && !onlyFinished
+    if (finished.some((t) => shown.has(t.id) && (foldReturns || wasLive.has(t.id)))) setFinishedOpen(true)
+    setPrev({ liveKey, onlyFinished })
+  }
   if (running.length + watching.length + finished.length === 0) return null
 
   const setOpen = (value: boolean) => {
@@ -158,7 +169,6 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
     post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch(() => undefined)
   }
   const arrow = open ? '▾' : '▸'
-  const onlyFinished = running.length + watching.length === 0
   const onlyWatching = running.length === 0 && finished.length === 0
   const toggleOutput = (id: string) =>
     setShown((prev) => {

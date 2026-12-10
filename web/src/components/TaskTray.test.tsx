@@ -181,4 +181,80 @@ describe('TaskTray', () => {
     r.rerender(<TaskTray sessionId="s2" tasks={list({ running: [row('a')] })} onOpenAgent={vi.fn()} />)
     expect(screen.getByText('Stop')).toBeTruthy()
   })
+
+  describe('the Finished fold opens when a row with an open output box finishes', () => {
+    const shell = (id: string, status: TaskRow['status'] = 'running') => row(id, { description: `cmd ${id}`, status })
+    const rerender = (r: ReturnType<typeof tray>, tasks: TaskList) => r.rerender(<TaskTray sessionId="s1" tasks={tasks} onOpenAgent={vi.fn()} />)
+    const fold = () => screen.getByText('Finished (1)').closest('button')!
+
+    it('a running shell row with its output open finishes: the Finished fold opens and the box stays', async () => {
+      const r = tray(list({ running: [shell('a'), shell('b')] }))
+      fireEvent.click(screen.getByText(/running in the background/))
+      fireEvent.click(screen.getByText('cmd a'))
+      await flush()
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      await flush()
+      expect(fold().getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getByText('hello').tagName).toBe('PRE')
+    })
+
+    it('a row finishing with no box open leaves the fold closed', async () => {
+      const r = tray(list({ running: [shell('a'), shell('b')] }))
+      fireEvent.click(screen.getByText(/running in the background/))
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      await flush()
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('after the user closes the auto-opened fold, it stays closed', async () => {
+      const r = tray(list({ running: [shell('a'), shell('b')] }))
+      fireEvent.click(screen.getByText(/running in the background/))
+      fireEvent.click(screen.getByText('cmd a'))
+      await flush()
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      await flush()
+      fireEvent.click(fold())
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+      rerender(r, list({ running: [shell('b'), shell('c')], finished: [shell('a', 'completed')] }))
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('a row with its box open that finishes while the tray is closed: the fold is open when the tray opens', async () => {
+      const r = tray(list({ running: [shell('a'), shell('b')] }))
+      fireEvent.click(screen.getByText(/running in the background/))
+      fireEvent.click(screen.getByText('cmd a'))
+      await flush()
+      fireEvent.click(screen.getByText(/running in the background/))
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      await flush()
+      fireEvent.click(screen.getByText(/running in the background/))
+      await flush()
+      expect(fold().getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getByText('hello')).toBeTruthy()
+    })
+
+    it('the fold returns open after the only-finished view when a finished row has its box open', async () => {
+      const r = tray(list({ running: [shell('a')] }))
+      fireEvent.click(screen.getByText(/running in the background/))
+      fireEvent.click(screen.getByText('cmd a'))
+      await flush()
+      rerender(r, list({ finished: [shell('a', 'completed')] }))
+      await flush()
+      expect(screen.queryByText('Finished (1)')).toBeNull()
+      expect(screen.getByText('hello')).toBeTruthy()
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      await flush()
+      expect(fold().getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getByText('hello')).toBeTruthy()
+    })
+
+    it('the fold returns closed after the only-finished view when no finished row has its box open', () => {
+      const r = tray(list({ finished: [shell('a', 'completed')] }))
+      fireEvent.click(screen.getByText(/finished/))
+      rerender(r, list({ running: [shell('b')], finished: [shell('a', 'completed')] }))
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+    })
+  })
 })
