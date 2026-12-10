@@ -357,6 +357,38 @@ describe('startClaude', () => {
     expect((await s.replyTo(2)).response).toEqual({ behavior: 'deny', message: 'The user denied this in Sennit.' })
   })
 
+  describe('a permission decision names the tool call that asked', () => {
+    const openedFrom = async (requestExtra: object): Promise<Decision> => {
+      const script = `
+        const rl = require('readline').createInterface({ input: process.stdin })
+        rl.once('line', (l) => {
+          const id = JSON.parse(l).request_id
+          process.stdout.write([
+            { type: 'control_response', response: { subtype: 'success', request_id: id,
+              response: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337' } } },
+            { type: 'control_request', request_id: 'r-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: {}, ...${JSON.stringify(requestExtra)} } },
+          ].map((f) => JSON.stringify(f) + '\\n').join(''))
+        })
+        rl.on('close', () => process.exit(0))`
+      const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
+      const events: NormalizedEvent[] = []
+      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), sessionId: 's' })
+      live.push(conn)
+      return waitFor(() => {
+        const open = events.find((e) => e.type === 'decision.open')
+        return open && (open as { decision: Decision }).decision
+      }, 'decision.open')
+    }
+
+    it('carries the request tool_use_id as toolUseId', async () => {
+      expect(await openedFrom({ tool_use_id: 't' })).toMatchObject({ kind: 'permission', toolUseId: 't' })
+    })
+
+    it('has no toolUseId when the request names none', async () => {
+      expect(await openedFrom({})).not.toHaveProperty('toolUseId')
+    })
+  })
+
   it('elicitation opens an other card and always declines; unknown requests get an error', async () => {
     const s = await start('elicitation.json')
     const d = await s.opened()

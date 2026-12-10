@@ -647,6 +647,7 @@ class Connection implements ClaudeConnection {
     if (toolUseId !== undefined) this.gateAsks.delete(toolUseId)
     const kind: DecisionKind = toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : gated ? 'gate' : 'permission'
     const decision = this.newDecision(kind, toolName, isObj(req.input) ? req.input : {}, req.decision_reason)
+    if (toolUseId !== undefined) decision.toolUseId = toolUseId
     if (kind === 'gate' && ask) {
       if (ask.rule) decision.gateRule = ask.rule
       if (ask.unclear) decision.gateUnclear = true

@@ -58,6 +58,8 @@ export type Decision = {
   gateCandidates?: GateRule[]
   /** Set when a workflow session raised this decision. */
   origin?: SessionWorkflowTag
+  /** The tool call that asked, when Claude named it: ties a card to the subagent the call belongs to. */
+  toolUseId?: string
   suggestions?: unknown[]          // Claude's permission_suggestions, returned unchanged
   suggestionLabel?: string         // e.g. "saved to .claude/settings.local.json"; absent = no "always allow"
 }
