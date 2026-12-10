@@ -390,6 +390,25 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(lists.at(-1)?.event).toMatchObject({ tasks: [{ id: 'bg1' }] }) // the stale list the page used to read
   })
 
+  it('a plain interrupt leaves live tasks alone; stopTasks stops each one', async () => {
+    const h = await setup(['background-two.json'])
+    const created = await h.manager.create(h.request({ prompt: 'start two' }))
+    await waitFor(() => h.manager.get(created.id)?.liveTasks.length === 2, 'two tasks live')
+    const stops = async () => (await h.transcript(0)).filter((f) => f.request?.subtype === 'stop_task').map((f) => f.request.task_id)
+    await h.manager.interrupt(created.id)
+    expect(await stops()).toEqual([])
+    await h.manager.interrupt(created.id, { stopTasks: true })
+    expect((await stops()).sort()).toEqual(['bg1', 'bg2'])
+  })
+
+  it('clearFinishedTasks logs a tasks.cleared event', async () => {
+    const h = await setup(['background.json'])
+    const created = await h.manager.create(h.request({ prompt: 'start' }))
+    await waitFor(() => h.manager.get(created.id)?.liveTasks.length === 1, 'task live')
+    h.manager.clearFinishedTasks(created.id)
+    expect((await h.manager.events(created.id)).at(-1)?.event).toEqual({ type: 'tasks.cleared' })
+  })
+
   it('an ambient watcher is live and marked, and still keeps the session awake', async () => {
     const h = await setup(['background-ambient.json'])
     const created = await h.manager.create(h.request({ prompt: 'watch' }))

@@ -1,0 +1,55 @@
+{
+  "initialize": {
+    "hook_on_failure_supported": true,
+    "hooks_applied": true,
+    "claude_code_version": "2.1.337",
+    "account": {
+      "email": "test@example.invalid"
+    },
+    "models": []
+  },
+  "sessionId": "fake-session-background-refused",
+  "steps": [
+    {
+      "expect": "user"
+    },
+    {
+      "emit": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "running"
+      }
+    },
+    {
+      "emit": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": [
+          {
+            "task_id": "bg1",
+            "description": "npm run dev",
+            "task_type": "local_bash"
+          }
+        ]
+      }
+    },
+    {
+      "emit": {
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": "started"
+      }
+    },
+    {
+      "emit": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ],
+  "controlReplies": {
+    "get_task_output!error": "not a shell task"
+  }
+}

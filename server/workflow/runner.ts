@@ -23,7 +23,7 @@ import { allowedToolsFor, parseToolCall, toolDefs, type ToolCall } from './tools
 export type WorkflowSessions = {
   create(req: NewSessionRequest): Promise<SessionSummary>
   send(id: string, text: string, mode: SendMode): string
-  interrupt(id: string): Promise<void>
+  interrupt(id: string, opts?: { stopTasks?: boolean }): Promise<void>
   remove(id: string): Promise<void>
   get(id: string): SessionSummary | undefined
 }
@@ -535,7 +535,7 @@ export class WorkflowRunner {
   private interruptQuietly(sessionId: string): void {
     this.interrupted.add(sessionId)
     try {
-      this.deps.sessions.interrupt(sessionId).catch(() => {})
+      this.deps.sessions.interrupt(sessionId, { stopTasks: true }).catch(() => {})
     } catch {
       // ignored
     }

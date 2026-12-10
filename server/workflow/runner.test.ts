@@ -51,8 +51,10 @@ class FakeSessions implements WorkflowSessions {
     this.sent.push([id, text])
     return `m${this.sent.length}`
   }
-  async interrupt(id: string): Promise<void> {
+  interruptOpts: ({ stopTasks?: boolean } | undefined)[] = []
+  async interrupt(id: string, opts?: { stopTasks?: boolean }): Promise<void> {
     this.interrupted.push(id)
+    this.interruptOpts.push(opts)
   }
   async remove(id: string): Promise<void> {
     if (!this.all.delete(id)) throw new Error(`Unknown session: ${id}`)
@@ -376,6 +378,13 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner.observe(stoppedTurnDone('s3'))
     await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing' })
+  })
+
+  it('a workflow interrupt asks to stop background tasks too', async () => {
+    const { f } = await toImplementer()
+    await runner.act(f.id, { type: 'pause' })
+    await waitFor(() => fake.interrupted.includes('s3'), 's3 interrupted')
+    expect(fake.interruptOpts[fake.interrupted.indexOf('s3')]).toEqual({ stopTasks: true })
   })
 
   it('rejects bad tasks back to the planner with every error', async () => {

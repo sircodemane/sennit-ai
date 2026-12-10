@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, SendMode, ServerEvent, SessionSummary, Settings,
+  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, SendMode, ServerEvent, SessionSummary, Settings, TaskOutput,
 } from '../../shared/types.ts'
 import { actionSummary } from '../../shared/tools.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
@@ -17,6 +17,13 @@ import { settingsWriter } from '../store/settings.ts'
 import { InboxGone } from './inbox.ts'
 import type { Inbox } from './inbox.ts'
 import { deriveState } from './state.ts'
+
+/** There is no Claude process for this session (asleep, or never started). */
+export class NotRunning extends Error {
+  constructor() {
+    super('Claude is not running for this session')
+  }
+}
 
 export type ClaudeCommand = { command: string; prefixArgs?: string[]; env?: Record<string, string> }
 
@@ -227,9 +234,30 @@ export class SessionManager {
     await s.conn.cancelMessage(messageId)
   }
 
-  async interrupt(id: string): Promise<void> {
+  /** Stop the turn under way. With stopTasks, also every live background task, watchers included; their errors are ignored. */
+  async interrupt(id: string, opts: { stopTasks?: boolean } = {}): Promise<void> {
     const s = this.must(id)
-    if (s.conn && s.stopping !== s.conn) await s.conn.interrupt()
+    const conn = s.conn
+    if (!conn || s.stopping === conn) return
+    await conn.interrupt()
+    if (opts.stopTasks) await Promise.all(s.liveTasks.map((t) => conn.stopTask(t.id).catch(() => {})))
+  }
+
+  async stopTask(id: string, taskId: string): Promise<void> {
+    const s = this.must(id)
+    if (!s.conn || s.stopping === s.conn) throw new NotRunning()
+    await s.conn.stopTask(taskId)
+  }
+
+  async taskOutput(id: string, taskId: string): Promise<TaskOutput> {
+    const s = this.must(id)
+    if (!s.conn || s.stopping === s.conn) throw new NotRunning()
+    return s.conn.taskOutput(taskId)
+  }
+
+  /** Hide the finished tasks from the tray. Only Sennit's log knows; Claude is not told. */
+  clearFinishedTasks(id: string): void {
+    this.record(this.must(id), { type: 'tasks.cleared' })
   }
 
   markViewed(id: string): void {

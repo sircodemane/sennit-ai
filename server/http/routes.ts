@@ -11,6 +11,7 @@ import type { FolderPicker } from '../pick-folder.ts'
 import { InboxGone } from '../sessions/inbox.ts'
 import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
+import { NotRunning } from '../sessions/manager.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { parseFeatureAction } from '../workflow/actions.ts'
 import type { WorkflowRunner } from '../workflow/runner.ts'
@@ -420,6 +421,25 @@ function apiRoutes(app: App): Route[] {
     route('POST /api/sessions/:id/interrupt', async ({ params: [id] }) => {
       await app.manager.interrupt(session(id))
       return {}
+    }),
+
+    route('POST /api/sessions/:id/tasks/clear-finished', ({ params: [id] }) => {
+      app.manager.clearFinishedTasks(session(id))
+      return {}
+    }),
+
+    route('POST /api/sessions/:id/tasks/:taskId/stop', async ({ params: [id, taskId] }) => {
+      await app.manager.stopTask(session(id), taskId)
+      return {}
+    }),
+
+    route('GET /api/sessions/:id/tasks/:taskId/output', async ({ params: [id, taskId] }) => {
+      try {
+        return await app.manager.taskOutput(session(id), taskId)
+      } catch (err) {
+        if (err instanceof HttpError) throw err
+        throw new HttpError(409, err instanceof NotRunning ? "Output isn't available after Claude restarted." : 'No output for this task.')
+      }
     }),
 
     route('POST /api/sessions/:id/viewed', ({ params: [id] }) => {

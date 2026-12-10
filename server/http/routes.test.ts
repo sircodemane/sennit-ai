@@ -135,6 +135,31 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(await s.api('POST', `/api/sessions/${created.id}/interrupt`)).toMatchObject({ status: 200, body: {} })
   })
 
+  it('reads a task’s output and stops it', async () => {
+    const s = await start({ scenarios: ['background-output.json'] })
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'start')
+    await waitFor(() => s.manager.get(created.id)?.liveTasks.length === 1, 'task live')
+    expect(await s.api('GET', `/api/sessions/${created.id}/tasks/bg1/output`)).toMatchObject({ status: 200, body: { output: 'ready\n', totalBytes: 6, truncated: false } })
+    expect(await s.api('POST', `/api/sessions/${created.id}/tasks/bg1/stop`)).toMatchObject({ status: 200, body: {} })
+    expect(await s.api('POST', `/api/sessions/${created.id}/tasks/clear-finished`)).toMatchObject({ status: 200, body: {} })
+  })
+
+  it('output for a session with no Claude running is 409 with the restart text', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path) // no prompt: Claude is not started
+    expect(await s.api('GET', `/api/sessions/${created.id}/tasks/bg1/output`)).toMatchObject({ status: 409, body: { error: "Output isn't available after Claude restarted." } })
+  })
+
+  it('a refused output request is 409 "No output for this task."', async () => {
+    const s = await start({ scenarios: ['background-refused.json'] })
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'start')
+    await waitFor(() => s.manager.get(created.id)?.liveTasks.length === 1, 'task live')
+    expect(await s.api('GET', `/api/sessions/${created.id}/tasks/bg1/output`)).toMatchObject({ status: 409, body: { error: 'No output for this task.' } })
+  })
+
   it('settings: validated, saved, broadcast', async () => {
     const s = await start()
     const sse = await s.events()
@@ -339,6 +364,9 @@ describe('HTTP API', { timeout: 60_000 }, () => {
       ['POST', `/api/sessions/${missing}/send`, { text: 'hi', mode: 'next' }],
       ['POST', `/api/sessions/${missing}/cancel-message`, { messageId: 'm' }],
       ['POST', `/api/sessions/${missing}/interrupt`, undefined],
+      ['POST', `/api/sessions/${missing}/tasks/t1/stop`, undefined],
+      ['GET', `/api/sessions/${missing}/tasks/t1/output`, undefined],
+      ['POST', `/api/sessions/${missing}/tasks/clear-finished`, undefined],
       ['POST', `/api/sessions/${missing}/viewed`, undefined],
       ['POST', `/api/sessions/${missing}/rename`, { title: 't' }],
       ['POST', `/api/sessions/${missing}/delete`, undefined],
