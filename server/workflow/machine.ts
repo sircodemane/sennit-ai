@@ -227,10 +227,17 @@ function next(st: Step): void {
   begin(st, 'implementer', t.id)
 }
 
-/** Asks the runner to bring the task's upstream work into the clone; `upstream_linked` answers. */
+/**
+ * Asks the runner to bring the task's upstream work into the clone; `upstream_linked` answers.
+ * While paused the queue holds: the task waits, and Resume links it.
+ */
 function link(st: Step, t: Task): void {
-  t.status = 'implementing'
   t.ready = undefined
+  if (st.s.feature.paused) {
+    t.status = 'waiting'
+    return
+  }
+  t.status = 'implementing'
   st.s.feature.linking = t.id
   st.effects.push({ kind: 'link', taskId: t.id })
 }
