@@ -1531,6 +1531,22 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(c.state.feature.live).toBeUndefined()
     expect(c.effects).toEqual([])
   })
+  it('a paused feature is never told news: its interrupted session stays stopped', () => {
+    const paused = { ...running('s1'), feature: { ...running('s1').feature, paused: { resume: { kind: 'message' as const, sessionId: 's1' } } } }
+    const a = withAssessor(paused, 'as1')
+    expect(step(a, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report({ calls: [{ text: 'c' }], tellRunning: 'news' }) }, ctx()).effects).toEqual([])
+    const ask: ApplyCallsAsk = { id: 'k1', at: T0, kind: 'apply_calls', messageIds: [4], sessionId: 'as1', calls: [{ text: 'c' }], edits: [], tellRunning: 'news' }
+    const b = { ...paused, feature: { ...paused.feature, asks: [ask] } }
+    expect(step(b, { type: 'ask_answered', askId: 'k1', accept: true }, ctx()).effects).toEqual([])
+  })
+  it('a declined request needs you only once no other request is pending', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending(), pending({ id: 'r2', targetTitle: 'BHE' })] })])
+    const a = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'no' }, ctx())
+    expect(a.state.tasks[0].status).toBe('blocked')
+    expect(a.state.tasks[0].requested?.[0]).toMatchObject({ state: 'declined', note: 'no' })
+    const b = step(a.state, { type: 'request_answered', requestId: 'r2', accepted: false, note: 'nope' }, ctx())
+    expect(b.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'request_declined', detail: 'BHE declined "Add option": nope', retry: 'link' } })
+  })
   it('an answer for an unknown request is ignored', () => {
     const s = running('s1')
     expect(step(s, { type: 'request_answered', requestId: 'nope', accepted: true, ref: 'D/t9' }, ctx())).toMatchObject({ state: s, effects: [] })

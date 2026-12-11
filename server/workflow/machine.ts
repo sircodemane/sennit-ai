@@ -989,10 +989,14 @@ function recordCalls(st: Step, calls: { text: string; taskId?: string }[], messa
   }
 }
 
-/** Queues `text` for the live implementer or fixer, at the end of its turn, when it is still working. */
+/**
+ * Queues `text` for the live implementer or fixer, at the end of its turn, when it is still working. Never while paused:
+ * a send would wake the interrupted session.
+ */
 function tellLive(st: Step, text: string | undefined): void {
-  const live = st.s.feature.live
-  if (!text || !live?.sessionId || live.toolCalled || (live.kind !== 'implementer' && live.kind !== 'fixer')) return
+  const f = st.s.feature
+  const live = f.live
+  if (!text || f.paused || !live?.sessionId || live.toolCalled || (live.kind !== 'implementer' && live.kind !== 'fixer')) return
   st.effects.push({ kind: 'send', sessionId: live.sessionId, text: TELL_RUNNING(text), mode: 'later' })
 }
 
@@ -1049,7 +1053,7 @@ function onRequestAccepted(st: Step, requestId: string, ref: string): undefined 
   recheck(st, ['blocked', 'waiting'])
 }
 
-/** The request is marked declined; a task waiting on it (not live) needs you, and Retry runs it again. */
+/** The request is marked declined; a task waiting on it (not live, no other request pending) needs you, and Retry runs it again. */
 function onRequestDeclined(st: Step, requestId: string, note: string): undefined {
   const found = findRequest(st, requestId)
   if (!found) return // stale
@@ -1057,6 +1061,7 @@ function onRequestDeclined(st: Step, requestId: string, note: string): undefined
   r.state = 'declined'
   r.note = note
   if ((t.status !== 'blocked' && t.status !== 'waiting') || st.s.feature.live?.taskId === t.id) return
+  if (t.requested!.some((x) => x.state === 'pending')) return // it still waits on another request
   t.status = 'needs_you'
   t.ready = undefined
   t.needsYou = declinedNeed(r)
