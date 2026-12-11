@@ -118,7 +118,7 @@ export function AskCard({ feature, ask }: { feature: FeatureView; ask: Ask }) {
   return (
     <div className={cardStyles.card} data-ask-card={ask.id} data-kind={ask.kind}>
       <Top feature={feature} at={ask.at} />
-      <div className={cardStyles.kind}>{askTitle(feature, ask)}</div>
+      <div className={cardStyles.kind}>{askTitle(feature, ask, requesterName || undefined)}</div>
       {body}
       {declining ? (
         <>

@@ -1,6 +1,8 @@
 import { useId, useState } from 'react'
 import type { FeatureView, ProposedTask, TaskRequestAsk } from '../../../../shared/workflow.ts'
+import { otherName } from '../../connections.ts'
 import { useFeatureAct } from '../../featureActions.ts'
+import { useSennit } from '../../store.ts'
 import { Button } from '../../ui/Button.tsx'
 import styles from './TaskPanel.module.css'
 import { FIELDS } from './TaskEditor.tsx'
@@ -22,6 +24,9 @@ function toTask(f: Fields): ProposedTask {
 export function RequestEditor({ feature, ask, onClose }: { feature: FeatureView; ask: TaskRequestAsk; onClose: () => void }) {
   const { act, busy, error } = useFeatureAct(feature.id)
   const id = useId()
+  const requester = useSennit((s) => s.features[ask.from.featureId])
+  const projects = useSennit((s) => s.projects)
+  const requesterName = requester ? otherName(feature, requester, projects) : ask.from.title
   const [fields, setFields] = useState<Fields>(() => ({
     title: ask.task.title, now: ask.task.now, want: ask.task.want, doneWhen: ask.task.doneWhen,
     testFirst: ask.task.testFirst ?? '', areas: ask.task.areas.join('\n'),
@@ -35,7 +40,7 @@ export function RequestEditor({ feature, ask, onClose }: { feature: FeatureView;
 
   return (
     <div className={styles.section}>
-      <h3 className={styles.heading}>{`Task requested by ${ask.from.title}`}</h3>
+      <h3 className={styles.heading}>{`Task requested by ${requesterName}`}</h3>
       <p className={styles.muted}>{ask.why}</p>
       {FIELDS.map(({ field, label, rows }) => (
         <div key={field} className={styles.note}>

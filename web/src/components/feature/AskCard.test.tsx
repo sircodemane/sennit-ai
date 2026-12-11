@@ -45,6 +45,12 @@ describe('AskCard', () => {
     expect(post).toHaveBeenCalledWith('/api/features/fd/act', { type: 'answer_ask', askId: 'a1', answer: 'accept' })
   })
 
+  it('names the requester by its project, not the feature title the server stores', () => {
+    renderCard(requestAsk({ from: { featureId: 'fb', taskId: 'x', title: 'Use it' } }))
+    expect(screen.getByText('Task requested by BHCE')).toBeTruthy()
+    expect(screen.queryByText('Task requested by Use it')).toBeNull()
+  })
+
   it('declines with an optional note', async () => {
     const post = posted()
     renderCard(requestAsk({ size: 'changes_plan' }))

@@ -370,6 +370,12 @@ describe('TaskPanel', () => {
       expect(screen.queryByText('DAWGS: Heads up')).toBeNull()
     })
 
+    it('names an inbound sender by its project, not the feature title the server stores', () => {
+      const fromTitle = { ...msg, from: { featureId: 'fd', title: 'Add the query option' } }
+      showWith(featureView({ id: 'fc', projectId: 'pc', phase: 'plan_review', inbound: [fromTitle] }))
+      expect(screen.getByText('DAWGS: Heads up')).toBeTruthy()
+    })
+
     it('says the assessment is running and links it', async () => {
       vi.spyOn(api, 'get').mockResolvedValue([])
       show(featureView({ assessor: { id: 'a', status: 'running', sessionId: 'as1', messageIds: [], toolCalled: false } }))

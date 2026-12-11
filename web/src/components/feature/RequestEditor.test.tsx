@@ -26,6 +26,16 @@ const ask = (): TaskRequestAsk =>
 const feature = (a: Ask[]) => featureView({ id: 'fd', title: 'Add it', tasks: [task({ id: 't1' })], asks: a })
 
 describe('RequestEditor', () => {
+  it('names the requester by its project when it is in another one', () => {
+    useSennit.setState({
+      projects: [{ id: 'p1', name: 'DAWGS' }, { id: 'p2', name: 'BHCE' }] as never,
+      features: { fb: featureView({ id: 'fb', title: 'Use it', projectId: 'p2' }) },
+    })
+    const a = { ...ask(), from: { featureId: 'fb', taskId: 'x', title: 'Use it' } }
+    render(<RequestEditor feature={featureView({ id: 'fd', projectId: 'p1', asks: [a] })} ask={a} onClose={() => {}} />)
+    expect(screen.getByText('Task requested by BHCE')).toBeTruthy()
+  })
+
   it('accepts the request with the edited task', async () => {
     const post = posted()
     const onClose = vi.fn()

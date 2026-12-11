@@ -17,9 +17,10 @@ export const ABSORB_CHANGES_LABEL: Record<AbsorbChangesGate, string> = { auto: '
 export const TASK_REQUESTS_LABEL: Record<TaskRequestsGate, string> = { auto: 'Add small, in-scope ones on their own', ask: 'Ask me' }
 
 /** The headline of an ask card. */
-export function askTitle(_f: FeatureView, ask: Ask): string {
+/** `requester`: what to call the feature a task request came from (see otherName); its stored title otherwise. */
+export function askTitle(_f: FeatureView, ask: Ask, requester?: string): string {
   switch (ask.kind) {
-    case 'task_request': return `Task requested by ${ask.from.title}`
+    case 'task_request': return `Task requested by ${requester ?? ask.from.title}`
     case 'escalation': return `${ask.senders.join(', ')} changed something this relies on`
     case 'apply_calls': { const n = ask.calls.length; return `${n} small change${n === 1 ? '' : 's'} to apply` }
     case 'new_feature': return `No feature in ${ask.projectName} for a request`
@@ -91,9 +92,8 @@ export function featureCards(features: Record<string, FeatureView>): InboxCard[]
   return cards.sort((a, b) => CARD_RANK[a.card.attention.kind] - CARD_RANK[b.card.attention.kind] || a.at - b.at).map((c) => c.card)
 }
 
-/** An inbound message, for the person (no ids). */
-export function inboundLine(m: StreamMessage): string {
-  const from = m.from.title
+/** An inbound message, for the person (no ids). `from`: what to call its sender (see otherName); its stored title otherwise. */
+export function inboundLine(m: StreamMessage, from: string = m.from.title): string {
   const b = m.body
   const quoted = (xs: string[]): string => xs.map((x) => `"${x}"`).join(', ')
   switch (b.kind) {

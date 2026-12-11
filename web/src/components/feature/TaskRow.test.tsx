@@ -161,8 +161,9 @@ describe('TaskRow', () => {
     const f = featureView({ tasks: [t] })
     useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
     render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
-    expect(screen.getByRole('button', { name: 'Upstream · task 2: Add the button, which is being built' })).toBeTruthy()
-    expect(screen.getByText('a deleted feature')).toBeTruthy()
+    // "Waiting on" is inside the link, so a wrapping link never leaves it alone on its own line.
+    expect(screen.getByRole('button', { name: 'Waiting on Upstream · task 2: Add the button, which is being built' })).toBeTruthy()
+    expect(screen.getByText('Waiting on a deleted feature')).toBeTruthy()
     expect(screen.queryByText(/task 1:/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
   })
@@ -214,7 +215,7 @@ describe('TaskRow', () => {
     it('links a blocked task to what it waits on, in any phase', async () => {
       const f = bhce({ phase: 'plan_review' })
       showIn(f, f.tasks[1]!)
-      await userEvent.click(screen.getByRole('button', { name: 'DAWGS · task 3: Add the query option, which is in agent review' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Waiting on DAWGS · task 3: Add the query option, which is in agent review' }))
       expect(useSennit.getState().selectedFeatureId).toBe('fd')
       expect(useSennit.getState().panelOpen).toBe(true)
     })

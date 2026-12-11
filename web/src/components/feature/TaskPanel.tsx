@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pushPending } from '../../../../shared/workflow.ts'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
-import { connections } from '../../connections.ts'
+import { connections, otherName } from '../../connections.ts'
 import { openFromPanel, showFeature, useFeatureAct } from '../../featureActions.ts'
 import { inboundLine, REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
 import { displayPath } from '../../format.ts'
@@ -273,12 +273,18 @@ function Calls({ feature }: { feature: FeatureView }) {
 
 /** Messages from other features that the next session will get. */
 function Inbound({ feature }: { feature: FeatureView }) {
+  const features = useSennit((s) => s.features)
+  const projects = useSennit((s) => s.projects)
   const { phase, inbound } = feature
   if (inbound.length === 0 || (phase !== 'requirements' && phase !== 'planning' && phase !== 'plan_review')) return null
+  const sender = (featureId: string, title: string) => {
+    const other = features[featureId]
+    return other ? otherName(feature, other, projects) : title
+  }
   return (
     <div className={styles.section}>
       <h3 className={styles.heading}>From other features</h3>
-      {inbound.map((m, i) => <p key={i} className={styles.muted}>{inboundLine(m)}</p>)}
+      {inbound.map((m, i) => <p key={i} className={styles.muted}>{inboundLine(m, sender(m.from.featureId, m.from.title))}</p>)}
       {phase === 'plan_review' && <p className={styles.muted}>Re-plan if these change the plan.</p>}
     </div>
   )

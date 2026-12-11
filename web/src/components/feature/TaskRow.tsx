@@ -113,11 +113,12 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
       {review !== undefined && <p className={styles.line}>{review}</p>}
       {actionable && needs && <p className={styles.need}>{`${REASON_LABEL[needs.reason]}: ${needs.detail}`}</p>}
       {waits.map((w) => (
+        // "Waiting on" sits inside the button: a button is an atomic inline box, so text outside it would leave it alone
+        // on its own line whenever the link text wraps.
         <p key={w.ref} className={styles.muted}>
-          {'Waiting on '}
           {w.featureId !== undefined
-            ? <button type="button" className={`${styles.link} ${styles.wait}`} data-wait onClick={() => { showFeature(w.featureId!); useSennit.setState({ panelOpen: true }) }}>{w.text}</button>
-            : <span className={styles.wait} data-wait>{w.text}</span>}
+            ? <button type="button" className={`${styles.link} ${styles.wait}`} data-wait onClick={() => { showFeature(w.featureId!); useSennit.setState({ panelOpen: true }) }}>{`Waiting on ${w.text}`}</button>
+            : <span className={styles.wait} data-wait>{`Waiting on ${w.text}`}</span>}
         </p>
       ))}
       {requestLines(task).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
