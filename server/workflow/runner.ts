@@ -1216,21 +1216,29 @@ export class WorkflowRunner {
 
   /**
    * A feature started from another feature's request has saved its plan: the requester's task now waits on the plan's
-   * last task, and the feature forgets the request. With the requester or its task gone, it only forgets it.
+   * last task, and the feature forgets the request. With the requester or its task gone, it only forgets it. When the
+   * plan already waits on the requester's task, waiting back would deadlock: the request is declined instead.
+   * The request is forgotten (saved) before the requester hears, so a failed save leaves it to answer next time.
    */
   private async answerFromRequest(e: Entry): Promise<void> {
     const q = e.feature.fromRequest
     if (!q || (e.feature.phase !== 'plan_review' && e.feature.phase !== 'preparing')) return
-    const last = [...e.tasks].sort((a, b) => a.order - b.order).at(-1)
-    const from = this.features.get(q.featureId)
-    if (last && from && !from.removed && from.tasks.some((t) => t.id === q.taskId)) {
-      void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: true, ref: formatRef(e.feature.id, last.id) })
-    }
     const { fromRequest: _answered, ...rest } = e.feature
     const feature: Feature = { ...rest, updatedAt: this.now() }
     await this.store.save(feature, e.tasks)
     e.feature = feature
     this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    const last = [...e.tasks].sort((a, b) => a.order - b.order).at(-1)
+    const from = this.features.get(q.featureId)
+    if (!last || !from || from.removed || !from.tasks.some((t) => t.id === q.taskId)) return
+    const ref = formatRef(e.feature.id, last.id)
+    const waiting = from.tasks.map((t) => (t.id === q.taskId && !t.dependsOn.includes(ref) ? { ...t, dependsOn: [...t.dependsOn, ref] } : t))
+    if (checkExternal(this.world(), from.feature.id, waiting, from.tasks).length > 0) {
+      const note = `${e.feature.title} depends on this task, so this task can't wait on it.`
+      void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: false, note })
+      return
+    }
+    void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: true, ref })
   }
 
   /**

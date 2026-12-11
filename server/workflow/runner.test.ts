@@ -2124,6 +2124,63 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(downTask(down.id).status).toBe('blocked')
   })
 
+  /** Down's implementer asks for a new feature in p1 and parks; Accept starts it. Returns the new feature with its spec saved. */
+  async function newFeatureRequested() {
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    await tool(downImpl, 'request_task', { projectId: 'p1', task: proposed, why: 'Down needs the option.' })
+    await park(down.id, downImpl)
+    await runner.act(down.id, { type: 'answer_ask', askId: view(down.id).asks![0].id, answer: 'accept' })
+    const nf = runner.list().find((f) => f.id !== down.id)!
+    await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
+    expect(await tool(nf.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    return { down, nf }
+  }
+
+  it("a new feature whose plan depends on the requester's task declines the request instead of making a cycle", async () => {
+    gates('ask')
+    const { down, nf } = await newFeatureRequested()
+    await runner.act(nf.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    expect(await tool(planner, 'save_tasks', { tasks: [{ ...planned('x'), dependsOn: [`${down.id}/t1`] }] })).toMatchObject({ ok: true })
+    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain("Add option depends on this task, so this task can't wait on it.")
+    expect(t.dependsOn).toEqual([])
+    expect(view(nf.id).fromRequest).toBeUndefined()
+  })
+
+  it('a new feature keeps its request when forgetting it fails to save, and answers it after the next plan save', async () => {
+    gates('ask')
+    const { down, nf } = await newFeatureRequested()
+    const save = FeatureStore.prototype.save
+    let failed = false
+    const spy = vi.spyOn(FeatureStore.prototype, 'save').mockImplementation(function (this: FeatureStore, f, tasks) {
+      if (!failed && f.id === nf.id && f.phase === 'plan_review' && f.fromRequest === undefined) {
+        failed = true
+        return Promise.reject(new Error('disk full'))
+      }
+      return save.call(this, f, tasks)
+    })
+    cleanups.push(async () => spy.mockRestore())
+    await runner.act(nf.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    const r = await tool(planner, 'save_tasks', { tasks: [planned('x')] })
+    expect(r).toMatchObject({ ok: false })
+    expect(failed).toBe(true)
+    expect(view(nf.id).fromRequest).toMatchObject({ featureId: down.id, taskId: 't1' })
+    await settle()
+    expect(downTask(down.id).dependsOn).toEqual([])
+    expect(downTask(down.id).requested).toMatchObject([{ state: 'pending', featureId: nf.id }])
+    await runner.act(nf.id, { type: 'replan' })
+    const again = await waitFor(() => { const s = view(nf.id).live?.sessionId; return s !== planner && s }, 'a new planner')
+    expect(await tool(again, 'save_tasks', { tasks: [planned('x')] })).toMatchObject({ ok: true })
+    const last = view(nf.id).tasks.at(-1)!.id
+    await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/${last}`), 'Down depends on the new feature')
+    expect(view(nf.id).fromRequest).toBeUndefined()
+  })
+
   it('a new feature deleted before its plan is saved declines the request', async () => {
     gates('ask')
     const down = await plannedFeature('p2', 'Down', [planned('c')])
