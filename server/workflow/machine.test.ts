@@ -1463,7 +1463,7 @@ describe('assessor runs, asks, calls and requests', () => {
     const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', startCommit: 'h0' })])
     const a = step(s, { type: 'task_requested', sessionId: 's1', taskId: 't1', request: pending() }, ctx())
     expect(a.reply).toEqual({ ok: true, text: REQUESTED_REPLY('DAWGS') })
-    expect(a.state.tasks[0]).toMatchObject({ parked: true, requested: [pending()] })
+    expect(a.state.tasks[0]).toMatchObject({ parked: 'implementer', requested: [pending()] })
     const b = step(a.state, { type: 'task_finished', sessionId: 's1', summary: 'half done' }, ctx({ head: 'h0', clean: true }))
     expect(b.reply).toEqual({ ok: true, text: PARKED_REPLY })
     expect(b.state.tasks[0].status).toBe('blocked')
@@ -1481,7 +1481,7 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(e.state.tasks[0].startCommit).toBe('h0')
   })
   it('a parked finish still checks for leaks and a dirty tree', () => {
-    const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', parked: true, requested: [pending()] })])
+    const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', parked: 'implementer', requested: [pending()] })])
     expect(step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'h1', clean: true, leak: '/x' })).reply).toEqual({ ok: false, error: LINK_LEAK('/x') })
     const dirty = step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'h0', clean: false }))
     expect(dirty.reply).toEqual({ ok: false, error: DIRTY })
@@ -1509,7 +1509,7 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(step(state({ phase: 'running' }), { type: 'request_received', ask: reqAsk('k1') }, ctx()).state.feature.asks).toEqual([reqAsk('k1')])
   })
   it('a declined request needs you; Retry runs the task again', () => {
-    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending()] })])
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: 'implementer', requested: [pending()] })])
     const a = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx())
     expect(a.state.tasks[0]).toMatchObject({
       status: 'needs_you', requested: [pending({ state: 'declined', note: 'out of scope' })],
@@ -1548,7 +1548,7 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(step(b, { type: 'ask_answered', askId: 'k1', accept: true }, ctx()).effects).toEqual([])
   })
   it('a declined request needs you only once no other request is pending', () => {
-    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending(), pending({ id: 'r2', targetTitle: 'BHE' })] })])
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: 'implementer', requested: [pending(), pending({ id: 'r2', targetTitle: 'BHE' })] })])
     const a = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'no' }, ctx())
     expect(a.state.tasks[0].status).toBe('blocked')
     expect(a.state.tasks[0].requested?.[0]).toMatchObject({ state: 'declined', note: 'no' })
@@ -1559,8 +1559,35 @@ describe('assessor runs, asks, calls and requests', () => {
     const s = running('s1')
     expect(step(s, { type: 'request_answered', requestId: 'nope', accepted: true, ref: 'D/t9' }, ctx())).toMatchObject({ state: s, effects: [] })
   })
+  it('a parked fixer resumes as a fixer once its request is accepted and linked', () => {
+    const s = state({ phase: 'running', live: live({ kind: 'fixer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'fixing', startCommit: 'h0', round: 1 })])
+    const a = step(s, { type: 'task_requested', sessionId: 's1', taskId: 't1', request: pending() }, ctx())
+    expect(a.state.tasks[0].parked).toBe('fixer')
+    const b = step(a.state, { type: 'task_finished', sessionId: 's1', summary: 'half fixed' }, ctx({ head: 'h0', clean: true }))
+    expect(b.reply).toEqual({ ok: true, text: PARKED_REPLY })
+    const c = step(b.state, { type: 'request_answered', requestId: 'r1', accepted: true, ref: 'D/t9' }, ctx({ deps: { 'D/t9': { state: 'met' } } }))
+    expect(c.effects).toEqual([{ kind: 'link', taskId: 't1' }])
+    const d = step(c.state, { type: 'upstream_linked', taskId: 't1', ok: true, links: [] }, ctx({ head: 'h1' }))
+    expect(d.effects).toEqual([{ kind: 'start_session', session: 'fixer', taskId: 't1' }])
+    expect(d.state.tasks[0]).toMatchObject({ status: 'fixing' })
+    expect(d.state.tasks[0].parked).toBeUndefined()
+    expect(d.state.feature.live).toMatchObject({ kind: 'fixer', taskId: 't1' })
+  })
+  it('a parked fixer whose request was declined runs again as a fixer on Retry; an implementer stays one', () => {
+    const declined = (parked: 'implementer' | 'fixer') => step(
+      state({ phase: 'running' }, [task({ status: 'blocked', parked, requested: [pending()] })]),
+      { type: 'request_answered', requestId: 'r1', accepted: false, note: 'no' }, ctx(),
+    ).state
+    const fixer = step(declined('fixer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'h1' }))
+    expect(fixer.effects).toEqual([{ kind: 'start_session', session: 'fixer', taskId: 't1' }])
+    expect(fixer.state.tasks[0]).toMatchObject({ status: 'fixing' })
+    expect(fixer.state.tasks[0].parked).toBeUndefined()
+    const impl = step(declined('implementer'), act({ type: 'retry', taskId: 't1' }), ctx({ head: 'h1' }))
+    expect(impl.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+    expect(impl.state.tasks[0]).toMatchObject({ status: 'implementing' })
+  })
   it('a late accept of a request already declined changes nothing', () => {
-    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending()] })])
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: 'implementer', requested: [pending()] })])
     const declined = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx()).state
     expect(declined.tasks[0].status).toBe('needs_you')
     const late = step(declined, { type: 'request_answered', requestId: 'r1', accepted: true, ref: 'D/t9' }, ctx())
@@ -1652,7 +1679,7 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(r.effects).toEqual([])
   })
   it('declining a new-feature card declines the request', () => {
-    const s = state({ phase: 'running', asks: [newFeatureAsk('k1')] }, [task({ status: 'blocked', parked: true, requested: [pending({ featureId: undefined })] })])
+    const s = state({ phase: 'running', asks: [newFeatureAsk('k1')] }, [task({ status: 'blocked', parked: 'implementer', requested: [pending({ featureId: undefined })] })])
     const r = step(s, { type: 'ask_answered', askId: 'k1', accept: false }, ctx())
     expect(r.state.feature.asks).toEqual([])
     expect(r.state.tasks[0]).toMatchObject({

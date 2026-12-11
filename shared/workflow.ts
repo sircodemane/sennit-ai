@@ -70,8 +70,11 @@ export type Task = {
   links?: TaskLink[]
   /** Blocked, dependencies met, waiting on the `ask` gate. */
   ready?: true
-  /** finish_task parks the task instead of sending it to review. */
-  parked?: true
+  /**
+   * finish_task parks the task instead of sending it to review; it resumes in a session of this kind. Tasks saved
+   * before the kind was kept had `true`, which the store reads as `implementer`.
+   */
+  parked?: 'implementer' | 'fixer'
   /** Tasks this one asked other features for. */
   requested?: PendingRequest[]
   /** Set when another feature asked for this task. */

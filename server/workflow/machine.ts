@@ -263,11 +263,17 @@ function next(st: Step): void {
     }
     return link(st, t)
   }
-  t.status = 'implementing'
   t.ready = undefined
-  t.parked = undefined // a parked task resumes here
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head
-  begin(st, 'implementer', t.id)
+  beginWork(st, t)
+}
+
+/** Starts the task's implementer, or its fixer again when a fixer parked it: a parked task resumes here. */
+function beginWork(st: Step, t: Task): void {
+  const kind = t.parked ?? 'implementer'
+  t.parked = undefined
+  t.status = WORKING[kind]
+  begin(st, kind, t.id)
 }
 
 /**
@@ -534,9 +540,8 @@ function onLinked(st: Step, taskId: string, links: TaskLink[]): undefined {
   if (f.linking !== taskId || !t) return // a stale result
   f.linking = undefined
   t.links = structuredClone(links)
-  t.parked = undefined
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head // after a stacked merge
-  begin(st, 'implementer', t.id)
+  beginWork(st, t)
 }
 
 function onLinkFailed(st: Step, taskId: string, reason: 'stack_conflict' | 'link_failed', detail: string): undefined {
@@ -881,7 +886,7 @@ function retryTask(st: Step, taskId: string): string | undefined {
   if (kind === 'link') {
     t.status = 'waiting'
     t.needsYou = undefined
-    t.parked = undefined // a declined request: the task runs again, its declined entries kept for the message
+    // A declined request: the task runs again in the kind it parked as, its declined entries kept for the message.
     next(st)
     return
   }
@@ -1026,7 +1031,7 @@ function onTaskRequested(st: Step, sessionId: string, taskId: string, request: P
     const t = liveTaskFor(st, sessionId, ['implementer', 'fixer'])
     if (!t) return
     ;(t.requested ??= []).push(structuredClone(request))
-    t.parked = true
+    t.parked = f.live.kind === 'fixer' ? 'fixer' : 'implementer'
     st.reply = { ok: true, text: REQUESTED_REPLY(request.targetTitle) }
   } else if (f.assessor?.sessionId === sessionId) {
     const t = st.s.tasks.find((x) => x.id === taskId)

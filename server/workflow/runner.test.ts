@@ -1890,6 +1890,41 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(made.prompt).toContain('Half done; waits on the option.')
   })
 
+  it('a fixer that requests a task parks, and resumes as a fixer with its review once the task is approved', async () => {
+    gates('ask')
+    settings.workflow.gates.taskReview = 'agent'
+    settings.workflow.projects = { p1: { gates: { taskReview: 'off' } } }
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    await finishTask(down.id, await liveOf(down.id), 'c.txt')
+    const reviewer = await liveOf(down.id, 'reviewer')
+    const issues = [{ file: 'c.txt', problem: 'c is wrong', severity: 'important' }]
+    expect(await tool(reviewer, 'report_review', { result: 'issues', issues })).toMatchObject({ ok: true })
+    const fixer = await liveOf(down.id, 'fixer')
+    expect(await tool(fixer, 'request_task', { featureId: up.id, task: proposed, why: 'The fix needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    expect(await tool(fixer, 'finish_task', { summary: 'Half fixed; waits on the option.' })).toEqual({ ok: true, text: PARKED_REPLY })
+    expect(downTask(down.id)).toMatchObject({ status: 'blocked', parked: 'fixer' })
+    const card = await askOf(up.id, 'task_request')
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    await runner.act(up.id, { type: 'start' })
+    await finishTask(up.id, await liveOf(up.id), 'a.txt')
+    await waitFor(() => view(up.id).live?.taskId === 't2' && view(up.id).live?.sessionId, 'the new task running')
+    await finishTask(up.id, view(up.id).live!.sessionId!, 'option.txt')
+    const resumed = await waitFor(() => {
+      const s = view(down.id).live?.kind === 'fixer' && view(down.id).live?.sessionId
+      return s !== fixer && s
+    }, 'a new fixer on Down')
+    expect(resumed).toBeTruthy()
+    expect(downTask(down.id)).toMatchObject({ status: 'fixing', links: [{ ref: `${up.id}/t2` }] })
+    expect(downTask(down.id).parked).toBeUndefined()
+    expect(createdFor(down.id, 'implementer')).toHaveLength(1)
+    const made = createdFor(down.id, 'fixer')[1]
+    expect(made.prompt).toContain('## Review issues to fix')
+    expect(made.prompt).toContain('c is wrong')
+  })
+
   it('with taskRequests auto, a small request is added without a card', async () => {
     gates('auto')
     const { up, down, downImpl } = await requested()
