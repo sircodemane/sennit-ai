@@ -3,6 +3,7 @@ import { featureCards } from '../featureLabels.ts'
 import { useSennit } from '../store.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
+import { AskCard, StartReadyCard } from './feature/AskCard.tsx'
 import { FeatureCard } from './feature/FeatureCard.tsx'
 import styles from './Inbox.module.css'
 
@@ -20,9 +21,17 @@ export function Inbox({ hidden }: { hidden?: boolean }) {
         Needs you <Badge count={decisions.length + cards.length} />
       </h2>
       {decisions.length + cards.length === 0 && <p className={styles.empty}>Nothing needs you right now.</p>}
-      {cards.map((c) => (
-        <FeatureCard key={c.feature.id} feature={c.feature} attention={c.attention} />
-      ))}
+      {cards.map((c) => {
+        const a = c.attention
+        if (a.kind === 'ask') {
+          const ask = c.feature.asks?.find((x) => x.id === a.askId)
+          return ask ? <AskCard key={ask.id} feature={c.feature} ask={ask} /> : null
+        }
+        if (a.kind === 'start_ready' && a.taskId !== undefined) {
+          return <StartReadyCard key={`${c.feature.id}:start_ready`} feature={c.feature} taskId={a.taskId} />
+        }
+        return <FeatureCard key={`${c.feature.id}:${a.kind}`} feature={c.feature} attention={a} />
+      })}
       {decisions.map((d) => (
         <DecisionCard key={d.id} decision={d} />
       ))}
