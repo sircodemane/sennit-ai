@@ -27,3 +27,4 @@ Thumbs.db
 # Spike output: raw session logs and the probe's working folder
 spikes/*/logs/
 spikes/*/sandbox/
+.worktrees/
