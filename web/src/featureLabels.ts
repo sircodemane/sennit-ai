@@ -17,11 +17,14 @@ export const ABSORB_CHANGES_LABEL: Record<AbsorbChangesGate, string> = { auto: '
 export const TASK_REQUESTS_LABEL: Record<TaskRequestsGate, string> = { auto: 'Add small, in-scope ones on their own', ask: 'Ask me' }
 
 /** The headline of an ask card. */
-/** `requester`: what to call the feature a task request came from (see otherName); its stored title otherwise. */
-export function askTitle(_f: FeatureView, ask: Ask, requester?: string): string {
+/**
+ * `who`: what to call the other side (see otherName): the feature a task request came from, or an escalation's senders
+ * (see escalationSenders). The stored titles otherwise.
+ */
+export function askTitle(_f: FeatureView, ask: Ask, who?: string): string {
   switch (ask.kind) {
-    case 'task_request': return `Task requested by ${requester ?? ask.from.title}`
-    case 'escalation': return `${ask.senders.join(', ')} changed something this relies on`
+    case 'task_request': return `Task requested by ${who ?? ask.from.title}`
+    case 'escalation': return `${who ?? ask.senders.join(', ')} changed something this relies on`
     case 'apply_calls': { const n = ask.calls.length; return `${n} small change${n === 1 ? '' : 's'} to apply` }
     case 'new_feature': return `No feature in ${ask.projectName} for a request`
   }

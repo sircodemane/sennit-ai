@@ -44,8 +44,15 @@ export type NeedsYouReason =
   | 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed' | 'started_in_worktree'
   | 'dependency_lost' | 'stack_conflict' | 'link_failed' | 'local_link_committed'
   | 'assessor_failed' | 'request_declined'
-/** `retry` is what Retry starts: a fresh session of that kind, or the prepare / setup step again. */
-export type NeedsYou = { reason: NeedsYouReason; detail: string; retry: SessionKind | 'prepare' | 'setup' | 'link' }
+/**
+ * `retry` is what Retry starts: a fresh session of that kind, or the prepare / setup step again.
+ * `declined`: for request_declined, the request, so the web can name the feature that declined it (see otherName);
+ * `detail` keeps the line with the title baked in, and is all a need saved before `declined` existed has.
+ */
+export type NeedsYou = {
+  reason: NeedsYouReason; detail: string; retry: SessionKind | 'prepare' | 'setup' | 'link'
+  declined?: { featureId?: string; targetTitle: string; title: string; note: string }
+}
 
 export type ReviewIssue = { file: string; problem: string; severity: 'important' | 'minor' }
 export type ReviewRecord = { pass: number; round: number; sessionId: string; result: 'clean' | 'issues'; issues: ReviewIssue[]; at: string }
@@ -53,6 +60,14 @@ export type ReviewSummary = { pass: number; round: number; result: 'clean' | 'is
 export type TaskSession = { sessionId: string; kind: 'implementer' | 'fixer' | 'reviewer'; pass: number; round: number; startHead: string; at: string }
 /** A dependency made available in this clone. `path`: the snapshot folder. `submodule`: the submodule path in this clone, when the upstream repo is one. */
 export type TaskLink = { ref: string; mode: 'snapshot' | 'stack'; commit: string; upstreamTitle: string; upstreamBranch: string; path?: string; submodule?: string }
+/**
+ * One thing landing the feature's branch needs, worded by the web. `snapshot` names the upstream feature by id (see
+ * otherName), its title for when that feature is gone.
+ */
+export type LandingNote =
+  | { kind: 'stack'; branch: string }
+  | { kind: 'snapshot'; featureId?: string; title: string; branch: string }
+  | { kind: 'submodule'; submodule: string; commit: string; branch: string }
 export type Task = {
   id: string; order: number; title: string; now: string; want: string; doneWhen: string; testFirst?: string
   areas: string[]; dependsOn: string[]
@@ -97,8 +112,13 @@ export type TaskRequestAsk = {
   /** Where the task would go when the card was posted (1-based), and why when that is not last. Unset before a saved plan. */
   placement?: { position: number; reason?: string }
 }
+/**
+ * `from`: the features whose messages led to it, for the web to name (see otherName). `senders`: their titles, all an
+ * escalation saved before `from` existed has.
+ */
 export type EscalationAsk = {
-  id: string; at: string; kind: 'escalation'; messageIds: number[]; senders: string[]; sessionId: string; reasoning: string; suggestion: string; edits: TaskPatch[]
+  id: string; at: string; kind: 'escalation'; messageIds: number[]; senders: string[]; from?: { featureId: string; title: string }[]
+  sessionId: string; reasoning: string; suggestion: string; edits: TaskPatch[]
 }
 export type ApplyCallsAsk = {
   id: string; at: string; kind: 'apply_calls'; messageIds: number[]; sessionId: string; calls: { text: string; taskId?: string }[]; edits: TaskPatch[]; tellRunning?: string
@@ -139,7 +159,7 @@ export type Feature = {
   fromRequest?: { requestId: string; featureId: string; taskId: string; title: string }
 }
 /** `inbound`: messages for this feature not yet delivered into a session. */
-export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landing: string[]; inbound: StreamMessage[] }
+export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landing: LandingNote[]; inbound: StreamMessage[] }
 export type TaskEdit = { id?: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
 export type FeatureAction =
   | { type: 'plan_it' } | { type: 'replan'; confirmReplace?: boolean } | { type: 'back_to_requirements' } | { type: 'start' }

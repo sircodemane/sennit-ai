@@ -41,7 +41,7 @@ export type MachineEvent =
   | { type: 'assessor_started'; assessmentId: string; sessionId: string }
   | { type: 'assessor_failed'; assessmentId: string; error: string } // the create failed
   /** `tasks`: the runner's validated result of the report's edits. */
-  | { type: 'assessment_reported'; sessionId: string; report: AssessmentReport; senders: string[]; tasks?: Task[]; seq?: number }
+  | { type: 'assessment_reported'; sessionId: string; report: AssessmentReport; senders: { featureId: string; title: string }[]; tasks?: Task[]; seq?: number }
   | { type: 'task_requested'; sessionId: string; taskId: string; request: PendingRequest; ask?: NewFeatureAsk }
   | { type: 'request_received'; ask: TaskRequestAsk }
   | { type: 'request_answered'; requestId: string; accepted: true; ref: string }
@@ -503,8 +503,10 @@ function finishParked(st: Step, t: Task): undefined {
   next(st)
 }
 
-const declinedNeed = (r: PendingRequest): NeedsYou =>
-  ({ reason: 'request_declined', detail: `${r.targetTitle} declined "${r.title}": ${r.note ?? ''}`, retry: 'link' })
+const declinedNeed = (r: PendingRequest): NeedsYou => ({
+  reason: 'request_declined', detail: `${r.targetTitle} declined "${r.title}": ${r.note ?? ''}`, retry: 'link',
+  declined: { ...(r.featureId !== undefined ? { featureId: r.featureId } : {}), targetTitle: r.targetTitle, title: r.title, note: r.note ?? '' },
+})
 
 function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues', issues: ReviewIssue[]): undefined {
   const t = liveTaskFor(st, sessionId, ['reviewer'])
@@ -980,7 +982,7 @@ function onAssessmentReported(st: Step, e: Extract<MachineEvent, { type: 'assess
   let changed = false
   if (report.result === 'escalate') {
     addAsk(st, {
-      id: randomUUID(), at, kind: 'escalation', messageIds: a.messageIds, senders: e.senders, sessionId, reasoning: report.reasoning,
+      id: randomUUID(), at, kind: 'escalation', messageIds: a.messageIds, senders: e.senders.map((x) => x.title), from: e.senders, sessionId, reasoning: report.reasoning,
       suggestion: report.suggestion ?? '', edits: report.taskEdits,
     })
   } else if (st.ctx.gates.absorbChanges === 'auto') {

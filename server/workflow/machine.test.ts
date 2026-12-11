@@ -1445,7 +1445,7 @@ describe('assessor runs, asks, calls and requests', () => {
   it('applies an absorbed report under auto, records calls and tells the running session at its turn end', () => {
     const s = withAssessor(twoTasks('s1'), 'as1')
     const edited = [...s.tasks.map((t) => (t.id === 't2' ? { ...t, now: 'uses Execute' } : t))]
-    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], tasks: edited, seq: 2,
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [{ featureId: 'D', title: 'DAWGS' }], tasks: edited, seq: 2,
       report: { result: 'absorbed', calls: [{ text: 'DAWGS renamed Query.Run; used Execute', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'uses Execute' }], reasoning: '', tellRunning: 'Query.Run is now Query.Execute', requests: [] } }, ctx())
     expect(r.reply).toEqual({ ok: true, text: ASSESSED_REPLY })
     expect(r.state.feature.assessor).toBeUndefined()
@@ -1475,7 +1475,7 @@ describe('assessor runs, asks, calls and requests', () => {
     const s = withAssessor(twoTasks('s1'), 'as1')
     const edited = s.tasks.map((t) => (t.id === 't2' ? { ...t, now: 'uses Execute' } : t))
     const rep = report({ calls: [{ text: 'call', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'uses Execute' }], tellRunning: 'heads up' })
-    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], tasks: edited, seq: 2, report: rep }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [{ featureId: 'D', title: 'DAWGS' }], tasks: edited, seq: 2, report: rep }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
     expect(r.state.feature.asks).toEqual([{
       id: expect.any(String), at: NOW, kind: 'apply_calls', messageIds: [1], sessionId: 'as1', calls: [{ text: 'call', taskId: 't2' }],
       edits: [{ id: 't2', now: 'uses Execute' }], tellRunning: 'heads up',
@@ -1497,9 +1497,9 @@ describe('assessor runs, asks, calls and requests', () => {
   it('an escalation is always a card', () => {
     const s = withAssessor(running('s1'), 'as1')
     const rep = report({ result: 'escalate', reasoning: 'it breaks t1', suggestion: 'replan', taskEdits: [{ id: 't1', want: 'x' }] })
-    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], report: rep }, ctx())
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [{ featureId: 'D', title: 'DAWGS' }], report: rep }, ctx())
     expect(r.state.feature.asks).toEqual([{
-      id: expect.any(String), at: NOW, kind: 'escalation', messageIds: [1], senders: ['DAWGS'], sessionId: 'as1', reasoning: 'it breaks t1', suggestion: 'replan',
+      id: expect.any(String), at: NOW, kind: 'escalation', messageIds: [1], senders: ['DAWGS'], from: [{ featureId: 'D', title: 'DAWGS' }], sessionId: 'as1', reasoning: 'it breaks t1', suggestion: 'replan',
       edits: [{ id: 't1', want: 'x' }],
     }])
     expect(r.state.feature.calls).toBeUndefined()
@@ -1563,7 +1563,10 @@ describe('assessor runs, asks, calls and requests', () => {
     const a = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx())
     expect(a.state.tasks[0]).toMatchObject({
       status: 'needs_you', requested: [pending({ state: 'declined', note: 'out of scope' })],
-      needsYou: { reason: 'request_declined', detail: 'DAWGS declined "Add option": out of scope', retry: 'link' },
+      needsYou: {
+        reason: 'request_declined', detail: 'DAWGS declined "Add option": out of scope', retry: 'link',
+        declined: { featureId: 'D', targetTitle: 'DAWGS', title: 'Add option', note: 'out of scope' },
+      },
     })
     const b = step(a.state, act({ type: 'retry', taskId: 't1' }), ctx({ head: 'h1' }))
     expect(b.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
@@ -1733,8 +1736,12 @@ describe('assessor runs, asks, calls and requests', () => {
     const r = step(s, { type: 'ask_answered', askId: 'k1', accept: false }, ctx())
     expect(r.state.feature.asks).toEqual([])
     expect(r.state.tasks[0]).toMatchObject({
-      status: 'needs_you', needsYou: { reason: 'request_declined', detail: 'DAWGS declined "Add option": No new feature was started for it.', retry: 'link' },
+      status: 'needs_you', needsYou: {
+        reason: 'request_declined', detail: 'DAWGS declined "Add option": No new feature was started for it.', retry: 'link',
+        declined: { targetTitle: 'DAWGS', title: 'Add option', note: 'No new feature was started for it.' },
+      },
     })
+    expect(r.state.tasks[0].needsYou?.declined).not.toHaveProperty('featureId')
   })
   it('refuses an answer to a card that is gone', () => {
     const s = running('s1')

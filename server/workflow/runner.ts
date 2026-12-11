@@ -9,7 +9,7 @@ import { cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
-  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type MessageBody, type NewFeatureAsk, type PendingRequest,
+  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type LandingNote, type MessageBody, type NewFeatureAsk, type PendingRequest,
   type ProposedTask, type ReviewRecord, type SessionKind, type StreamMessage, type Task, type TaskLink, type TaskPatch, type TaskRequestAsk,
   type WorkflowRole,
 } from '../../shared/workflow.ts'
@@ -106,19 +106,19 @@ const outline = (f: Feature, tasks: Task[]): string => JSON.stringify([f.phase, 
 
 /**
  * What landing the feature's branch needs, from its tasks' links: one note per upstream branch (the newest commit,
- * by task order, wins), in task order, with a second note when the upstream repo is a submodule here.
+ * by task order, wins), in task order, with a second note when the upstream repo is a submodule here. The web words
+ * them, naming the upstream feature by its id.
  */
-export function landingNotes(tasks: Task[]): string[] {
+export function landingNotes(tasks: Task[]): LandingNote[] {
   const byBranch = new Map<string, TaskLink>()
   for (const t of [...tasks].sort((a, b) => a.order - b.order)) for (const l of t.links ?? []) byBranch.set(l.upstreamBranch, l)
-  const out: string[] = []
+  const out: LandingNote[] = []
   for (const l of byBranch.values()) {
+    const featureId = parseRef(l.ref)?.featureId
     out.push(l.mode === 'stack'
-      ? `Contains ${l.upstreamBranch}; land after it.`
-      : `Uses ${l.upstreamTitle} work on ${l.upstreamBranch}, not in a release yet. Land ${l.upstreamTitle} first.`)
-    if (l.submodule !== undefined) {
-      out.push(`The submodule ${l.submodule} may point at ${l.commit.slice(0, 7)}, which is only in Sennit's clone and your project folder's ${l.upstreamBranch}.`)
-    }
+      ? { kind: 'stack', branch: l.upstreamBranch }
+      : { kind: 'snapshot', ...(featureId !== undefined ? { featureId } : {}), title: l.upstreamTitle, branch: l.upstreamBranch })
+    if (l.submodule !== undefined) out.push({ kind: 'submodule', submodule: l.submodule, commit: l.commit, branch: l.upstreamBranch })
   }
   return out
 }
@@ -1283,7 +1283,7 @@ export class WorkflowRunner {
       if (!r.ok) return { ok: false, error: `Sennit could not apply these edits:\n- ${r.errors.join('\n- ')}` }
       edited = { tasks: r.tasks, seq: r.seq }
     }
-    const senders = [...new Set(batch.map((m) => m.from.title))]
+    const senders = [...new Map(batch.map((m) => [m.from.featureId, { featureId: m.from.featureId, title: m.from.title }])).values()]
     const r = await this.apply(e, { type: 'assessment_reported', sessionId, report, senders, ...edited }, { trail: trailOf(batch) })
     if (r.reply?.ok) {
       this.messages.finish(e.feature.id, a.id)

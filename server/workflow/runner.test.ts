@@ -1109,7 +1109,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(path.relative(path.join(home, 'snapshots', up.id), link.path!).startsWith('..')).toBe(false)
     // A snapshot is a plain clone: its line endings follow the git settings it finds, not the checkout's.
     expect(await fs.readFile(path.join(link.path!, 'a.txt'), 'utf8')).toMatch(/^a\.txt\r?\n$/)
-    expect(v.landing).toEqual(['Uses Up work on sennit/up, not in a release yet. Land Up first.'])
+    expect(v.landing).toEqual([{ kind: 'snapshot', featureId: up.id, title: 'Up', branch: 'sennit/up' }])
   })
 
   it('a dependency in the same repo stacks the upstream work into the clone', async () => {
@@ -1127,7 +1127,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const t = view(down.id).tasks[0]
     expect(t.startCommit).toBe(head)
     expect(t.links).toEqual([{ ref: `${up.id}/t1`, mode: 'stack', commit: end, upstreamTitle: 'Up', upstreamBranch: 'sennit/up' }])
-    expect(view(down.id).landing).toEqual(['Contains sennit/up; land after it.'])
+    expect(view(down.id).landing).toEqual([{ kind: 'stack', branch: 'sennit/up' }])
   })
 
   it('two projects whose repos share an origin stack too', async () => {
@@ -1480,16 +1480,21 @@ describe('landingNotes', () => {
   const link = (o: Partial<TaskLink>): TaskLink => ({ ref: 'u/t1', mode: 'stack', commit: 'aaaaaaaaaa', upstreamTitle: 'Up', upstreamBranch: 'sennit/up', ...o })
   const task = (order: number, links: TaskLink[]) => ({ order, links }) as Task
 
-  it('gives one line per upstream branch, the newest commit winning, in task order', () => {
+  it('gives one note per upstream branch, the newest commit winning, in task order', () => {
     expect(landingNotes([
       task(2, [link({ commit: 'bbbbbbbbbb', mode: 'snapshot', submodule: 'vendor/up' }), link({ upstreamBranch: 'sennit/other', upstreamTitle: 'Other' })]),
       task(1, [link({})]),
     ])).toEqual([
-      'Uses Up work on sennit/up, not in a release yet. Land Up first.',
-      "The submodule vendor/up may point at bbbbbbb, which is only in Sennit's clone and your project folder's sennit/up.",
-      'Contains sennit/other; land after it.',
+      { kind: 'snapshot', featureId: 'u', title: 'Up', branch: 'sennit/up' },
+      { kind: 'submodule', submodule: 'vendor/up', commit: 'bbbbbbbbbb', branch: 'sennit/up' },
+      { kind: 'stack', branch: 'sennit/other' },
     ])
     expect(landingNotes([task(1, [])])).toEqual([])
+  })
+
+  it('carries the upstream feature id, for the web to name it', () => {
+    expect(landingNotes([task(1, [link({ ref: 'f9/t2', mode: 'snapshot', upstreamTitle: 'Add the query option' })])]))
+      .toEqual([{ kind: 'snapshot', featureId: 'f9', title: 'Add the query option', branch: 'sennit/up' }])
   })
 })
 
@@ -1863,7 +1868,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
 
   it('an accepted card applies its edits and calls; a declined one only goes', async () => {
     gates('ask')
-    const { down, upImpl, assessor } = await announced()
+    const { up, down, upImpl, assessor } = await announced()
     expect(await tool(assessor, 'report_assessment', {
       result: 'absorbed', calls: [{ text: 'c gets later.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'later' }], reasoning: 'small',
     })).toEqual({ ok: true, text: ASSESSED_REPLY })
@@ -1879,7 +1884,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
       result: 'escalate', taskEdits: [{ id: 't2', now: 'much later' }], reasoning: 'big', suggestion: 'Re-plan c.',
     })).toEqual({ ok: true, text: ASSESSED_REPLY })
     const esc = view(down.id).asks![0]
-    expect(esc).toMatchObject({ kind: 'escalation', senders: ['Up'], suggestion: 'Re-plan c.' })
+    expect(esc).toMatchObject({ kind: 'escalation', senders: ['Up'], from: [{ featureId: up.id, title: 'Up' }], suggestion: 'Re-plan c.' })
     await runner.act(down.id, { type: 'answer_ask', askId: esc.id, answer: 'decline' })
     v = view(down.id)
     expect(v.asks).toEqual([])
@@ -2151,7 +2156,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(view(up.id).asks).toEqual([])
     expect(view(up.id).tasks).toHaveLength(1)
     const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
-    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined', declined: { featureId: up.id, targetTitle: 'Up', title: 'Add option', note: 'Out of scope for Up.' } })
     expect(t.needsYou!.detail).toContain('Out of scope for Up.')
   })
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { connections, featureLine, otherName, refInfo, requestLines, waitLine, waitedOnBy, waitingOn } from './connections.ts'
+import {
+  connections, escalationSenders, featureLine, landingLine, needDetail, otherName, refInfo, requestLines, waitLine, waitedOnBy, waitingOn,
+} from './connections.ts'
 import { featureView, task } from './test/features.ts'
 import type { ProjectInfo } from '../../shared/types.ts'
+import type { EscalationAsk, NeedsYou } from '../../shared/workflow.ts'
 
 const projects = [{ id: 'pd', name: 'DAWGS' }, { id: 'pc', name: 'BloodHound CE' }] as ProjectInfo[]
 
@@ -206,5 +209,66 @@ describe('featureLine, phase by phase', () => {
     expect(featureLine(done, {}, projects)).toBe('all 2 tasks approved')
     const skipped = featureView({ phase: 'done', tasks: [task({ order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'skipped' })] })
     expect(featureLine(skipped, {}, projects)).toBe('all tasks done')
+  })
+})
+
+describe('landingLine', () => {
+  const snap = { kind: 'snapshot' as const, featureId: 'fd', title: 'Add the query option', branch: 'sennit/q' }
+  it('names an upstream feature in another project by its project', () => {
+    const { bhce, features } = build()
+    expect(landingLine(snap, bhce, features, projects)).toBe('Uses DAWGS work on sennit/q, not in a release yet. Land DAWGS first.')
+  })
+  it('names one in the same project by its title, and a gone one by the title the link kept', () => {
+    const { bhce, features } = build()
+    const sibling = featureView({ id: 'fs', projectId: 'pc', title: 'Fix ingest' })
+    expect(landingLine({ ...snap, featureId: 'fs' }, bhce, { ...features, fs: sibling }, projects))
+      .toBe('Uses Fix ingest work on sennit/q, not in a release yet. Land Fix ingest first.')
+    expect(landingLine({ ...snap, featureId: 'gone' }, bhce, features, projects))
+      .toBe('Uses Add the query option work on sennit/q, not in a release yet. Land Add the query option first.')
+  })
+  it('words a stacked branch and a submodule', () => {
+    const { bhce, features } = build()
+    expect(landingLine({ kind: 'stack', branch: 'sennit/q' }, bhce, features, projects)).toBe('Contains sennit/q; land after it.')
+    expect(landingLine({ kind: 'submodule', submodule: 'vendor/q', commit: 'bbbbbbbbbb', branch: 'sennit/q' }, bhce, features, projects))
+      .toBe("The submodule vendor/q may point at bbbbbbb, which is only in Sennit's clone and your project folder's sennit/q.")
+  })
+})
+
+describe('escalationSenders', () => {
+  const esc = (over: Partial<EscalationAsk> = {}): EscalationAsk =>
+    ({ id: 'a', at: '', kind: 'escalation', messageIds: [1], senders: ['Add the query option'], sessionId: 's', reasoning: '', suggestion: '', edits: [], ...over })
+  it('names a sender in another project by its project and one in the same project by its title, once each', () => {
+    const { bhce, features } = build()
+    const sibling = featureView({ id: 'fs', projectId: 'pc', title: 'Fix ingest' })
+    const twin = featureView({ id: 'ft', projectId: 'pd', title: 'Other DAWGS work' })
+    const from = [{ featureId: 'fd', title: 'Add the query option' }, { featureId: 'fs', title: 'Fix ingest' }, { featureId: 'ft', title: 'Other DAWGS work' }]
+    expect(escalationSenders(esc({ from }), bhce, { ...features, fs: sibling, ft: twin }, projects)).toEqual(['DAWGS', 'Fix ingest'])
+  })
+  it('falls back to the stored title for a gone feature, and to senders for an escalation saved without ids', () => {
+    const { bhce, features } = build()
+    expect(escalationSenders(esc({ from: [{ featureId: 'gone', title: 'Old work' }] }), bhce, features, projects)).toEqual(['Old work'])
+    expect(escalationSenders(esc(), bhce, features, projects)).toEqual(['Add the query option'])
+  })
+})
+
+describe('needDetail', () => {
+  const declined = (over: Partial<NonNullable<NeedsYou['declined']>> = {}): NeedsYou => ({
+    reason: 'request_declined', detail: 'Add the query option declined "A limit": no', retry: 'link',
+    declined: { featureId: 'fd', targetTitle: 'Add the query option', title: 'A limit', note: 'no', ...over },
+  })
+  it('names the feature that declined: by project when elsewhere, by title in the same project', () => {
+    const { bhce, features } = build()
+    expect(needDetail(declined(), bhce, features, projects)).toBe('DAWGS declined "A limit": no')
+    const sibling = featureView({ id: 'fs', projectId: 'pc', title: 'Fix ingest' })
+    expect(needDetail(declined({ featureId: 'fs', targetTitle: 'Fix ingest' }), bhce, { ...features, fs: sibling }, projects)).toBe('Fix ingest declined "A limit": no')
+  })
+  it('keeps the recorded target for a gone feature or a new-feature request, and the detail for a need saved without one', () => {
+    const { bhce, features } = build()
+    expect(needDetail(declined({ featureId: 'gone' }), bhce, features, projects)).toBe('Add the query option declined "A limit": no')
+    expect(needDetail(declined({ featureId: undefined, targetTitle: 'a new feature in DAWGS' }), bhce, features, projects))
+      .toBe('a new feature in DAWGS declined "A limit": no')
+    const legacy: NeedsYou = { reason: 'request_declined', detail: 'Old title declined "A limit": no', retry: 'link' }
+    expect(needDetail(legacy, bhce, features, projects)).toBe('Old title declined "A limit": no')
+    expect(needDetail({ reason: 'session_failed', detail: 'crashed', retry: 'implementer' }, bhce, features, projects)).toBe('crashed')
   })
 })

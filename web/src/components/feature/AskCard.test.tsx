@@ -112,6 +112,20 @@ describe('AskCard', () => {
     expect(post).toHaveBeenCalledWith('/api/features/fd/act', { type: 'answer_ask', askId: 'a2', answer: 'accept' })
   })
 
+  it('names escalation senders by their project when elsewhere, by their title in the same project', () => {
+    const esc = (over: Record<string, unknown>) =>
+      ({ id: 'a2', at: new Date().toISOString(), kind: 'escalation', messageIds: [1], senders: ['Use it'], sessionId: 'as1', reasoning: 'r', suggestion: '', edits: [], ...over }) as Ask
+    const f = featureView({ id: 'fd', title: 'Add the query option', projectId: 'p1' })
+    const sibling = featureView({ id: 'fs', title: 'Fix ingest', projectId: 'p1' })
+    useSennit.setState({ features: { fd: f, fs: sibling, fb: featureView({ id: 'fb', title: 'Use it', projectId: 'p2' }) } })
+    render(<AskCard feature={f} ask={esc({ from: [{ featureId: 'fb', title: 'Use it' }, { featureId: 'fs', title: 'Fix ingest' }] })} />)
+    expect(screen.getByText('BHCE, Fix ingest changed something this relies on')).toBeTruthy()
+    cleanup()
+    // Saved before escalations carried ids: the titles it kept.
+    render(<AskCard feature={f} ask={esc({})} />)
+    expect(screen.getByText('Use it changed something this relies on')).toBeTruthy()
+  })
+
   it('opens the assessment from an escalation', async () => {
     renderCard(
       ({ id: 'a2', at: new Date().toISOString(), kind: 'escalation', messageIds: [1], senders: ['DAWGS'], sessionId: 'as1', reasoning: 'r', suggestion: '', edits: [] }) as Ask,

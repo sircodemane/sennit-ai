@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pushPending } from '../../../../shared/workflow.ts'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
-import { connections, otherName } from '../../connections.ts'
+import { connections, landingLine, otherName } from '../../connections.ts'
 import { openFromPanel, showFeature, useFeatureAct } from '../../featureActions.ts'
 import { inboundLine, REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
 import { displayPath } from '../../format.ts'
@@ -297,12 +297,14 @@ function Inbound({ feature }: { feature: FeatureView }) {
 }
 
 function Landing({ feature }: { feature: FeatureView }) {
+  const features = useSennit((s) => s.features)
+  const projects = useSennit((s) => s.projects)
   if (feature.landing.length === 0) return null
   return (
     <div className={styles.section}>
       <h3 className={styles.heading}>Before you land</h3>
       <div className={styles.landing}>
-        {feature.landing.map((note, i) => <p key={i} className={styles.landingNote}>{note}</p>)}
+        {feature.landing.map((note, i) => <p key={i} className={styles.landingNote}>{landingLine(note, feature, features, projects)}</p>)}
       </div>
     </div>
   )

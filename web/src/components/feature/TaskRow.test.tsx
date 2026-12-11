@@ -278,6 +278,29 @@ describe('TaskRow', () => {
       expect(err.mock.calls.some((c) => String(c[0]).includes('same key'))).toBe(false)
     })
 
+    it('names who declined a request by its project when elsewhere, by its title in the same project', () => {
+      const need = (featureId: string, targetTitle: string) => ({
+        reason: 'request_declined' as const, detail: `${targetTitle} declined "A limit": no`, retry: 'link' as const,
+        declined: { featureId, targetTitle, title: 'A limit', note: 'no' },
+      })
+      const elsewhere = task({ id: 't2', order: 2, status: 'needs_you', needsYou: need('fd', 'Add the query option') })
+      showIn(bhce({ tasks: [task({ id: 't1', order: 1, status: 'approved' }), elsewhere] }), elsewhere)
+      expect(screen.getByText('request declined: DAWGS declined "A limit": no')).toBeTruthy()
+      cleanup()
+      const sibling = featureView({ id: 'fs', projectId: 'pc', title: 'Fix ingest' })
+      const same = task({ id: 't2', order: 2, status: 'needs_you', needsYou: need('fs', 'Fix ingest') })
+      const f = bhce({ tasks: [task({ id: 't1', order: 1, status: 'approved' }), same] })
+      useSennit.setState({ features: { fd: dawgs(), fc: f, fs: sibling }, projects, selectedFeatureId: 'fc' })
+      render(<ul><TaskRow feature={f} task={same} index={2} /></ul>)
+      expect(screen.getByText('request declined: Fix ingest declined "A limit": no')).toBeTruthy()
+    })
+
+    it('shows a declined request saved before it carried an id by its stored detail', () => {
+      const t = task({ id: 't2', order: 2, status: 'needs_you', needsYou: { reason: 'request_declined', detail: 'Add the query option declined "A limit": no', retry: 'link' } })
+      showIn(bhce({ tasks: [task({ id: 't1', order: 1, status: 'approved' }), t] }), t)
+      expect(screen.getByText('request declined: Add the query option declined "A limit": no')).toBeTruthy()
+    })
+
     it('names a requester that is not in the store by the title it left', () => {
       const t = task({ requestedBy: { featureId: 'gone', taskId: 't1', title: 'Old feature' } })
       show(t)
