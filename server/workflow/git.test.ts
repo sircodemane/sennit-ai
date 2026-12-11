@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloneExists, git, makeDeletable, PushRefused } from './git.ts'
 
 const run = promisify(execFile)
@@ -491,6 +491,20 @@ describe('git', () => {
       const lower = ['c:/users/x/.sennit', 'c:\\users\\x\\.sennit']
       if (process.platform === 'win32') expect(await git.findPaths(repo, base, 'HEAD', lower)).toBeDefined()
       else expect(await git.findPaths(repo, base, 'HEAD', lower)).toBeUndefined()
+    })
+
+    it('searches only the net change: a path a later commit takes out is not found', async () => {
+      const base = await git.head(repo)
+      await commitIn(repo, 'go.work', 'use C:/Users/x/.sennit/snapshots/f/abc\n')
+      await commitIn(repo, 'go.work', 'use ../other\n')
+      expect(await git.findPaths(repo, base, 'HEAD', ['C:/Users/x/.sennit'])).toBeUndefined()
+    })
+
+    it('a search git cannot run finds nothing instead of throwing', async () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect(await git.findPaths(repo, 'no-such-commit', 'HEAD', ['x'])).toBeUndefined()
+      expect(err).toHaveBeenCalledOnce()
+      err.mockRestore()
     })
 
     it('lists changed files', async () => {

@@ -59,7 +59,10 @@ export type GitOps = {
   remoteUrl(gitRoot: string): Promise<string | undefined>
   /** The path of the submodule in the clone whose URL is `url`. */
   submodulePathFor(cloneRoot: string, url: string): Promise<string | undefined>
-  /** The first needle found in what `from..to` committed; case-insensitive on Windows. */
+  /**
+   * The first needle found in the lines `git diff from to` adds (the net change, so a later commit can take a path out
+   * again); case-insensitive on Windows. A diff git can't give (too large, a bad commit) is logged and finds nothing.
+   */
   findPaths(dir: string, from: string, to: string, needles: string[], platform?: NodeJS.Platform): Promise<string | undefined>
   /** Keeps untracked `paths` out of `git status` through the clone's own exclude file. */
   excludeLocal(clonePath: string, paths: string[]): Promise<void>
@@ -88,6 +91,18 @@ async function runGit(cwd: string, args: string[], o: { timeout?: number; env?: 
 
 const splitZ = (out: string) => out.split('\0').filter((s) => s !== '')
 const splitLines = (out: string) => out.split(/\r?\n/).filter((s) => s !== '')
+/** The lines a unified diff adds, without their `+`; file headers (`+++ b/...`) are left out. */
+function addedLines(diff: string): string[] {
+  const out: string[] = []
+  let inHunk = false
+  for (const line of splitLines(diff)) {
+    if (line.startsWith('diff --git ')) inHunk = false
+    else if (line.startsWith('@@')) inHunk = true
+    else if (inHunk && line.startsWith('+')) out.push(line.slice(1))
+  }
+  return out
+}
+
 /** A git path (always `/`) as a filesystem path under `root`. */
 const under = (root: string, rel: string) => path.join(root, ...rel.split('/').filter((s) => s !== ''))
 
@@ -390,9 +405,16 @@ export const git: GitOps = {
   },
 
   async findPaths(dir, from, to, needles, platform = process.platform) {
-    const log = await runGit(dir, ['-c', 'core.quotepath=false', 'log', '-p', '--no-color', '--no-ext-diff', `${from}..${to}`])
+    let diff: string
+    try {
+      diff = await runGit(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', from, to])
+    } catch (err) {
+      console.error(`Sennit could not search ${from}..${to} in ${dir} for local paths: ${(err as Error).message}`)
+      return undefined
+    }
     const windows = platform === 'win32'
-    const text = windows ? log.toLowerCase() : log
+    const added = addedLines(diff).join('\n')
+    const text = windows ? added.toLowerCase() : added
     return needles.find((n) => n !== '' && text.includes(windows ? n.toLowerCase() : n))
   },
 

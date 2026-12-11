@@ -139,6 +139,57 @@ describe('TaskRow', () => {
     expect((await screen.findByRole('alert')).textContent).toBe("Task t1 is approved; that isn't possible now.")
   })
 
+  it('offers Retry for a task whose link failed, and no Request changes', async () => {
+    const post = posted()
+    show(task({ id: 't1', status: 'needs_you', dependsOn: ['up/t1'], needsYou: { reason: 'link_failed', detail: 'No clone.', retry: 'link' } }))
+    expect(screen.queryByRole('button', { name: 'Request changes…' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'retry', taskId: 't1' })
+  })
+
+  it('a ready blocked task offers Start', async () => {
+    const post = posted()
+    show(task({ id: 't1', status: 'blocked', ready: true, dependsOn: ['up/t1'] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'start_task', taskId: 't1' })
+  })
+
+  it('a blocked task says what it waits on, with no Start until ready', () => {
+    const up = featureView({ id: 'up', title: 'Upstream', tasks: [task({ id: 'a', order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'implementing' })] })
+    const t = task({ id: 't1', status: 'blocked', dependsOn: ['up/a', 'up/b', 'gone/t9'] })
+    const f = featureView({ tasks: [t] })
+    useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
+    render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
+    expect(screen.getByText('Waiting on Upstream · task 2')).toBeTruthy()
+    expect(screen.getByText('Waiting on gone/t9')).toBeTruthy()
+    expect(screen.queryByText('Waiting on Upstream · task 1')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
+  })
+
+  it('offers Remove dependency per external ref on a blocked task', async () => {
+    const post = posted()
+    const up = featureView({ id: 'up', title: 'Upstream', tasks: [task({ id: 'a' })] })
+    const t = task({ id: 't2', status: 'blocked', dependsOn: ['t1', 'up/a', 'gone/t9'] })
+    const f = featureView({ tasks: [t] })
+    useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
+    render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
+    expect(screen.getAllByRole('button', { name: /^Remove dependency/ })).toHaveLength(2)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on Upstream' }))
+    expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'remove_dependency', taskId: 't2', ref: 'up/a' })
+    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on gone/t9' }))
+    expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'remove_dependency', taskId: 't2', ref: 'gone/t9' })
+  })
+
+  it('offers Remove dependency for a lost dependency, a merge conflict or a failed link only', () => {
+    for (const reason of ['dependency_lost', 'stack_conflict', 'link_failed'] as const) {
+      show(task({ status: 'needs_you', dependsOn: ['up/a'], needsYou: { reason, detail: 'x', retry: 'link' } }))
+      expect(screen.getByRole('button', { name: 'Remove dependency on up/a' })).toBeTruthy()
+      cleanup()
+    }
+    show(task({ status: 'needs_you', dependsOn: ['up/a'], needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } }))
+    expect(screen.queryByRole('button', { name: /^Remove dependency/ })).toBeNull()
+  })
+
   it('offers no task actions outside the running phase', () => {
     show(task({ status: 'your_review' }), { phase: 'done' })
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()

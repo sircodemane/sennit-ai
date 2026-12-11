@@ -1300,6 +1300,38 @@ describe('cross-feature dependencies', () => {
       expect(r.effects).toEqual([])
     }
   })
+  it('dependencies_changed starts a waiting first task when nothing is live (its blocked task was deleted)', () => {
+    const s = state({ phase: 'running' }, [task({ id: 't1', status: 'approved' }), task({ id: 't3', order: 3 })])
+    const r = step(s, { type: 'dependencies_changed' }, ctx({ head: 'h1' }))
+    expect(r.state.tasks[1]).toMatchObject({ status: 'implementing', startCommit: 'h1' })
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't3' }])
+    const paused = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, s.tasks)
+    expect(step(paused, { type: 'dependencies_changed' }, ctx({ head: 'h1' })).effects).toEqual([])
+  })
+  it('remove_dependency is allowed for a stack conflict or a failed link', () => {
+    for (const reason of ['stack_conflict', 'link_failed'] as const) {
+      const s = state({ phase: 'running' }, [task({ id: 't1', status: 'needs_you', dependsOn: ['up/t3'], needsYou: { reason, detail: 'x', retry: 'link' } })])
+      const r = step(s, act({ type: 'remove_dependency', taskId: 't1', ref: 'up/t3' }), ctx({ head: 'h1' }))
+      expect(r.error).toBeUndefined()
+      expect(r.state.tasks[0]).toMatchObject({ status: 'implementing', dependsOn: [] })
+      expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+    }
+  })
+  it('request_changes is refused for a task that has not been linked', () => {
+    const s = state({ phase: 'running' }, [task({ id: 't1', status: 'needs_you', dependsOn: ['up/t3'], needsYou: { reason: 'link_failed', detail: 'x', retry: 'link' } })])
+    const r = step(s, act({ type: 'request_changes', taskId: 't1', note: 'do more' }), ctx({ head: 'h1' }))
+    expect(r.error).toBe("Retry or remove the dependency first: this task hasn't been linked to the work it depends on.")
+    expect(r.effects).toEqual([])
+  })
+  it('gates_changed to dependencyStart auto starts a ready blocked task, unless paused', () => {
+    const tasks = [task({ id: 't1', status: 'blocked', ready: true, dependsOn: ['up/t3'] })]
+    const c = ctx({ deps: { 'up/t3': dep('met') } })
+    const r = step(state({ phase: 'running' }, tasks), { type: 'gates_changed' }, c)
+    expect(r.effects).toEqual([{ kind: 'link', taskId: 't1' }])
+    expect(r.state.feature.linking).toBe('t1')
+    expect(step(state({ phase: 'running' }, tasks), { type: 'gates_changed' }, ctx({ gates: askGates, deps: { 'up/t3': dep('met') } })).effects).toEqual([])
+    expect(step(state({ phase: 'running', paused: { resume: { kind: 'none' } } }, tasks), { type: 'gates_changed' }, c).effects).toEqual([])
+  })
   it('a task without external refs starts as before', () => {
     const s = state({ phase: 'running' }, [task({ id: 't1', status: 'your_review' }), task({ id: 't2', order: 2, dependsOn: ['t1'] })])
     const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'h1' }))

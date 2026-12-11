@@ -79,6 +79,14 @@ describe('checkExternal', () => {
     const errs = checkExternal(w, 'down', [task({ dependsOn: ['up/t1'] }), task({ id: 't2', order: 2, dependsOn: ['up/t2'] })])
     expect(errs.filter((e) => e.includes('has no saved plan yet'))).toHaveLength(1)
   })
+  it('checks only refs of open tasks, and with stored tasks only the new or changed refs', () => {
+    const w = world(feat('down', []))
+    expect(checkExternal(w, 'down', [task({ status: 'approved', dependsOn: ['gone/t1'] }), task({ id: 't2', order: 2, status: 'skipped', dependsOn: ['gone/t2'] })])).toEqual([])
+    const stored = [task({ dependsOn: ['gone/t1'] })]
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['gone/t1'] })], stored)).toEqual([])
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['gone/t1', 'gone/t2'] })], stored)).toHaveLength(1)
+    expect(checkExternal(w, 'down', [task({ id: 't2', dependsOn: ['gone/t1'] })], stored)).toHaveLength(1) // another task
+  })
   it('ignores order edges to approved tasks', () => {
     const w = world(feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('B', [task({ id: 't1', dependsOn: ['A/t2'] }), task({ id: 't2', order: 2 })]))
     expect(checkExternal(w, 'A', [task({ id: 't1', status: 'approved', dependsOn: ['B/t2'] }), task({ id: 't2', order: 2 })])).toEqual([])

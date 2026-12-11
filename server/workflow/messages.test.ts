@@ -122,6 +122,8 @@ describe('Linked work', () => {
     expect(m).toContain('## Linked work')
     expect(m).toContain('DAWGS (branch sennit/q, commit abcdef1): a read-only copy is at C:/h/snapshots/u/abcdef123456.')
     expect(m).toContain('mcp__sennit__register_link')
+    expect(m).toContain('If you already have link files from an earlier task, update them to the path above.')
+    expect(m).toContain('If the only way to link is to edit a tracked file, stop and say so instead: Sennit will ask the person.')
     expect(m.indexOf('## Linked work')).toBeGreaterThan(m.indexOf('## Done when'))
   })
   it('says how a submodule and a stack are available, and fixers get it too', () => {

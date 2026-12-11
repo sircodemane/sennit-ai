@@ -16,7 +16,7 @@ The summary says what you did, what you tested and the result, and anything the 
 
 ## Linked work
 
-When the first message has a Linked work section, another feature's work is available to this one. Link to it only for building and testing, through files git doesn't track (go.work, .cargo/config.toml, npm link and the like). Register those files with `mcp__sennit__register_link`; Sennit keeps them out of git. Never commit a path into Sennit's folders: Sennit checks your commits for one.
+When the first message has a Linked work section, another feature's work is available to this one. Link to it only for building and testing, through files git doesn't track (go.work, .cargo/config.toml, npm link and the like). Register those files with `mcp__sennit__register_link`; Sennit keeps them out of git. If you already have link files from an earlier task, update them to the path in the Linked work section. If the only way to link is to edit a tracked file, stop and say so instead: Sennit will ask the person. Never commit a path into Sennit's folders: Sennit checks your commits for one.
 
 ## The branch
 

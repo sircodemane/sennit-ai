@@ -64,7 +64,9 @@ function linkLine(l: TaskLink): string {
 
 const LINK_RULE =
   "Link to this work only for building and testing, through files git doesn't track (go.work, .cargo/config.toml, npm link and the like). " +
-  "Register those files with mcp__sennit__register_link. Never commit a path into Sennit's folders: Sennit checks your commits for one."
+  'Register those files with mcp__sennit__register_link. If you already have link files from an earlier task, update them to the path above. ' +
+  'If the only way to link is to edit a tracked file, stop and say so instead: Sennit will ask the person. ' +
+  "Never commit a path into Sennit's folders: Sennit checks your commits for one."
 
 function linkedWork(links: TaskLink[] | undefined): string[] {
   return links && links.length > 0 ? [section('Linked work', `${links.map(linkLine).join('\n')}\n\n${LINK_RULE}`)] : []

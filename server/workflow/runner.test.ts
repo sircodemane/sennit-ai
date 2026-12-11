@@ -12,7 +12,7 @@ import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
-import { FINISHED_REPLY, LINK_LEAK, RESUME_TEXT } from './machine.ts'
+import { FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, RESUME_TEXT } from './machine.ts'
 import { FeatureStore } from './store.ts'
 import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
@@ -1311,6 +1311,68 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     await load()
     expect(await exists(orphan)).toBe(false)
     expect(await exists(used)).toBe(true)
+  })
+
+  it('an edit that drops a blocked task\'s dependency starts the task', async () => {
+    const { down } = await upAndDown('p2')
+    const t = down.tasks[0]
+    await runner.act(down.id, { type: 'set_tasks', tasks: [{ id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen, dependsOn: [] }] })
+    await liveOf(down.id)
+    expect(view(down.id).tasks[0]).toMatchObject({ status: 'implementing', dependsOn: [] })
+    expect(view(down.id).tasks[0].startCommit).toBeDefined()
+  })
+
+  it('an edit that deletes a blocked task starts the next one', async () => {
+    const { down } = await upAndDown('p2')
+    await runner.act(down.id, { type: 'set_tasks', tasks: [{ title: 'Other', now: 'n', want: 'w', doneWhen: 'd' }] })
+    await liveOf(down.id)
+    expect(view(down.id).tasks.map((x) => x.status)).toEqual(['implementing'])
+  })
+
+  it('an approved task\'s dependency on a deleted feature does not lock out edits', async () => {
+    offReview()
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    await runner.act(up.id, { type: 'start' })
+    const upImpl = await liveOf(up.id)
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }, planned('d')])
+    await runner.act(down.id, { type: 'start' })
+    await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const downImpl = await liveOf(down.id)
+    await finishTask(down.id, downImpl, 'c.txt')
+    await waitFor(() => view(down.id).tasks[0].status === 'approved', 'Down task 1 approved')
+    await runner.remove(up.id, { removeClone: true })
+    const [t1, t2] = view(down.id).tasks
+    const same = (t: Task) => ({ id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen, areas: t.areas, dependsOn: t.dependsOn })
+    await runner.act(down.id, { type: 'set_tasks', tasks: [same(t1), same(t2), { title: 'Added', now: 'n', want: 'w', doneWhen: 'd' }] })
+    expect(view(down.id).tasks.map((t) => t.title)).toEqual([t1.title, t2.title, 'Added'])
+  })
+
+  it('a leak taken out by a later commit passes', async () => {
+    const { f, clone } = await toImplementer()
+    const file = path.join(clone.sessionCwd, 'link.txt')
+    await fs.writeFile(file, path.join(home, 'snapshots', 'x'))
+    await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+    await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
+    await fs.writeFile(file, 'no link here\n')
+    await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+    await run('git', [...commitArgs, '-m', 'unlink'], { cwd: clone.sessionCwd })
+    expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: true, text: FINISHED_REPLY })
+    expect(view(f.id).tasks[0].status).not.toBe('needs_you')
+  })
+
+  it('a Retry after a committed local link still checks the task\'s whole change', async () => {
+    const { f, clone } = await toImplementer()
+    await fs.writeFile(path.join(clone.sessionCwd, 'link.txt'), path.join(home, 'snapshots', 'x'))
+    await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+    await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
+    const leak = LINK_LEAK(path.resolve(home))
+    expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: leak })
+    expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: true, text: HANDED_TO_PERSON })
+    expect(view(f.id).tasks[0].needsYou?.reason).toBe('local_link_committed')
+    await runner.act(f.id, { type: 'retry', taskId: 't1' })
+    await waitLive(f.id, 's4')
+    expect(await tool('s4', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: leak })
   })
 
   it('a task whose commits name a path into Sennit\'s folders is asked to take it out', async () => {

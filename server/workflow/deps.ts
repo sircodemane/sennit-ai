@@ -48,12 +48,18 @@ export function dependentsOf(world: World, featureId: string, taskIds?: string[]
   return out
 }
 
-export function checkExternal(world: World, featureId: string, tasks: Task[]): string[] {
+/**
+ * What is wrong with the tasks' dependencies on other features, plus any deadlock. Refs of approved or skipped tasks
+ * are history and never checked; given the `stored` tasks (an edit), only refs a task did not already have are.
+ */
+export function checkExternal(world: World, featureId: string, tasks: Task[], stored?: Task[]): string[] {
   const errors: string[] = []
   const noPlan = new Set<string>()
   for (const t of byOrder(tasks)) {
+    if (t.status === 'approved' || t.status === 'skipped') continue
     const n = numberOf(tasks, t.id)
-    for (const ref of t.dependsOn.filter(isExternalRef)) {
+    const had = stored?.find((s) => s.id === t.id)?.dependsOn ?? []
+    for (const ref of t.dependsOn.filter((r) => isExternalRef(r) && !had.includes(r))) {
       const p = parseRef(ref)
       if (!p) { errors.push(`Task ${n} depends on "${ref}", which is not a task reference.`); continue }
       if (p.featureId === featureId) { errors.push(`Task ${n} depends on "${ref}": use the task's own key.`); continue }

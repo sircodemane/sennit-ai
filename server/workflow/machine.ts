@@ -103,8 +103,9 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'setup_finished': return onSetupFinished(st, e.ok, e.output)
     case 'prepare_failed': return onPrepareFailed(st, e.error)
     case 'restarted': return onRestarted(st)
-    case 'gates_changed': return pushIfWaiting(st)
-    case 'dependencies_changed': return recheck(st, ['blocked'])
+    case 'gates_changed': return gatesChanged(st)
+    // A waiting first task with nothing live: the edit that removed the blocked task before it.
+    case 'dependencies_changed': return recheck(st, ['blocked', 'waiting'])
     case 'upstream_linked': return e.ok ? onLinked(st, e.taskId, e.links) : onLinkFailed(st, e.taskId, e.reason, e.detail)
   }
 }
@@ -557,6 +558,13 @@ function pushIfWaiting(st: Step): undefined {
   if (pushPending(f) && f.push?.error === undefined && st.ctx.gates.pushBack === 'auto') st.effects.push({ kind: 'push' })
 }
 
+/** The person saved settings: a waiting push may go, and with dependencyStart auto a ready blocked task starts. */
+function gatesChanged(st: Step): undefined {
+  pushIfWaiting(st)
+  // Only a ready task: the runner reads no HEAD for this event, which a task starting without a link would need.
+  if (st.ctx.gates.dependencyStart === 'auto' && firstOpen(st)?.ready) recheck(st, ['blocked'])
+}
+
 function onRestarted(st: Step): undefined {
   const f = st.s.feature
   if (f.worktree && !f.clone && (f.phase === 'preparing' || f.phase === 'running')) {
@@ -731,6 +739,7 @@ function approveAction(st: Step, taskId: string): string | undefined {
 function requestChanges(st: Step, taskId: string, note: string): string | undefined {
   const t = taskIn(st, 'request_changes', taskId, ['your_review', 'needs_you'])
   if (typeof t === 'string') return t
+  if (t.needsYou?.retry === 'link') return "Retry or remove the dependency first: this task hasn't been linked to the work it depends on."
   const text = note.trim()
   if (!text) return 'Say what should change.'
   interruptTask(st, t.id)
@@ -783,10 +792,13 @@ function startTask(st: Step, taskId: string): string | undefined {
   link(st, t)
 }
 
+/** Why a task that never got linked needs you: Remove dependency is offered for these. */
+const LINK_REASONS: (NeedsYouReason | undefined)[] = ['dependency_lost', 'stack_conflict', 'link_failed']
+
 function removeDependency(st: Step, taskId: string, ref: string): string | undefined {
   const t = taskIn(st, 'remove_dependency', taskId, ['blocked', 'needs_you'])
   if (typeof t === 'string') return t
-  if (t.status === 'needs_you' && t.needsYou?.reason !== 'dependency_lost') return `Task ${taskId} is ${t.status}; that isn't possible now.`
+  if (t.status === 'needs_you' && !LINK_REASONS.includes(t.needsYou?.reason)) return `Task ${taskId} is ${t.status}; that isn't possible now.`
   if (!t.dependsOn.includes(ref)) return `Task ${taskId} doesn't depend on ${ref}.`
   t.dependsOn = t.dependsOn.filter((r) => r !== ref)
   if (t.status === 'needs_you') {

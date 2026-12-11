@@ -430,7 +430,7 @@ export class WorkflowRunner {
 
   /**
    * Read inside the job: the time, the live gates, the feature's dependencies and dependents and, once there is a
-   * clone, its HEAD and cleanliness. A finished task's commits are searched for paths into Sennit's folders.
+   * clone, its HEAD and cleanliness. A finished task's change is searched for paths into Sennit's folders.
    */
   private async ctx(e: Entry, clone: CloneInfo | undefined, event: MachineEvent): Promise<Ctx> {
     const world = this.world()
@@ -442,9 +442,11 @@ export class WorkflowRunner {
       const [head, clean] = await Promise.all([this.git.head(clone.sessionCwd), this.git.isClean(clone.sessionCwd)])
       ctx.head = head
       ctx.clean = clean
-      const startHead = e.feature.live?.startHead
-      if (event.type === 'task_finished' && startHead !== undefined) {
-        const leak = await this.git.findPaths(clone.sessionCwd, startHead, 'HEAD', this.homeNeedles())
+      // The task's whole change: a commit that takes the path out again clears it, and a Retry still sees it.
+      const live = e.feature.live
+      const from = e.tasks.find((t) => t.id === live?.taskId)?.startCommit ?? live?.startHead
+      if (event.type === 'task_finished' && from !== undefined) {
+        const leak = await this.git.findPaths(clone.sessionCwd, from, 'HEAD', this.homeNeedles())
         if (leak !== undefined) ctx.leak = leak
       }
     }
@@ -464,7 +466,7 @@ export class WorkflowRunner {
     const r = editTasks(e.tasks, edits, { seq: seqOf(e.feature, e.tasks) })
     if (!r.ok) throw new Error(r.errors.join('\n'))
     const world = this.world()
-    const errors = checkExternal(world, e.feature.id, r.tasks)
+    const errors = checkExternal(world, e.feature.id, r.tasks, e.tasks)
     if (errors.length > 0) throw new Error(errors.join('\n'))
     const removed = e.tasks.filter((t) => !r.tasks.some((n) => n.id === t.id)).map((t) => t.id)
     if (removed.length > 0 && !confirmRemove) {
@@ -478,6 +480,8 @@ export class WorkflowRunner {
     e.tasks = r.tasks
     this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
     if (outline(e.feature, e.tasks) !== before) this.notifyDependents(e.feature.id)
+    // An edit may have dropped a blocked task's dependency, or the blocked task itself: the feature looks again.
+    if (phase === 'running') void this.post(e, { type: 'dependencies_changed' })
   }
 
   /** Every feature here, as the dependency checks see it. */
