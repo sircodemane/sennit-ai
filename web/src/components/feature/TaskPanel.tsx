@@ -52,7 +52,7 @@ function Strip({ feature }: { feature: FeatureView }) {
     <nav className={styles.strip} aria-label="Connections">
       {[...up, ...down].map((c) => (
         <button
-          key={c.label}
+          key={`${c.label.startsWith('←') ? 'up' : 'down'}:${c.featureId}`}
           type="button"
           className={styles.connection}
           data-waiting={c.waiting || undefined}
@@ -169,8 +169,8 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
     blocked && blocked.reason !== 'started_in_worktree' && phase === 'preparing' && blocked.retry === 'setup' && (
       <Button key="continue" disabled={busy} onClick={() => void act({ type: 'continue_anyway' })}>Continue anyway</Button>
     ),
-    assessor?.status === 'failed' && (
-      <Button key="retry-assessment" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry</Button>
+    assessor?.status === 'failed' && blocked?.reason !== 'started_in_worktree' && (
+      <Button key="retry-assessment" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry assessment</Button>
     ),
     blocked?.reason === 'stopped_without_finishing' && (
       <Button key="nudge" disabled={busy} onClick={() => void act({ type: 'nudge' })}>Nudge</Button>
@@ -284,7 +284,7 @@ function Inbound({ feature }: { feature: FeatureView }) {
   return (
     <div className={styles.section}>
       <h3 className={styles.heading}>From other features</h3>
-      {inbound.map((m, i) => <p key={i} className={styles.muted}>{inboundLine(m, sender(m.from.featureId, m.from.title))}</p>)}
+      {inbound.map((m) => <p key={m.id}className={styles.muted}>{inboundLine(m, sender(m.from.featureId, m.from.title))}</p>)}
       {phase === 'plan_review' && <p className={styles.muted}>Re-plan if these change the plan.</p>}
     </div>
   )

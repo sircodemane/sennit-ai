@@ -61,15 +61,33 @@ describe('AskCard', () => {
     expect(post).toHaveBeenCalledWith('/api/features/fd/act', { type: 'answer_ask', askId: 'a1', answer: 'decline', note: 'not now' })
   })
 
-  it('declines without a note when blank, and Cancel closes the box', async () => {
+  it('will not decline without a note, and Cancel closes the box', async () => {
     const post = posted()
     renderCard(requestAsk())
     await userEvent.click(screen.getByRole('button', { name: 'Decline…' }))
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByLabelText('Why? (BHCE sees this)')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Decline…' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    expect(post).toHaveBeenCalledWith('/api/features/fd/act', { type: 'answer_ask', askId: 'a1', answer: 'decline' })
+    const decline = screen.getByRole('button', { name: 'Decline' }) as HTMLButtonElement
+    expect(decline.disabled).toBe(true)
+    await userEvent.type(screen.getByLabelText('Why? (BHCE sees this)'), '   ')
+    expect(decline.disabled).toBe(true)
+    await userEvent.click(decline)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('hides Accept and Edit… until the target feature has a saved plan', () => {
+    for (const phase of ['requirements', 'planning'] as const) {
+      const f = featureView({ id: 'fd', title: 'Add the query option', projectId: 'p1', phase, tasks: [], asks: [requestAsk()] })
+      useSennit.setState({ features: { fd: f } })
+      render(<AskCard feature={f} ask={requestAsk()} />)
+      expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Edit…' })).toBeNull()
+      expect(screen.getByText('Accept once its plan is saved')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Decline…' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy()
+      cleanup()
+    }
   })
 
   it('Edit… opens the feature with the request in the panel', async () => {

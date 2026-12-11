@@ -72,7 +72,7 @@ describe('waitLine', () => {
 describe('waitedOnBy', () => {
   it('lists who waits on a task', () => {
     const { dawgs, features } = build()
-    expect(waitedOnBy(dawgs, 't3', features, projects)).toEqual(['BloodHound CE · task 2 waits on this'])
+    expect(waitedOnBy(dawgs, 't3', features, projects)).toEqual([{ key: 'fc/t2', text: 'BloodHound CE · Use the query option · task 2 waits on this' }])
     expect(waitedOnBy(dawgs, 't2', features, projects)).toEqual([])
   })
   it('drops dependents that are approved or skipped', () => {
@@ -85,9 +85,18 @@ describe('waitedOnBy', () => {
     const { dawgs, features } = build()
     const z = featureView({ id: 'fz', projectId: 'pd', title: 'Zed', tasks: [task({ id: 't1', dependsOn: ['fd/t3'] })] })
     const a = featureView({ id: 'fa', projectId: 'pd', title: 'Aye', tasks: [task({ id: 't1', order: 2, dependsOn: ['fd/t3'] }), task({ id: 't2', order: 1, dependsOn: ['fd/t3'] })] })
-    expect(waitedOnBy(dawgs, 't3', { ...features, fz: z, fa: a }, projects)).toEqual([
-      'Aye · task 1 waits on this', 'Aye · task 2 waits on this', 'BloodHound CE · task 2 waits on this', 'Zed · task 1 waits on this',
+    expect(waitedOnBy(dawgs, 't3', { ...features, fz: z, fa: a }, projects).map((l) => l.text)).toEqual([
+      'Aye · task 1 waits on this', 'Aye · task 2 waits on this', 'BloodHound CE · Use the query option · task 2 waits on this', 'Zed · task 1 waits on this',
     ])
+  })
+  it('tells apart two features of one other project, with unique keys', () => {
+    const { dawgs, features } = build()
+    const second = featureView({ id: 'fc2', projectId: 'pc', title: 'Show the limit', tasks: [task({ id: 't2', order: 2, dependsOn: ['fd/t3'] })] })
+    const lines = waitedOnBy(dawgs, 't3', { ...features, fc2: second }, projects)
+    expect(lines.map((l) => l.text)).toEqual([
+      'BloodHound CE · Show the limit · task 1 waits on this', 'BloodHound CE · Use the query option · task 2 waits on this',
+    ])
+    expect(new Set(lines.map((l) => l.key)).size).toBe(2)
   })
 })
 
@@ -123,13 +132,23 @@ describe('connections', () => {
 
 describe('requestLines', () => {
   const asked = { id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Support a limit', state: 'pending' as const }
-  it('words pending requests and a parked task', () => {
-    expect(requestLines(task({ parked: true, requested: [asked] })))
-      .toEqual(['Asked Add the query option for "Support a limit"; waiting for an answer', 'Finished for now; carries on when its request is done'])
+  it('words pending requests and a parked task, naming a feature in another project by its project', () => {
+    const { bhce, features } = build()
+    expect(requestLines(task({ parked: true, requested: [asked] }), bhce, features, projects))
+      .toEqual(['Asked DAWGS for "Support a limit"; waiting for an answer', 'Finished for now; carries on when its request is done'])
+  })
+  it('names a feature in the same project by its title, and keeps targetTitle when there is no feature', () => {
+    const { dawgs, features } = build()
+    const sibling = featureView({ id: 'fs', projectId: 'pd', title: 'Sibling' })
+    const all = { ...features, fs: sibling }
+    expect(requestLines(task({ requested: [{ ...asked, featureId: 'fs' }] }), dawgs, all, projects)).toEqual(['Asked Sibling for "Support a limit"; waiting for an answer'])
+    const forProject = { ...asked, featureId: undefined, targetTitle: 'a new feature in DAWGS' }
+    expect(requestLines(task({ requested: [forProject] }), dawgs, all, projects)).toEqual(['Asked a new feature in DAWGS for "Support a limit"; waiting for an answer'])
   })
   it('skips a declined request and says nothing for a plain task', () => {
-    expect(requestLines(task({ requested: [{ ...asked, state: 'declined' }] }))).toEqual([])
-    expect(requestLines(task())).toEqual([])
+    const { bhce, features } = build()
+    expect(requestLines(task({ requested: [{ ...asked, state: 'declined' }] }), bhce, features, projects)).toEqual([])
+    expect(requestLines(task(), bhce, features, projects)).toEqual([])
   })
 })
 
@@ -147,6 +166,11 @@ describe('waitingOn and featureLine', () => {
       { id: 'r2', projectId: 'pd', targetTitle: 'a new feature in DAWGS', title: 'R', state: 'pending' },
     ] })] })
     expect(featureLine(f, {}, projects)).toBe('task 1/1 · waiting on a new feature in DAWGS')
+  })
+  it('names a requested feature in another project by its project', () => {
+    const { bhce, features } = build()
+    const f = { ...bhce, tasks: [task({ id: 't1', parked: true, requested: [{ id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Q', state: 'pending' }] })] }
+    expect(waitingOn(f, features, projects)).toEqual(['DAWGS'])
   })
   it('is empty when the task is not blocked or parked, or the dependency is met', () => {
     const met = build({ t3: { status: 'approved' } })

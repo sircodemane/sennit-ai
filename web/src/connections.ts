@@ -39,24 +39,32 @@ export function waitLine(self: FeatureView, ref: string, features: Features, pro
 }
 
 /** The other features' tasks still waiting on this one, one line each. */
-export function waitedOnBy(self: FeatureView, taskId: string, features: Features, projects: ProjectInfo[]): string[] {
+export function waitedOnBy(self: FeatureView, taskId: string, features: Features, projects: ProjectInfo[]): { key: string; text: string }[] {
   const ref = `${self.id}/${taskId}`
-  const lines: string[] = []
+  const lines: { key: string; text: string }[] = []
   const others = Object.values(features).filter((f) => f.id !== self.id).sort((a, b) => a.title.localeCompare(b.title))
   for (const other of others) {
     const name = otherName(self, other, projects)
+    // Two features of one other project share its name, so the feature's title tells them apart.
+    const who = name === other.title ? name : `${name} · ${other.title}`
     for (const t of byOrder(other.tasks)) {
-      if (!finished(t) && t.dependsOn.includes(ref)) lines.push(`${name} · task ${taskNumber(other, t.id)} waits on this`)
+      if (!finished(t) && t.dependsOn.includes(ref)) lines.push({ key: `${other.id}/${t.id}`, text: `${who} · task ${taskNumber(other, t.id)} waits on this` })
     }
   }
   return lines
 }
 
+/** A pending request's target: the feature as the store has it, else the title the request recorded. */
+function requestTarget(r: NonNullable<Task['requested']>[number], self: FeatureView, features: Features, projects: ProjectInfo[]): string {
+  const target = r.featureId !== undefined ? features[r.featureId] : undefined
+  return target ? otherName(self, target, projects) : r.targetTitle
+}
+
 /** What a task has asked other features for, and that it is parked until they answer. */
-export function requestLines(task: Task): string[] {
+export function requestLines(task: Task, self: FeatureView, features: Features, projects: ProjectInfo[]): string[] {
   const lines = (task.requested ?? [])
     .filter((r) => r.state === 'pending')
-    .map((r) => `Asked ${r.targetTitle} for "${r.title}"; waiting for an answer`)
+    .map((r) => `Asked ${requestTarget(r, self, features, projects)} for "${r.title}"; waiting for an answer`)
   if (task.parked) lines.push('Finished for now; carries on when its request is done')
   return lines
 }
@@ -109,7 +117,7 @@ export function waitingOn(self: FeatureView, features: Features, projects: Proje
     if (task?.status === 'approved') continue
     names.push(feature ? otherName(self, feature, projects) : 'a deleted feature')
   }
-  for (const r of t.requested ?? []) if (r.state === 'pending') names.push(r.targetTitle)
+  for (const r of t.requested ?? []) if (r.state === 'pending') names.push(requestTarget(r, self, features, projects))
   return [...new Set(names)]
 }
 

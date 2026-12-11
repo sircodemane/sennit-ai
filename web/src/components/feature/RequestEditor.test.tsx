@@ -75,6 +75,25 @@ describe('RequestEditor', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it('disables Accept until the feature has a saved plan', () => {
+    for (const phase of ['requirements', 'planning'] as const) {
+      render(<RequestEditor feature={{ ...feature([ask()]), phase }} ask={ask()} onClose={() => {}} />)
+      expect((screen.getByRole('button', { name: 'Accept' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(screen.getByText('Accept once its plan is saved')).toBeTruthy()
+      cleanup()
+    }
+  })
+
+  it('stays open and shows the refusal when the server rejects', async () => {
+    vi.spyOn(api, 'post').mockRejectedValue(new api.ApiError(409, 'Out of date.'))
+    const onClose = vi.fn()
+    render(<RequestEditor feature={feature([ask()])} ask={ask()} onClose={onClose} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Out of date.')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Title')).toBeTruthy()
+  })
+
   it('Cancel closes without posting', async () => {
     const post = posted()
     const onClose = vi.fn()

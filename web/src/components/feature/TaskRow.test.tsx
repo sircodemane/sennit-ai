@@ -176,16 +176,27 @@ describe('TaskRow', () => {
     useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
     render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
     expect(screen.getAllByRole('button', { name: /^Remove dependency/ })).toHaveLength(2)
-    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on Upstream' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on Upstream · task 1' }))
     expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'remove_dependency', taskId: 't2', ref: 'up/a' })
-    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on gone/t9' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove dependency on a deleted feature' }))
     expect(post).toHaveBeenLastCalledWith('/api/features/f1/act', { type: 'remove_dependency', taskId: 't2', ref: 'gone/t9' })
+  })
+
+  it('tells two dependencies into one feature apart by task number', () => {
+    const up = featureView({ id: 'up', title: 'Upstream', tasks: [task({ id: 'a', order: 1 }), task({ id: 'b', order: 2 })] })
+    const t = task({ id: 't2', status: 'blocked', dependsOn: ['up/a', 'up/b', 'up/zz'] })
+    const f = featureView({ tasks: [t] })
+    useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
+    render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
+    expect(screen.getByRole('button', { name: 'Remove dependency on Upstream · task 1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove dependency on Upstream · task 2' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove dependency on Upstream' })).toBeTruthy()
   })
 
   it('offers Remove dependency for a lost dependency, a merge conflict or a failed link only', () => {
     for (const reason of ['dependency_lost', 'stack_conflict', 'link_failed'] as const) {
       show(task({ status: 'needs_you', dependsOn: ['up/a'], needsYou: { reason, detail: 'x', retry: 'link' } }))
-      expect(screen.getByRole('button', { name: 'Remove dependency on up/a' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Remove dependency on a deleted feature' })).toBeTruthy()
       cleanup()
     }
     show(task({ status: 'needs_you', dependsOn: ['up/a'], needsYou: { reason: 'session_failed', detail: 'x', retry: 'implementer' } }))
@@ -223,7 +234,16 @@ describe('TaskRow', () => {
     it('says which tasks elsewhere wait on this one', () => {
       const f = dawgs()
       showIn(f, f.tasks[2]!)
-      expect(screen.getByText('BloodHound CE · task 2 waits on this')).toBeTruthy()
+      expect(screen.getByText('BloodHound CE · Use the query option · task 2 waits on this')).toBeTruthy()
+    })
+
+    it('lists two features of one other project without repeating a line', () => {
+      const f = dawgs()
+      const second = featureView({ id: 'fc2', projectId: 'pc', title: 'Show the limit', tasks: [task({ id: 't1', order: 1, status: 'blocked', dependsOn: ['fd/t3'] })] })
+      useSennit.setState({ features: { fd: f, fc: bhce(), fc2: second }, projects, selectedFeatureId: 'fd' })
+      render(<ul><TaskRow feature={f} task={f.tasks[2]!} index={3} /></ul>)
+      expect(screen.getByText('BloodHound CE · Use the query option · task 2 waits on this')).toBeTruthy()
+      expect(screen.getByText('BloodHound CE · Show the limit · task 1 waits on this')).toBeTruthy()
     })
 
     it('shows calls made on the task with a why link to the assessment', async () => {
@@ -238,12 +258,12 @@ describe('TaskRow', () => {
     it('shows a pending request, a parked task and who requested a task', () => {
       const t = task({
         id: 't2', order: 2, status: 'waiting', parked: true,
-        requested: [{ id: 'r1', projectId: 'pd', featureId: 'fd', targetTitle: 'DAWGS', title: 'A limit', state: 'pending' }],
+        requested: [{ id: 'r1', projectId: 'pc', featureId: 'fc', targetTitle: 'Use the query option', title: 'A limit', state: 'pending' }],
         requestedBy: { featureId: 'fc', taskId: 't2', title: 'Use the query option' },
       })
       const f = featureView({ id: 'fd', projectId: 'pd', title: 'Add the query option', tasks: [task({ id: 't1', order: 1 }), t] })
       showIn(f, t)
-      expect(screen.getByText('Asked DAWGS for "A limit"; waiting for an answer')).toBeTruthy()
+      expect(screen.getByText('Asked BloodHound CE for "A limit"; waiting for an answer')).toBeTruthy()
       expect(screen.getByText('Finished for now; carries on when its request is done')).toBeTruthy()
       expect(screen.getByText('Requested by BloodHound CE · task 2')).toBeTruthy()
     })

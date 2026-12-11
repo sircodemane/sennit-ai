@@ -69,10 +69,16 @@ export function AskCard({ feature, ask }: { feature: FeatureView; ask: Ask }) {
         {ask.placement?.reason && <div className={cardStyles.note}>{`Goes in as task ${ask.placement.position}: ${ask.placement.reason}`}</div>}
       </>
     )
+    // The server refuses an accept until the feature has a saved plan.
+    const noPlanYet = feature.phase === 'requirements' || feature.phase === 'planning'
     buttons = (
       <>
-        <Button variant="primary" disabled={busy} onClick={() => void answer('accept')}>Accept</Button>
-        <Button disabled={busy} onClick={edit}>Edit…</Button>
+        {noPlanYet ? <span className={cardStyles.note}>Accept once its plan is saved</span> : (
+          <>
+            <Button variant="primary" disabled={busy} onClick={() => void answer('accept')}>Accept</Button>
+            <Button disabled={busy} onClick={edit}>Edit…</Button>
+          </>
+        )}
         <Button disabled={busy} onClick={() => setDeclining(true)}>Decline…</Button>
         <Button disabled={busy} onClick={openFeature}>Open</Button>
       </>
@@ -127,7 +133,7 @@ export function AskCard({ feature, ask }: { feature: FeatureView; ask: Ask }) {
             <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
           </label>
           <div className={cardStyles.btns}>
-            <Button variant="primary" disabled={busy} onClick={() => void answer('decline', note.trim()).then((ok) => ok && setDeclining(false))}>Decline</Button>
+            <Button variant="primary" disabled={busy || note.trim() === ''} onClick={() => void answer('decline', note.trim()).then((ok) => ok && setDeclining(false))}>Decline</Button>
             <Button disabled={busy} onClick={() => setDeclining(false)}>Cancel</Button>
           </div>
         </>
@@ -149,9 +155,9 @@ export function StartReadyCard({ feature, taskId }: { feature: FeatureView; task
     .filter((ref) => ref.includes('/'))
     .map((ref) => {
       const { feature: other, n } = refInfo(features, ref)
-      return other && n !== undefined ? `${otherName(feature, other, projects)} task ${n} → approved` : undefined
+      return other && n !== undefined ? { ref, text: `${otherName(feature, other, projects)} task ${n} → approved` } : undefined
     })
-    .filter((l): l is string => l !== undefined)
+    .filter((l): l is { ref: string; text: string } => l !== undefined)
   const open = () => {
     showFeature(feature.id)
     useSennit.setState({ panelOpen: true })
@@ -160,7 +166,7 @@ export function StartReadyCard({ feature, taskId }: { feature: FeatureView; task
     <div className={cardStyles.card} data-feature-card={feature.id} data-kind="start_ready">
       <Top feature={feature} />
       <div className={cardStyles.kind}>{`Ready to start task ${taskNumber(feature, taskId)}`}</div>
-      {lines.length > 0 && <div className={styles.body}>{lines.map((l) => <span key={l}>{l}</span>)}</div>}
+      {lines.length > 0 && <div className={styles.body}>{lines.map((l) => <span key={l.ref}>{l.text}</span>)}</div>}
       <div className={cardStyles.btns}>
         <Button variant="primary" disabled={busy} onClick={() => void act({ type: 'start_task', taskId })}>Start</Button>
         <Button disabled={busy} onClick={open}>Open</Button>

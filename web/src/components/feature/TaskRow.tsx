@@ -74,8 +74,9 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
     : `Requested by ${task.requestedBy.title}`)
   const calls = (feature.calls ?? []).filter((c) => c.taskId === task.id)
   const otherFeature = (ref: string) => {
-    const other = refInfo(features, ref).feature
-    return other ? otherName(feature, other, projects) : ref
+    const { feature: other, n } = refInfo(features, ref)
+    if (!other) return 'a deleted feature'
+    return n === undefined ? otherName(feature, other, projects) : `${otherName(feature, other, projects)} · task ${n}`
   }
   const removeButtons = canRemove
     ? externalRefs.map((ref) => (
@@ -121,9 +122,9 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
             : <span className={styles.wait} data-wait>{`Waiting on ${w.text}`}</span>}
         </p>
       ))}
-      {requestLines(task).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
+      {requestLines(task, feature, features, projects).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
       {requestedBy && <p className={styles.muted}>{requestedBy}</p>}
-      {waitedOnBy(feature, task.id, features, projects).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
+      {waitedOnBy(feature, task.id, features, projects).map((line) => <p key={line.key} className={styles.muted}>{line.text}</p>)}
       {calls.map((c) => <CallLine key={c.id} feature={feature} call={c} />)}
       {blocked && (task.ready || removeButtons.length > 0) && (
         <div className={styles.actions}>

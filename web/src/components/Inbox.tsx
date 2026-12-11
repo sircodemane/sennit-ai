@@ -28,7 +28,7 @@ export function Inbox({ hidden }: { hidden?: boolean }) {
           return ask ? <AskCard key={ask.id} feature={c.feature} ask={ask} /> : null
         }
         if (a.kind === 'start_ready' && a.taskId !== undefined) {
-          return <StartReadyCard key={`${c.feature.id}:start_ready`} feature={c.feature} taskId={a.taskId} />
+          return <StartReadyCard key={`${c.feature.id}:start_ready:${a.taskId}`} feature={c.feature} taskId={a.taskId} />
         }
         return <FeatureCard key={`${c.feature.id}:${a.kind}`} feature={c.feature} attention={a} />
       })}

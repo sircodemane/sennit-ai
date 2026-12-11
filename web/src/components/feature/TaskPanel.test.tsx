@@ -389,8 +389,21 @@ describe('TaskPanel', () => {
       show(featureView({ assessor: { id: 'a', status: 'failed', messageIds: [], toolCalled: false, error: 'It stopped.' } }))
       expect(screen.getByText('Needs you: assessment failed')).toBeTruthy()
       expect(screen.getByText('It stopped.')).toBeTruthy()
-      await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Retry assessment' }))
       expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'retry' })
+    })
+
+    it('labels the assessment retry apart from a blocked planner retry, and offers it not at all for a worktree start', () => {
+      const failed = { id: 'a', status: 'failed' as const, messageIds: [], toolCalled: false }
+      show(featureView({
+        phase: 'planning', assessor: failed,
+        blocked: { reason: 'stopped_without_finishing', detail: 'The planner stopped.', retry: 'planning' },
+      }))
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+      expect(screen.getAllByRole('button', { name: 'Retry assessment' })).toHaveLength(1)
+      cleanup()
+      show(featureView({ phase: 'planning', assessor: failed, blocked: { reason: 'started_in_worktree', detail: 'x', retry: 'setup' } }))
+      expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
     })
 
     it('links each assessment session', () => {

@@ -34,6 +34,9 @@ export function RequestEditor({ feature, ask, onClose }: { feature: FeatureView;
   const set = (patch: Partial<Fields>) => setFields({ ...fields, ...patch })
   const complete = [fields.title, fields.now, fields.want, fields.doneWhen].every((v) => v.trim() !== '')
 
+  // The server refuses an accept until the feature has a saved plan.
+  const noPlanYet = feature.phase === 'requirements' || feature.phase === 'planning'
+
   const accept = async () => {
     if (await act({ type: 'answer_ask', askId: ask.id, answer: 'accept', task: toTask(fields) })) onClose()
   }
@@ -60,9 +63,10 @@ export function RequestEditor({ feature, ask, onClose }: { feature: FeatureView;
         />
       </div>
       <div className={styles.actions}>
-        <Button variant="primary" disabled={busy || !complete} onClick={() => void accept()}>Accept</Button>
+        <Button variant="primary" disabled={busy || !complete || noPlanYet} onClick={() => void accept()}>Accept</Button>
         <Button disabled={busy} onClick={onClose}>Cancel</Button>
       </div>
+      {noPlanYet && <p className={styles.muted}>Accept once its plan is saved</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
     </div>
   )
