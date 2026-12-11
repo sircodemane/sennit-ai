@@ -65,11 +65,19 @@ export class SseReader {
     this.ended = true
   }
 
-  /** The first event (at or after `from`) matching `pred`. */
+  /** Where the next `next` starts looking: just after the event the last one returned. */
+  private cursor = 0
+
+  /** The first event (at or after `from`, by default after the last match) matching `pred`. */
   next<T extends ServerEvent>(pred: (e: ServerEvent) => e is T, what: string, from?: number): Promise<T>
   next(pred: (e: ServerEvent) => boolean, what: string, from?: number): Promise<ServerEvent>
-  next(pred: (e: ServerEvent) => boolean, what: string, from = 0): Promise<ServerEvent> {
-    return waitFor(() => this.events.slice(from).find(pred), what)
+  next(pred: (e: ServerEvent) => boolean, what: string, from = this.cursor): Promise<ServerEvent> {
+    return waitFor(() => {
+      const at = this.events.findIndex((e, i) => i >= from && pred(e))
+      if (at < 0) return undefined
+      this.cursor = at + 1
+      return this.events[at]
+    }, what)
   }
 
   close(): void {
