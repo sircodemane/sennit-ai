@@ -1,0 +1,122 @@
+import { isExternalRef, parseRef, type Feature, type Task } from '../../shared/workflow.ts'
+
+export type WorldFeature = { feature: Feature; tasks: Task[]; projectTitle: string }
+/** Every live feature by id; deleted features are absent. */
+export type World = Map<string, WorldFeature>
+export type DepState = { state: 'met' } | { state: 'waiting' } | { state: 'lost'; detail: string }
+
+const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
+/** The task's 1-based position in its feature's run order: the number the UI shows. */
+const numberOf = (tasks: Task[], taskId: string): number => byOrder(tasks).findIndex((t) => t.id === taskId) + 1
+
+export function depState(world: World, ref: string): DepState {
+  const parsed = parseRef(ref)
+  const up = parsed && world.get(parsed.featureId)
+  if (!parsed) return { state: 'lost', detail: `${ref} is not a task reference` }
+  if (!up) return { state: 'lost', detail: `${parsed.featureId} was deleted` }
+  const title = up.feature.title
+  const task = up.tasks.find((t) => t.id === parsed.taskId)
+  if (!task) return { state: 'lost', detail: `${title} no longer has that task` }
+  if (task.status === 'approved') return { state: 'met' }
+  if (task.status === 'skipped') return { state: 'lost', detail: `${title} · task ${numberOf(up.tasks, task.id)} was skipped` }
+  return { state: 'waiting' }
+}
+
+export function depStatesFor(world: World, featureId: string): Record<string, DepState> {
+  const out: Record<string, DepState> = {}
+  for (const t of world.get(featureId)?.tasks ?? []) {
+    for (const ref of t.dependsOn) if (isExternalRef(ref)) out[ref] = depState(world, ref)
+  }
+  return out
+}
+
+export function dependentsOf(world: World, featureId: string, taskIds?: string[]): { featureId: string; taskId: string; line: string }[] {
+  const out: { featureId: string; taskId: string; line: string }[] = []
+  const up = world.get(featureId)
+  for (const [id, wf] of world) {
+    if (id === featureId) continue
+    for (const t of byOrder(wf.tasks)) {
+      for (const ref of t.dependsOn) {
+        const p = isExternalRef(ref) ? parseRef(ref) : undefined
+        if (!p || p.featureId !== featureId || (taskIds && !taskIds.includes(p.taskId))) continue
+        const upTitle = up?.tasks.find((u) => u.id === p.taskId)?.title ?? p.taskId
+        out.push({ featureId: id, taskId: t.id, line: `${wf.feature.title} · task ${numberOf(wf.tasks, t.id)} depends on "${upTitle}"` })
+      }
+    }
+  }
+  return out
+}
+
+export function checkExternal(world: World, featureId: string, tasks: Task[]): string[] {
+  const errors: string[] = []
+  for (const t of byOrder(tasks)) {
+    const n = numberOf(tasks, t.id)
+    for (const ref of t.dependsOn.filter(isExternalRef)) {
+      const p = parseRef(ref)
+      if (!p) { errors.push(`Task ${n} depends on "${ref}", which is not a task reference.`); continue }
+      if (p.featureId === featureId) { errors.push(`Task ${n} depends on "${ref}": use the task's own key.`); continue }
+      const up = world.get(p.featureId)
+      if (!up) { errors.push(`Task ${n} depends on a feature Sennit doesn't have ("${ref}").`); continue }
+      if (up.feature.phase === 'requirements' || up.feature.phase === 'planning') {
+        errors.push(`${up.feature.title} has no saved plan yet; request a task from it later, or add the dependency once it has one.`)
+        continue
+      }
+      if (!up.tasks.some((u) => u.id === p.taskId)) errors.push(`Task ${n} depends on "${ref}", but ${up.feature.title} has no such task.`)
+    }
+  }
+  const cycle = findCycle(world, featureId, tasks)
+  if (cycle) errors.push(`These tasks would wait on each other forever: ${cycle.join(' → ')}.`)
+  return errors
+}
+
+/** The first dependency cycle among unfinished tasks, as `<feature title> · task <n>` labels closing back on the first. */
+function findCycle(world: World, featureId: string, tasks: Task[]): string[] | undefined {
+  const features = new Map<string, { title: string; tasks: Task[] }>()
+  for (const [id, wf] of world) features.set(id, { title: wf.feature.title, tasks: wf.tasks })
+  features.set(featureId, { title: world.get(featureId)?.feature.title ?? featureId, tasks })
+
+  const open = (t: Task) => t.status !== 'approved' && t.status !== 'skipped'
+  const key = (f: string, t: string) => `${f}/${t}`
+  const label = new Map<string, string>()
+  const edges = new Map<string, string[]>()
+  for (const [fid, f] of features) {
+    const ordered = byOrder(f.tasks)
+    const live = new Set(ordered.filter(open).map((t) => t.id))
+    ordered.forEach((t, i) => {
+      if (!open(t)) return
+      const k = key(fid, t.id)
+      label.set(k, `${f.title} · task ${i + 1}`)
+      const out: string[] = []
+      for (const ref of t.dependsOn) {
+        const p = isExternalRef(ref) ? parseRef(ref) : { featureId: fid, taskId: ref }
+        if (!p) continue
+        const target = features.get(p.featureId)?.tasks.find((u) => u.id === p.taskId)
+        if (target && open(target)) out.push(key(p.featureId, p.taskId))
+      }
+      const prev = ordered[i - 1]
+      if (prev && live.has(prev.id)) out.push(key(fid, prev.id))
+      edges.set(k, out)
+    })
+  }
+
+  const done = new Set<string>()
+  const stack: string[] = []
+  const visit = (k: string): string[] | undefined => {
+    const at = stack.indexOf(k)
+    if (at >= 0) return [...stack.slice(at), k]
+    if (done.has(k)) return undefined
+    stack.push(k)
+    for (const next of edges.get(k) ?? []) {
+      const c = visit(next)
+      if (c) return c
+    }
+    stack.pop()
+    done.add(k)
+    return undefined
+  }
+  for (const k of edges.keys()) {
+    const c = visit(k)
+    if (c) return c.map((x) => label.get(x) ?? x)
+  }
+  return undefined
+}

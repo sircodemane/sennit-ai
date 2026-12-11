@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest'
+import type { Feature, Task } from '../../shared/workflow.ts'
+import { checkExternal, depState, depStatesFor, dependentsOf, type World } from './deps.ts'
+
+const task = (over: Partial<Task> = {}): Task => ({
+  id: 't1', order: 1, title: 'Task', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
+  status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over,
+})
+const feat = (id: string, tasks: Task[], title = id === 'up' ? 'Up' : id, over: Partial<Feature> = {}) => ({
+  feature: { id, projectId: 'p', title, slug: id, createdAt: '', updatedAt: '', phase: 'running', specVersion: 1, tasksEdited: false, planningSessionIds: [], ...over } as Feature,
+  tasks, projectTitle: 'Proj',
+})
+const world = (...fs: ReturnType<typeof feat>[]): World => new Map(fs.map((f) => [f.feature.id, f]))
+
+describe('depState', () => {
+  it('met, waiting and lost', () => {
+    const w = world(feat('up', [task({ id: 't1', status: 'approved' }), task({ id: 't2', order: 2, status: 'implementing' }), task({ id: 't3', order: 3, status: 'skipped' })]))
+    expect(depState(w, 'up/t1')).toEqual({ state: 'met' })
+    expect(depState(w, 'up/t2')).toEqual({ state: 'waiting' })
+    expect(depState(w, 'up/t3')).toEqual({ state: 'lost', detail: 'Up · task 3 was skipped' })
+    expect(depState(w, 'gone/t1')).toMatchObject({ state: 'lost' })
+    expect(depState(w, 'up/t9')).toEqual({ state: 'lost', detail: 'Up no longer has that task' })
+  })
+  it('says a deleted feature was deleted', () => {
+    expect(depState(world(), 'gone/t1')).toEqual({ state: 'lost', detail: 'gone was deleted' })
+  })
+})
+
+describe('depStatesFor', () => {
+  it('is keyed by external ref only', () => {
+    const w = world(feat('up', [task({ id: 't1', status: 'approved' })]), feat('down', [task({ dependsOn: ['up/t1', 'zz'] })]))
+    expect(depStatesFor(w, 'down')).toEqual({ 'up/t1': { state: 'met' } })
+  })
+})
+
+describe('dependentsOf', () => {
+  it('names dependents', () => {
+    const w = world(feat('up', [task({ id: 't1', title: 'Add option' })]), feat('down', [task({ id: 't1', dependsOn: ['up/t1'] })], 'Down'))
+    expect(dependentsOf(w, 'up')).toEqual([{ featureId: 'down', taskId: 't1', line: 'Down · task 1 depends on "Add option"' }])
+  })
+  it('filters by task ids', () => {
+    const w = world(feat('up', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('down', [task({ id: 't1', dependsOn: ['up/t2'] })], 'Down'))
+    expect(dependentsOf(w, 'up', ['t1'])).toEqual([])
+    expect(dependentsOf(w, 'up', ['t2'])).toHaveLength(1)
+  })
+})
+
+describe('checkExternal', () => {
+  it('refuses a feature without a saved plan', () => {
+    const w = world(feat('up', [], 'Up', { phase: 'planning' }))
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['up/t1'] })])[0]).toContain('has no saved plan yet')
+  })
+  it('reports unknown feature, unknown task and own feature', () => {
+    const w = world(feat('up', [task()]), feat('down', []))
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['gone/t1'] })])[0]).toContain("depends on a feature Sennit doesn't have")
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['up/t9'] })])[0]).toContain('t9')
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['down/t1'] })])[0]).toContain("use the task's own key")
+  })
+  it('accepts a valid dependency', () => {
+    const w = world(feat('up', [task()]), feat('down', []))
+    expect(checkExternal(w, 'down', [task({ dependsOn: ['up/t1'] })])).toEqual([])
+  })
+  it('finds a deadlock through run order (A.t1 needs B.t2 while B.t1 needs A.t2)', () => {
+    const w = world(feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('B', [task({ id: 't1', dependsOn: ['A/t2'] }), task({ id: 't2', order: 2 })]))
+    const errs = checkExternal(w, 'A', [task({ id: 't1', dependsOn: ['B/t2'] }), task({ id: 't2', order: 2 })])
+    expect(errs.join()).toContain('would wait on each other forever')
+    expect(errs.join()).toMatch(/A · task 1 → B · task 2 → B · task 1 → A · task 2 → A · task 1\./)
+  })
+  it('ignores order edges to approved tasks', () => {
+    const w = world(feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('B', [task({ id: 't1', dependsOn: ['A/t2'] }), task({ id: 't2', order: 2 })]))
+    expect(checkExternal(w, 'A', [task({ id: 't1', status: 'approved', dependsOn: ['B/t2'] }), task({ id: 't2', order: 2 })])).toEqual([])
+  })
+})
