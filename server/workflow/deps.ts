@@ -1,5 +1,6 @@
 import { isExternalRef, parseRef, type Feature, type Task } from '../../shared/workflow.ts'
 import { samePath } from '../paths.ts'
+import { LOCKED } from './tasks.ts'
 
 export type WorldFeature = { feature: Feature; tasks: Task[]; projectTitle: string }
 /** Every live feature by id; deleted features are absent. */
@@ -129,6 +130,25 @@ function findCycle(world: World, featureId: string, tasks: Task[]): string[] | u
     if (c) return c.map((x) => label.get(x) ?? x)
   }
   return undefined
+}
+
+/**
+ * Where a task another feature asked for goes in this feature's list: last if that deadlocks nothing, else the latest
+ * earlier spot that doesn't, never before the tasks that have started or need you (the rule editTasks enforces).
+ */
+export function placeRequested(
+  world: World, featureId: string, current: Task[], fresh: Task, requesterTitle: string,
+): { tasks: Task[]; position: number; reason?: string } | { error: string } {
+  const ordered = byOrder(current)
+  const lead = ordered.filter((t) => LOCKED.includes(t.status) || t.status === 'needs_you').length
+  for (let position = ordered.length + 1; position > lead; position--) {
+    const candidate = [...ordered.slice(0, position - 1), fresh, ...ordered.slice(position - 1)].map((t, i) => ({ ...t, order: i + 1 }))
+    if (checkExternal(world, featureId, candidate, current).length) continue
+    if (position === ordered.length + 1) return { tasks: candidate, position }
+    const before = ordered[position - 1]
+    return { tasks: candidate, position, reason: `Goes before task ${position} "${before.title}": at the end it would wait on ${requesterTitle} while ${requesterTitle} waits on it.` }
+  }
+  return { error: "Sennit can't place this task anywhere without a deadlock." }
 }
 
 /** A git remote as `host/path`: no scheme, user or `.git`, host lower-cased; `git@host:a/b` equals `https://host/a/b`. */

@@ -1,4 +1,4 @@
-import { isExternalRef, type Task, type TaskEdit, type TaskStatus } from '../../shared/workflow.ts'
+import { isExternalRef, type Task, type TaskEdit, type TaskPatch, type TaskStatus } from '../../shared/workflow.ts'
 
 export const MAX_TASKS = 50
 export const MAX_FIELD_CHARS = 4000 // now/want/doneWhen/testFirst; title <= MAX_TITLE_CHARS
@@ -8,7 +8,7 @@ const MAX_TITLE_CHARS = 200
 export type PlannedTask = { key: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
 type Result = { ok: true; tasks: Task[]; seq: number } | { ok: false; errors: string[] }
 
-const LOCKED: TaskStatus[] = ['approved', 'skipped', 'implementing', 'agent_review', 'fixing', 'your_review']
+export const LOCKED: TaskStatus[] = ['approved', 'skipped', 'implementing', 'agent_review', 'fixing', 'your_review']
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -78,7 +78,7 @@ export function validatePlan(input: unknown, o: { seq?: number } = {}): Result {
 }
 
 const TEXT_FIELDS = ['title', 'now', 'want', 'doneWhen', 'testFirst'] as const
-function sameText(t: Task, e: Task): boolean {
+export function sameText(t: Task, e: Task): boolean {
   return TEXT_FIELDS.every((f) => (t[f] ?? undefined) === (e[f] ?? undefined))
     && JSON.stringify(t.areas) === JSON.stringify(e.areas) && JSON.stringify(t.dependsOn) === JSON.stringify(e.dependsOn)
 }
@@ -124,4 +124,21 @@ export function editTasks(current: Task[], edits: unknown, o: { seq?: number } =
 
   errors.push(...checkList(built, (i) => label(i, built[i].title)))
   return errors.length ? { ok: false, errors } : { ok: true, tasks: built, seq: next - 1 }
+}
+
+/** Suggested changes to waiting tasks, as the whole list of edits (ids kept) for editTasks to validate and apply. */
+export function patchTasks(current: Task[], patches: TaskPatch[]): { ok: true; edits: TaskEdit[] } | { ok: false; errors: string[] } {
+  const errors: string[] = []
+  const byId = new Map(current.map((t) => [t.id, t]))
+  for (const p of patches) {
+    const t = byId.get(p.id)
+    if (!t) errors.push(`There is no task ${p.id}.`)
+    else if (t.status !== 'waiting' && t.status !== 'blocked') errors.push(`Task "${t.title}" has started; this suggestion is out of date.`)
+  }
+  if (errors.length) return { ok: false, errors }
+  const edits = current.map((t): TaskEdit => {
+    const patch = patches.filter((p) => p.id === t.id).reduce<Partial<TaskEdit>>((all, p) => ({ ...all, ...p }), {})
+    return { title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen, ...(t.testFirst !== undefined ? { testFirst: t.testFirst } : {}), areas: t.areas, dependsOn: t.dependsOn, ...patch, id: t.id }
+  })
+  return { ok: true, edits }
 }

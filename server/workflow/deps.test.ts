@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Feature, Task } from '../../shared/workflow.ts'
-import { checkExternal, depState, depStatesFor, dependentsOf, normalizeRemote, sameRepo, type World } from './deps.ts'
+import { checkExternal, depState, depStatesFor, dependentsOf, normalizeRemote, placeRequested, sameRepo, type World } from './deps.ts'
 
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', order: 1, title: 'Task', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
@@ -104,5 +104,30 @@ describe('sameRepo', () => {
     expect(normalizeRemote('git@GitHub.com:Org/Lib.git')).toBe('github.com/Org/Lib')
     expect(normalizeRemote('https://GitHub.com/Org/Lib/')).toBe('github.com/Org/Lib')
     expect(normalizeRemote('ssh://git@github.com/Org/Lib.git')).toBe('github.com/Org/Lib')
+  })
+})
+
+describe('placeRequested', () => {
+  // Target T: t1 waiting, t2 waiting on R/t2. Requester R: t1 (implementing) will depend on the new task T/t3; t2 waiting.
+  const mk = (tTasks: Task[]) => {
+    const rTasks = [task({ id: 't1', status: 'implementing', dependsOn: ['T/t3'] }), task({ id: 't2', order: 2 })]
+    return world(feat('T', tTasks), feat('R', rTasks))
+  }
+  const fresh = task({ id: 't3', title: 'Requested', order: 3 })
+  it('places a requested task last, or before the first task that would deadlock', () => {
+    const current = [task({ id: 't1', title: 'First' }), task({ id: 't2', order: 2, title: 'Second', dependsOn: ['R/t2'] })]
+    const r = placeRequested(mk(current), 'T', current, fresh, 'R')
+    expect(r).toMatchObject({ position: 2, reason: 'Goes before task 2 "Second": at the end it would wait on R while R waits on it.' })
+    expect('tasks' in r && r.tasks.map((t) => [t.id, t.order])).toEqual([['t1', 1], ['t3', 2], ['t2', 3]])
+  })
+  it('puts it last when nothing deadlocks', () => {
+    const current = [task({ id: 't1' }), task({ id: 't2', order: 2 })]
+    const r = placeRequested(mk(current), 'T', current, fresh, 'R')
+    expect(r).toMatchObject({ position: 3 })
+    expect('reason' in r).toBe(false)
+  })
+  it('never goes before the tasks that have started, and errors when nowhere works', () => {
+    const current = [task({ id: 't1', status: 'implementing', dependsOn: ['R/t2'] })]
+    expect(placeRequested(mk(current), 'T', current, fresh, 'R')).toEqual({ error: "Sennit can't place this task anywhere without a deadlock." })
   })
 })

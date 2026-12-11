@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Task, TaskEdit } from '../../shared/workflow.ts'
-import { editTasks, seqOf, validatePlan, type PlannedTask } from './tasks.ts'
+import { editTasks, patchTasks, seqOf, validatePlan, type PlannedTask } from './tasks.ts'
 
 const planned = (over: Partial<PlannedTask> = {}): PlannedTask => ({ key: 'a', title: 'A', now: 'n', want: 'w', doneWhen: 'd', ...over })
 it('builds tasks with Sennit ids and mapped dependencies', () => {
@@ -83,5 +83,20 @@ describe('stable ids and qualified refs', () => {
     const tasks = (validatePlan([planned(), planned({ key: 'b' })]) as { tasks: Task[] }).tasks
     expect(seqOf({}, tasks)).toBe(2)
     expect(seqOf({ taskSeq: 9 }, tasks)).toBe(9)
+  })
+})
+
+describe('patchTasks', () => {
+  const t = (over: Partial<Task> = {}): Task => ({ id: 't1', order: 1, title: 'A', now: 'n', want: 'w', doneWhen: 'd', areas: ['x'], dependsOn: [], status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over })
+  it('patches waiting tasks and refuses started ones', () => {
+    expect(patchTasks([t({ id: 't1', status: 'implementing', title: 'A' })], [{ id: 't1', now: 'x' }])).toEqual({ ok: false, errors: ['Task "A" has started; this suggestion is out of date.'] })
+    expect(patchTasks([t()], [{ id: 't9', now: 'x' }])).toEqual({ ok: false, errors: ['There is no task t9.'] })
+  })
+  it('returns the whole list as edits with the patched fields overlaid, ids kept', () => {
+    const r = patchTasks([t(), t({ id: 't2', order: 2, title: 'B', status: 'blocked', testFirst: 'tf' })], [{ id: 't2', now: 'new', dependsOn: ['t1'] }])
+    expect(r).toEqual({ ok: true, edits: [
+      { id: 't1', title: 'A', now: 'n', want: 'w', doneWhen: 'd', areas: ['x'], dependsOn: [] },
+      { id: 't2', title: 'B', now: 'new', want: 'w', doneWhen: 'd', testFirst: 'tf', areas: ['x'], dependsOn: ['t1'] },
+    ] })
   })
 })
