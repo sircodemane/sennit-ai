@@ -70,8 +70,11 @@ export type Task = {
   links?: TaskLink[]
   /** Blocked, dependencies met, waiting on the `ask` gate. */
   ready?: true
-  /** finish_task parks the task instead of sending it to review. */
-  parked?: true
+  /**
+   * finish_task parks the task instead of sending it to review; it resumes in a session of this kind. Tasks saved
+   * before the kind was kept had `true`, which the store reads as `implementer`.
+   */
+  parked?: 'implementer' | 'fixer'
   /** Tasks this one asked other features for. */
   requested?: PendingRequest[]
   /** Set when another feature asked for this task. */
@@ -140,7 +143,7 @@ export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landi
 export type TaskEdit = { id?: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
 export type FeatureAction =
   | { type: 'plan_it' } | { type: 'replan'; confirmReplace?: boolean } | { type: 'back_to_requirements' } | { type: 'start' }
-  | { type: 'pause' } | { type: 'resume' } | { type: 'retry'; taskId?: string } | { type: 'continue_anyway' } | { type: 'nudge' }
+  | { type: 'pause' } | { type: 'resume' } | { type: 'retry'; taskId?: string } | { type: 'dismiss_assessor' } | { type: 'continue_anyway' } | { type: 'nudge' }
   | { type: 'approve'; taskId: string } | { type: 'request_changes'; taskId: string; note: string } | { type: 'skip'; taskId: string } | { type: 'push' }
   | { type: 'set_tasks'; tasks: TaskEdit[]; confirmRemove?: boolean }
   | { type: 'start_task'; taskId: string } | { type: 'remove_dependency'; taskId: string; ref: string }

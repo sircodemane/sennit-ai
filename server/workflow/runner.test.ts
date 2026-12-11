@@ -1663,6 +1663,93 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     expect(prompt).toContain('## Other work in this repo')
     expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
   })
+
+  it("the reviewer is told what other features told the task's implementer", async () => {
+    offReview()
+    settings.workflow.gates.taskReview = 'agent'
+    settings.workflow.projects = { p1: { gates: { taskReview: 'off' } } }
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const downImpl = await liveOf(down.id)
+    expect(createdFor(down.id, 'implementer')[0].prompt).toContain('approved task "Task a"')
+    await finishTask(down.id, downImpl, 'c.txt')
+    await liveOf(down.id, 'reviewer')
+    const prompt = createdFor(down.id, 'reviewer')[0].prompt!
+    expect(prompt).toContain('## What the implementer was told by other features')
+    expect(prompt).toContain('approved task "Task a"')
+  })
+
+  it('a new spec version on a feature others depend on tells them, with the version', async () => {
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(up.id, { type: 'back_to_requirements' })
+    expect(await tool(up.requirementsSessionId!, 'save_spec', { markdown: '# Spec 2' })).toMatchObject({ ok: true })
+    const inbound = await inboundOf(down.id, 'the plan_changed message')
+    expect(inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: 2 } }])
+  })
+
+  it('an approved task whose files git cannot read is still sent, with no files', async () => {
+    offReview()
+    const ops: GitOps = { ...git, async changedFiles() { throw new Error('git is busy') } }
+    await runner.shutdown()
+    runner = await load(ops)
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const inbound = await inboundOf(down.id, 'the approved message')
+    expect(inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'approved', taskId: 't1', files: [] } }])
+  })
+
+  it('a session start a newer one replaced marks no message delivered; the live one does', async () => {
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(up.id, { type: 'back_to_requirements' })
+    await tool(up.requirementsSessionId!, 'save_spec', { markdown: '# Spec 2' })
+    const [m] = await inboundOf(down.id, 'the plan_changed message')
+    const g = gate()
+    fake.hold = g.promise // keeps the first planner's session from existing yet
+    await runner.act(down.id, { type: 'replan' })
+    await waitFor(() => createdFor(down.id, 'planning').length === 2, 'the first replacement planner asked for')
+    await runner.act(down.id, { type: 'replan' })
+    await waitFor(() => createdFor(down.id, 'planning').length === 3, 'the second replacement planner asked for')
+    // Both were handed the message.
+    for (const p of createdFor(down.id, 'planning').slice(1)) expect(p.prompt).toContain('## From other features')
+    g.open()
+    fake.hold = undefined
+    const live = await waitFor(() => view(down.id).live?.sessionId, 'the newer planner of Down')
+    await waitFor(() => view(down.id).planningSessionIds.length === 2 && view(down.id).planningSessionIds, 'the newer planner recorded')
+    const row = db.prepare('SELECT delivered_session FROM message_recipients WHERE message_id = ? AND feature_id = ?').get(m.id, down.id) as { delivered_session: string | null }
+    expect(row.delivered_session).toBe(live)
+    expect(view(down.id).inbound).toEqual([])
+  })
+
+  it("a remote that git failed to read once is read again: two clones of one remote are one repo", async () => {
+    let failNext = false
+    const ops: GitOps = {
+      ...git,
+      async remoteUrl() {
+        if (failNext) {
+          failNext = false
+          throw new Error('git is busy')
+        }
+        return 'https://example.invalid/one.git'
+      },
+    }
+    await runner.shutdown()
+    runner = await load(ops)
+    const a = await plannedFeature('p1', 'A', [{ ...planned('a'), areas: ['src/export.ts'] }])
+    await runner.act(a.id, { type: 'start' })
+    await liveOf(a.id)
+    const b = await runner.create('p2', 'B', 'x')
+    expect(await tool(b.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    failNext = true
+    await runner.act(b.id, { type: 'plan_it' })
+    const first = await liveOf(b.id, 'planning')
+    expect(failNext).toBe(false)
+    expect(createdFor(b.id, 'planning')[0].prompt).not.toContain('## Other work in this repo')
+    await runner.act(b.id, { type: 'replan' })
+    await waitFor(() => { const s = view(b.id).live?.sessionId; return s !== first && s }, 'a new planner of B')
+    expect(createdFor(b.id, 'planning')[1].prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
+  })
 })
 
 describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
@@ -1832,6 +1919,67 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     expect(await tool(next, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' })).toEqual({ ok: true, text: ASSESSED_REPLY })
   })
 
+  it('Dismiss drops a failed assessor; its messages wait for the next assessment, which takes them along', async () => {
+    gates('auto')
+    const { down, upImpl, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await runner.act(down.id, { type: 'dismiss_assessor' })
+    expect(view(down.id).assessor).toBeUndefined()
+    expect(featureAttention(view(down.id))?.reason).not.toBe('assessor_failed')
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(await tool(upImpl, 'announce', { summary: 'It is faster too.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    await assessorOf(down.id, runner, assessor)
+    const batch = view(down.id).assessor!.messageIds
+    expect(batch).toHaveLength(ids.length + 1)
+    expect(batch.slice(0, ids.length)).toEqual(ids)
+    const prompt = createdFor(down.id, 'assessor')[1].prompt!
+    expect(prompt).toContain('The export now streams.')
+    expect(prompt).toContain('It is faster too.')
+  })
+
+  it('messages that arrive while an assessor runs get a second batch once it reports', async () => {
+    gates('auto')
+    const { down, upImpl, assessor } = await announced()
+    const first = view(down.id).assessor!.messageIds
+    expect(await tool(upImpl, 'announce', { summary: 'It is faster too.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(view(down.id).assessor!.messageIds).toEqual(first)
+    expect(await tool(assessor, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    await assessorOf(down.id, runner, assessor)
+    const second = view(down.id).assessor!.messageIds
+    expect(second).toHaveLength(1)
+    expect(first).not.toContain(second[0])
+    const prompt = createdFor(down.id, 'assessor')[1].prompt!
+    expect(prompt).toContain('It is faster too.')
+    expect(prompt).not.toContain('The export now streams.')
+  })
+
+  it('a failed assessor survives a restart with its messages still claimed; Retry assesses them once', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await runner.shutdown()
+    const again = await load()
+    expect(view(down.id, again).assessor).toMatchObject({ status: 'failed', messageIds: ids })
+    expect(featureAttention(view(down.id, again))).toEqual({ kind: 'needs_you', reason: 'assessor_failed' })
+    await again.act(down.id, { type: 'resume' })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    await again.act(down.id, { type: 'retry' })
+    const next = await assessorOf(down.id, again, assessor)
+    expect(view(down.id, again).assessor!.messageIds).toEqual(ids)
+    expect(await tool(next, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' }, again)).toEqual({ ok: true, text: ASSESSED_REPLY })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(2)
+    expect(view(down.id, again).assessor).toBeUndefined()
+  })
+
   it('remove takes the assessor sessions with it', async () => {
     gates('auto')
     const { down, assessor } = await announced()
@@ -1912,6 +2060,41 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     const made = createdFor(down.id, 'implementer')[1]
     expect(made.prompt).toContain('## Picking up')
     expect(made.prompt).toContain('Half done; waits on the option.')
+  })
+
+  it('a fixer that requests a task parks, and resumes as a fixer with its review once the task is approved', async () => {
+    gates('ask')
+    settings.workflow.gates.taskReview = 'agent'
+    settings.workflow.projects = { p1: { gates: { taskReview: 'off' } } }
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    await finishTask(down.id, await liveOf(down.id), 'c.txt')
+    const reviewer = await liveOf(down.id, 'reviewer')
+    const issues = [{ file: 'c.txt', problem: 'c is wrong', severity: 'important' }]
+    expect(await tool(reviewer, 'report_review', { result: 'issues', issues })).toMatchObject({ ok: true })
+    const fixer = await liveOf(down.id, 'fixer')
+    expect(await tool(fixer, 'request_task', { featureId: up.id, task: proposed, why: 'The fix needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    expect(await tool(fixer, 'finish_task', { summary: 'Half fixed; waits on the option.' })).toEqual({ ok: true, text: PARKED_REPLY })
+    expect(downTask(down.id)).toMatchObject({ status: 'blocked', parked: 'fixer' })
+    const card = await askOf(up.id, 'task_request')
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    await runner.act(up.id, { type: 'start' })
+    await finishTask(up.id, await liveOf(up.id), 'a.txt')
+    await waitFor(() => view(up.id).live?.taskId === 't2' && view(up.id).live?.sessionId, 'the new task running')
+    await finishTask(up.id, view(up.id).live!.sessionId!, 'option.txt')
+    const resumed = await waitFor(() => {
+      const s = view(down.id).live?.kind === 'fixer' && view(down.id).live?.sessionId
+      return s !== fixer && s
+    }, 'a new fixer on Down')
+    expect(resumed).toBeTruthy()
+    expect(downTask(down.id)).toMatchObject({ status: 'fixing', links: [{ ref: `${up.id}/t2` }] })
+    expect(downTask(down.id).parked).toBeUndefined()
+    expect(createdFor(down.id, 'implementer')).toHaveLength(1)
+    const made = createdFor(down.id, 'fixer')[1]
+    expect(made.prompt).toContain('## Review issues to fix')
+    expect(made.prompt).toContain('c is wrong')
   })
 
   it('with taskRequests auto, a small request is added without a card', async () => {
@@ -2076,6 +2259,19 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
   })
 
+  it("deleting the requester takes its request out of the target's inbound and its next session", async () => {
+    gates('ask')
+    const { up, down } = await requested({ startUp: false })
+    await askOf(up.id, 'task_request')
+    expect(view(up.id).inbound.map((m) => m.body.kind)).toContain('task_request')
+    await runner.remove(down.id, { removeClone: true })
+    await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
+    expect(view(up.id).inbound.filter((m) => m.body.kind === 'task_request')).toEqual([])
+    await runner.act(up.id, { type: 'start' })
+    await liveOf(up.id)
+    expect(createdFor(up.id, 'implementer')[0].prompt).not.toContain('Down needs the option.')
+  })
+
   it('a request naming a project starts a new feature on Accept', async () => {
     gates('ask')
     const down = await plannedFeature('p2', 'Down', [planned('c')])
@@ -2111,6 +2307,63 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/t2`), 'Down depends on the last task of the new feature')
     expect(downTask(down.id).requested).toBeUndefined()
     expect(downTask(down.id).status).toBe('blocked')
+  })
+
+  /** Down's implementer asks for a new feature in p1 and parks; Accept starts it. Returns the new feature with its spec saved. */
+  async function newFeatureRequested() {
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    await tool(downImpl, 'request_task', { projectId: 'p1', task: proposed, why: 'Down needs the option.' })
+    await park(down.id, downImpl)
+    await runner.act(down.id, { type: 'answer_ask', askId: view(down.id).asks![0].id, answer: 'accept' })
+    const nf = runner.list().find((f) => f.id !== down.id)!
+    await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
+    expect(await tool(nf.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    return { down, nf }
+  }
+
+  it("a new feature whose plan depends on the requester's task declines the request instead of making a cycle", async () => {
+    gates('ask')
+    const { down, nf } = await newFeatureRequested()
+    await runner.act(nf.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    expect(await tool(planner, 'save_tasks', { tasks: [{ ...planned('x'), dependsOn: [`${down.id}/t1`] }] })).toMatchObject({ ok: true })
+    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain("Add option depends on this task, so this task can't wait on it.")
+    expect(t.dependsOn).toEqual([])
+    expect(view(nf.id).fromRequest).toBeUndefined()
+  })
+
+  it('a new feature keeps its request when forgetting it fails to save, and answers it after the next plan save', async () => {
+    gates('ask')
+    const { down, nf } = await newFeatureRequested()
+    const save = FeatureStore.prototype.save
+    let failed = false
+    const spy = vi.spyOn(FeatureStore.prototype, 'save').mockImplementation(function (this: FeatureStore, f, tasks) {
+      if (!failed && f.id === nf.id && f.phase === 'plan_review' && f.fromRequest === undefined) {
+        failed = true
+        return Promise.reject(new Error('disk full'))
+      }
+      return save.call(this, f, tasks)
+    })
+    cleanups.push(async () => spy.mockRestore())
+    await runner.act(nf.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    const r = await tool(planner, 'save_tasks', { tasks: [planned('x')] })
+    expect(r).toMatchObject({ ok: false })
+    expect(failed).toBe(true)
+    expect(view(nf.id).fromRequest).toMatchObject({ featureId: down.id, taskId: 't1' })
+    await settle()
+    expect(downTask(down.id).dependsOn).toEqual([])
+    expect(downTask(down.id).requested).toMatchObject([{ state: 'pending', featureId: nf.id }])
+    await runner.act(nf.id, { type: 'replan' })
+    const again = await waitFor(() => { const s = view(nf.id).live?.sessionId; return s !== planner && s }, 'a new planner')
+    expect(await tool(again, 'save_tasks', { tasks: [planned('x')] })).toMatchObject({ ok: true })
+    const last = view(nf.id).tasks.at(-1)!.id
+    await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/${last}`), 'Down depends on the new feature')
+    expect(view(nf.id).fromRequest).toBeUndefined()
   })
 
   it('a new feature deleted before its plan is saved declines the request', async () => {

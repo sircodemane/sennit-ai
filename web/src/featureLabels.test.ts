@@ -58,7 +58,7 @@ describe('featureDot', () => {
   it('is waiting for a blocked or parked task with nothing live', () => {
     const blocked = (over = {}) => featureView({ tasks: [task({ status: 'blocked', ...over })] })
     expect(featureDot(blocked(), {})).toBe('waiting')
-    expect(featureDot(blocked({ status: 'waiting', parked: true }), {})).toBe('waiting')
+    expect(featureDot(blocked({ status: 'waiting', parked: 'implementer' }), {})).toBe('waiting')
     expect(featureDot({ ...blocked(), paused: { resume: { kind: 'none' } } }, {})).toBe('idle')
     expect(featureDot(blocked({ ready: true }), {})).toBe('needs_you')
     expect(featureDot(featureView({ ...blocked(), live: { kind: 'implementer', sessionId: 's1', toolCalled: false, followUpSent: false } }), { s1: sess('working') })).toBe('working')

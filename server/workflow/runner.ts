@@ -656,7 +656,8 @@ export class WorkflowRunner {
       const dependents = dependentsOf(this.world(), id).length > 0
       const diff = planDiff(before.tasks, e.tasks)
       const changed = diff.added.length + diff.removed.length + diff.edited.length > 0
-      if (changed && (dependents || ['preparing', 'running', 'done'].includes(e.feature.phase))) {
+      // Only dependents hear of it (recipientsOf), so with none there is nothing to send.
+      if (changed && dependents) {
         this.send(e, { kind: 'plan_changed', ...diff }, trail)
       }
       if (e.feature.specVersion > before.feature.specVersion && dependents) {
@@ -702,16 +703,18 @@ export class WorkflowRunner {
     return [...files]
   }
 
-  /** The project's git root and remote URL (read once per project), or undefined without a git project. */
+  /** The project's git root and remote URL (read once per project; a failed read is tried again next time), or undefined without a git project. */
   private async repoOf(projectId: string): Promise<Repo | undefined> {
     const gitRoot = this.deps.projects.get(projectId)?.gitRoot
     if (!gitRoot) return undefined
     let url = this.remotes.get(projectId)
     if (!url) {
-      url = this.git.remoteUrl(gitRoot).catch((err) => {
+      const read: Promise<string | undefined> = this.git.remoteUrl(gitRoot).catch((err) => {
         console.error(`Sennit could not read the remote of project ${projectId}: ${errorText(err)}`)
+        if (this.remotes.get(projectId) === read) this.remotes.delete(projectId)
         return undefined
       })
+      url = read
       this.remotes.set(projectId, url)
     }
     const u = await url
@@ -805,6 +808,10 @@ export class WorkflowRunner {
       }
       case 'start_assessor':
         this.track(e, this.startAssessor(e, feature, tasks))
+        return
+      case 'release_assessment':
+        // Pending again, with no assessment soon: the next news brings them along.
+        this.messages.release(feature.id, effect.assessmentId)
         return
     }
   }
@@ -1230,21 +1237,29 @@ export class WorkflowRunner {
 
   /**
    * A feature started from another feature's request has saved its plan: the requester's task now waits on the plan's
-   * last task, and the feature forgets the request. With the requester or its task gone, it only forgets it.
+   * last task, and the feature forgets the request. With the requester or its task gone, it only forgets it. When the
+   * plan already waits on the requester's task, waiting back would deadlock: the request is declined instead.
+   * The request is forgotten (saved) before the requester hears, so a failed save leaves it to answer next time.
    */
   private async answerFromRequest(e: Entry): Promise<void> {
     const q = e.feature.fromRequest
     if (!q || (e.feature.phase !== 'plan_review' && e.feature.phase !== 'preparing')) return
-    const last = [...e.tasks].sort((a, b) => a.order - b.order).at(-1)
-    const from = this.features.get(q.featureId)
-    if (last && from && !from.removed && from.tasks.some((t) => t.id === q.taskId)) {
-      void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: true, ref: formatRef(e.feature.id, last.id) })
-    }
     const { fromRequest: _answered, ...rest } = e.feature
     const feature: Feature = { ...rest, updatedAt: this.now() }
     await this.store.save(feature, e.tasks)
     e.feature = feature
     this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    const last = [...e.tasks].sort((a, b) => a.order - b.order).at(-1)
+    const from = this.features.get(q.featureId)
+    if (!last || !from || from.removed || !from.tasks.some((t) => t.id === q.taskId)) return
+    const ref = formatRef(e.feature.id, last.id)
+    const waiting = from.tasks.map((t) => (t.id === q.taskId && !t.dependsOn.includes(ref) ? { ...t, dependsOn: [...t.dependsOn, ref] } : t))
+    if (checkExternal(this.world(), from.feature.id, waiting, from.tasks).length > 0) {
+      const note = `${e.feature.title} depends on this task, so this task can't wait on it.`
+      void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: false, note })
+      return
+    }
+    void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: true, ref })
   }
 
   /**
@@ -1476,10 +1491,14 @@ export class WorkflowRunner {
 
   /**
    * A feature is gone: requests pending on it are declined (their tasks don't wait forever), and the cards it put on
-   * other features are withdrawn.
+   * other features are withdrawn, with their messages: no session or assessor is handed them any more.
    */
   private releaseRequests(removed: Entry): void {
     const id = removed.feature.id
+    for (const featureId of this.messages.retireRequestsFrom(id, this.now())) {
+      const o = this.features.get(featureId)
+      if (o && !o.removed) this.deps.broadcast({ type: 'feature.updated', feature: this.view(o) })
+    }
     for (const o of this.features.values()) {
       if (o.removed || o === removed) continue
       for (const t of o.tasks) {

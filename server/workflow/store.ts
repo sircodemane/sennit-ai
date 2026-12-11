@@ -29,6 +29,12 @@ export function insertReviewRow(db: Db, featureId: string, taskId: string, revie
   ).run(featureId, taskId, review.pass, review.round, JSON.stringify(review))
 }
 
+/** A stored task; `parked: true`, written before the kind was kept, reads as a parked implementer. */
+function readTask(doc: string): Task {
+  const t = JSON.parse(doc) as Omit<Task, 'parked'> & { parked?: Task['parked'] | true }
+  return (t.parked === true ? { ...t, parked: 'implementer' } : t) as Task
+}
+
 export class FeatureStore {
   private readonly db: Db
   constructor(db: Db) {
@@ -40,7 +46,7 @@ export class FeatureStore {
     const tasks = this.db.prepare('SELECT doc FROM tasks WHERE feature_id = ? ORDER BY position')
     return features.map((f) => ({
       feature: JSON.parse(f.doc) as Feature,
-      tasks: (tasks.all(f.id) as { doc: string }[]).map((t) => JSON.parse(t.doc) as Task),
+      tasks: (tasks.all(f.id) as { doc: string }[]).map((t) => readTask(t.doc)),
     }))
   }
 

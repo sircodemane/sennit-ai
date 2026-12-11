@@ -257,7 +257,7 @@ describe('TaskRow', () => {
 
     it('shows a pending request, a parked task and who requested a task', () => {
       const t = task({
-        id: 't2', order: 2, status: 'waiting', parked: true,
+        id: 't2', order: 2, status: 'waiting', parked: 'implementer',
         requested: [{ id: 'r1', projectId: 'pc', featureId: 'fc', targetTitle: 'Use the query option', title: 'A limit', state: 'pending' }],
         requestedBy: { featureId: 'fc', taskId: 't2', title: 'Use the query option' },
       })

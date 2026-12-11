@@ -85,6 +85,28 @@ export class MessageStore {
     else this.db.prepare(`${sql} AND assessment = ?`).run(featureId, assessmentId)
   }
 
+  /**
+   * The sender is gone: its task requests are never handed to a session or assessed again. They are marked delivered
+   * at `at`, to no session, and assessed. Returns the features that had one still undelivered.
+   */
+  retireRequestsFrom(senderFeatureId: string, at: string): string[] {
+    const requests = "message_id IN (SELECT id FROM messages WHERE sender_feature = ? AND kind = 'task_request')"
+    return transaction(this.db, () => {
+      const rows = this.db
+        .prepare(`SELECT DISTINCT feature_id FROM message_recipients WHERE ${requests} AND delivered_at IS NULL ORDER BY feature_id`)
+        .all(senderFeatureId) as { feature_id: string }[]
+      this.db
+        .prepare(
+          `UPDATE message_recipients SET
+             delivered_at = COALESCE(delivered_at, ?),
+             assess = CASE WHEN assess IN ('pending', 'assessing') THEN 'done' ELSE assess END
+           WHERE ${requests}`,
+        )
+        .run(at, senderFeatureId)
+      return rows.map((r) => r.feature_id)
+    })
+  }
+
   get(ids: number[]): StreamMessage[] {
     if (ids.length === 0) return []
     const rows = this.db

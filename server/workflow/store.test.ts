@@ -39,6 +39,14 @@ describe('FeatureStore', () => {
     expect(await store.loadAll()).toEqual([{ feature: { ...feature, phase: 'planning' }, tasks: [task] }])
     expect(await store.readStart(feature)).toBe('From Jira: ...')
   })
+  it('reads a task parked before the kind was kept as a parked implementer', async () => {
+    const store = new FeatureStore(db)
+    await store.create(feature, '')
+    const legacy = { ...task, status: 'blocked', parked: true } as unknown as Task
+    await store.save(feature, [legacy, { ...task, id: 't2', order: 2, parked: 'fixer' }])
+    const [loaded] = await store.loadAll()
+    expect(loaded.tasks.map((t) => t.parked)).toEqual(['implementer', 'fixer'])
+  })
   it('loads nothing from an empty home and reads missing start as empty', async () => {
     const store = new FeatureStore(db)
     expect(await store.loadAll()).toEqual([])

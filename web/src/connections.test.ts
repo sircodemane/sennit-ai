@@ -134,7 +134,7 @@ describe('requestLines', () => {
   const asked = { id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Support a limit', state: 'pending' as const }
   it('words pending requests and a parked task, naming a feature in another project by its project', () => {
     const { bhce, features } = build()
-    expect(requestLines(task({ parked: true, requested: [asked] }), bhce, features, projects))
+    expect(requestLines(task({ parked: 'implementer', requested: [asked] }), bhce, features, projects))
       .toEqual([{ key: 'r', text: 'Asked DAWGS for "Support a limit"; waiting for an answer' }, { key: 'parked', text: 'Finished for now; carries on when its request is done' }])
   })
   it('names a feature in the same project by its title, and keeps targetTitle when there is no feature', () => {
@@ -161,7 +161,7 @@ describe('waitingOn and featureLine', () => {
     expect(featureLine({ ...bhce, blocked: { reason: 'setup_failed', detail: 'd', retry: 'setup' } }, features, projects)).toBe('needs you: setup failed')
   })
   it('names a parked task by its pending requests', () => {
-    const f = featureView({ tasks: [task({ parked: true, requested: [
+    const f = featureView({ tasks: [task({ parked: 'implementer', requested: [
       { id: 'r', projectId: 'pd', targetTitle: 'a new feature in DAWGS', title: 'Q', state: 'pending' },
       { id: 'r2', projectId: 'pd', targetTitle: 'a new feature in DAWGS', title: 'R', state: 'pending' },
     ] })] })
@@ -169,7 +169,7 @@ describe('waitingOn and featureLine', () => {
   })
   it('names a requested feature in another project by its project', () => {
     const { bhce, features } = build()
-    const f = { ...bhce, tasks: [task({ id: 't1', parked: true, requested: [{ id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Q', state: 'pending' }] })] }
+    const f = { ...bhce, tasks: [task({ id: 't1', parked: 'implementer', requested: [{ id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Q', state: 'pending' }] })] }
     expect(waitingOn(f, features, projects)).toEqual(['DAWGS'])
   })
   it('is empty when the task is not blocked or parked, or the dependency is met', () => {

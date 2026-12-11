@@ -83,3 +83,22 @@ it('claim takes only pending messages', () => {
   store.release('B')
   expect(store.toAssess('B')).toEqual([])
 })
+
+it("retiring a sender's task requests takes them out of delivery and assessment, and leaves its other messages", () => {
+  const request: Omit<StreamMessage, 'id'> = {
+    ...msg, body: { kind: 'task_request', requestId: 'r1', fromTaskId: 't1', task: { title: 'X', now: 'n', want: 'w', doneWhen: 'd', areas: [] }, why: 'y' },
+  }
+  const pending = store.add(request, [{ featureId: 'B', assess: 'pending' }])
+  const claimed = store.add(request, [{ featureId: 'C', assess: 'pending' }])
+  store.claim('C', [claimed.id], 'as1')
+  const news = store.add(msg, [{ featureId: 'B', assess: 'pending' }])
+  const other = store.add({ ...request, from: { featureId: 'C', title: 'C' } }, [{ featureId: 'B', assess: 'pending' }])
+  expect(store.retireRequestsFrom('A', 'T2')).toEqual(['B', 'C'])
+  expect(store.retireRequestsFrom('A', 'T3')).toEqual([])
+  expect(store.undelivered('B')).toEqual([news, other])
+  expect(store.toAssess('B')).toEqual([news, other])
+  expect(store.undelivered('C')).toEqual([])
+  store.release('C')
+  expect(store.toAssess('C')).toEqual([])
+  expect(store.get([pending.id])).toEqual([pending])
+})

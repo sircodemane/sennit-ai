@@ -1,7 +1,7 @@
 import type { FeatureAction } from '../../shared/workflow.ts'
 
 const TYPES = [
-  'plan_it', 'replan', 'back_to_requirements', 'start', 'pause', 'resume', 'retry', 'continue_anyway', 'nudge',
+  'plan_it', 'replan', 'back_to_requirements', 'start', 'pause', 'resume', 'retry', 'dismiss_assessor', 'continue_anyway', 'nudge',
   'approve', 'request_changes', 'skip', 'push', 'set_tasks', 'start_task', 'remove_dependency', 'answer_ask',
 ] as const
 

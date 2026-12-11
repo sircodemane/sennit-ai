@@ -221,7 +221,7 @@ describe('end to end: two features', () => {
     vars.FAKE_TARGET_FEATURE = up
     const down = await createFeature('Add b', 'b.txt')
     await ok('POST', `/api/features/${down}/act`, { type: 'plan_it' })
-    const parked = await reader.next(featureUpdate(down, (f) => f.tasks[0]?.parked === true && f.tasks[0].status === 'blocked'), 'Add b parked')
+    const parked = await reader.next(featureUpdate(down, (f) => f.tasks[0]?.parked === 'implementer' && f.tasks[0].status === 'blocked'), 'Add b parked')
     expect(parked.feature.tasks[0]!.requested).toMatchObject([{ featureId: up, title: 'Add c.txt', state: 'pending' }])
 
     // Up gets the request as a message and a card; its assessor sizes it small, and the card waits for the person.
