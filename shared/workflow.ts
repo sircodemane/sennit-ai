@@ -91,6 +91,8 @@ export type TaskPatch = { id: string } & Partial<Omit<TaskEdit, 'id'>>
 export type TaskRequestAsk = {
   id: string; at: string; kind: 'task_request'; messageId: number; requestId: string
   from: { featureId: string; taskId: string; title: string }; task: ProposedTask; why: string; size?: 'small' | 'changes_plan'; sizeNote?: string
+  /** Where the task would go when the card was posted (1-based), and why when that is not last. Unset before a saved plan. */
+  placement?: { position: number; reason?: string }
 }
 export type EscalationAsk = {
   id: string; at: string; kind: 'escalation'; messageIds: number[]; senders: string[]; sessionId: string; reasoning: string; suggestion: string; edits: TaskPatch[]

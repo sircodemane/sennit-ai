@@ -1797,6 +1797,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(downTask(down.id).requested).toMatchObject([{ projectId: 'p1', featureId: up.id, targetTitle: 'Up', title: 'Add option', state: 'pending' }])
     const card = await askOf(up.id, 'task_request')
     expect(card).toMatchObject({ kind: 'task_request', from: { featureId: down.id, taskId: 't1', title: 'Down' }, task: proposed, why: 'Down needs the option.' })
+    expect((card as { placement?: unknown }).placement).toEqual({ position: 2 })
     const assessor = await assessorOf(up.id)
     expect(createdFor(up.id, 'assessor')[0].prompt).toContain('Down needs the option.')
     expect(await tool(assessor, 'report_assessment', {
@@ -1911,6 +1912,9 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(await tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' }))
       .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
     const card = await askOf(up.id, 'task_request')
+    const placement = (card as { placement?: { position: number; reason?: string } }).placement
+    expect(placement?.position).toBe(2)
+    expect(placement?.reason).toContain('Goes before task')
     await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
     const tasks = [...view(up.id).tasks].sort((x, y) => x.order - y.order)
     expect(tasks.map((t) => t.title)).toEqual(['Task a', 'Add option', 'Task b'])
@@ -1925,6 +1929,42 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.remove(up.id, { removeClone: true })
     const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
     expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain('Up was deleted.')
+  })
+
+  it('a target deleted while the request is being recorded still sends the requester to needs you', async () => {
+    gates('ask')
+    // Holds Down's task_requested step (its clone check) open while Up is deleted.
+    const held = gate()
+    let holdIn: string | undefined
+    let reached = false
+    const ops: GitOps = {
+      ...git,
+      async isClean(dir) {
+        if (holdIn !== undefined && dir === holdIn) {
+          holdIn = undefined
+          reached = true
+          await held.promise
+        }
+        return git.isClean(dir)
+      },
+    }
+    runner = await load(ops)
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    holdIn = view(down.id).clone!.sessionCwd
+    const call = tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' })
+    await waitFor(() => reached, "Down's step held")
+    await runner.remove(up.id, { removeClone: true })
+    held.open()
+    expect(await call).toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    await waitFor(() => downTask(down.id).requested?.[0].state === 'declined', 'the request declined')
+    expect(downTask(down.id).requested![0].note).toBe('Up was deleted.')
+    expect(await tool(downImpl, 'finish_task', { summary: 'Waits on the option.' })).toEqual({ ok: true, text: HANDED_TO_PERSON })
+    const t = downTask(down.id)
+    expect(t.status).toBe('needs_you')
     expect(t.needsYou!.detail).toContain('Up was deleted.')
   })
 

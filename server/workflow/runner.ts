@@ -1295,7 +1295,7 @@ export class WorkflowRunner {
       id: requestId, projectId: target.feature.projectId, featureId: target.feature.id, targetTitle: target.feature.title, title: call.task.title, state: 'pending',
     }
     const r = await this.apply(e, { type: 'task_requested', sessionId, taskId, request })
-    if (r.reply?.ok) this.deliverRequest(e, target, { requestId, taskId, task: call.task, why: call.why })
+    if (r.reply?.ok) this.deliverRequest(e, { id: target.feature.id, title: target.feature.title }, { requestId, taskId, task: call.task, why: call.why })
     return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
   }
 
@@ -1305,55 +1305,72 @@ export class WorkflowRunner {
   }
 
   /**
-   * Sends the `task_request` message from `from` to `target` and posts its card there. Never waits on the target's
-   * queue: this runs inside a job of `from`.
+   * Sends the `task_request` message from `from` to `target` and posts its card there, with where the task would go.
+   * Never waits on the target's queue: this runs inside a job of `from`. A target deleted meanwhile (its removal may
+   * have looked at `from` before the request was saved) declines the request, so the task never waits forever.
    */
-  private deliverRequest(from: Entry, target: Entry, o: { requestId: string; taskId: string; task: ProposedTask; why: string }): void {
+  private deliverRequest(from: Entry, target: { id: string; title: string }, o: { requestId: string; taskId: string; task: ProposedTask; why: string }): void {
+    const t = this.features.get(target.id)
+    const wt = this.world().get(target.id)
     const body: MessageBody = { kind: 'task_request', requestId: o.requestId, fromTaskId: o.taskId, task: o.task, why: o.why }
-    const t = this.world().get(target.feature.id)
-    if (!t) return
-    const m = this.send(from, body, [], [{ featureId: target.feature.id, assess: assessFor(t, 'task_request', trailWith([], from.feature.id)) }])
-    if (!m) return
-    const ask: TaskRequestAsk = {
-      id: randomUUID(), at: this.now(), kind: 'task_request', messageId: m.id, requestId: o.requestId,
-      from: { featureId: from.feature.id, taskId: o.taskId, title: from.feature.title }, task: o.task, why: o.why,
+    const m = t && !t.removed && wt
+      ? this.send(from, body, [], [{ featureId: target.id, assess: assessFor(wt, 'task_request', trailWith([], from.feature.id)) }])
+      : undefined
+    if (!t || !m) {
+      void this.post(from, { type: 'request_answered', requestId: o.requestId, accepted: false, note: `${target.title} was deleted.` })
+      return
     }
-    void this.post(target, { type: 'request_received', ask })
+    const requester = { featureId: from.feature.id, taskId: o.taskId, title: from.feature.title }
+    const placed = t.feature.phase === 'requirements' || t.feature.phase === 'planning' ? undefined : this.placeRequest(t, requester, o.task)
+    const ask: TaskRequestAsk = {
+      id: randomUUID(), at: this.now(), kind: 'task_request', messageId: m.id, requestId: o.requestId, from: requester, task: o.task, why: o.why,
+      ...(placed?.ok ? { placement: { position: placed.position, ...(placed.reason !== undefined ? { reason: placed.reason } : {}) } } : {}),
+    }
+    void this.post(t, { type: 'request_received', ask })
   }
 
   /**
-   * Adds the requested task to this feature, where it deadlocks nothing, and tells the requester the ref it now waits
-   * on. Refused (throws, the card stays) before this feature has a saved plan, when the requester is gone, or when the
-   * task can't be placed.
+   * Where the requested task would go in `target`'s list as it is now: built as a fresh task (it gets `requestedBy`)
+   * and placed so it deadlocks nothing. The requester's task is shown already waiting on it (its future ref), so a
+   * deadlock through the requester is found; the requester's own entry is left alone.
+   */
+  private placeRequest(target: Entry, requester: { featureId: string; taskId: string; title: string }, raw: unknown):
+    { ok: true; tasks: Task[]; seq: number; ref: string; position: number; reason?: string } | { ok: false; error: string } {
+    const task = proposedTask(raw)
+    if ('error' in task) return { ok: false, error: task.error }
+    const ordered = [...target.tasks].sort((a, b) => a.order - b.order)
+    const built = editTasks(target.tasks, [...ordered, task], { seq: seqOf(target.feature, target.tasks) })
+    if (!built.ok) return { ok: false, error: built.errors.join('\n') }
+    const fresh: Task = { ...built.tasks.at(-1)!, requestedBy: requester }
+    const ref = formatRef(target.feature.id, fresh.id)
+    const world = this.world()
+    const w = world.get(requester.featureId)
+    if (w) {
+      world.set(requester.featureId, {
+        ...w, tasks: w.tasks.map((t) => (t.id === requester.taskId && !t.dependsOn.includes(ref) ? { ...t, dependsOn: [...t.dependsOn, ref] } : t)),
+      })
+    }
+    const placed = placeRequested(world, target.feature.id, target.tasks, fresh, requester.title)
+    if ('error' in placed) return { ok: false, error: placed.error }
+    return { ok: true, tasks: placed.tasks, seq: built.seq, ref, position: placed.position, ...(placed.reason !== undefined ? { reason: placed.reason } : {}) }
+  }
+
+  /**
+   * Adds the requested task to this feature, placed afresh where it deadlocks nothing, and tells the requester the ref
+   * it now waits on. Refused (throws, the card stays) before this feature has a saved plan, when the requester is gone,
+   * or when the task can't be placed.
    */
   private async acceptRequest(e: Entry, ask: TaskRequestAsk, raw: unknown): Promise<void> {
     const f = e.feature
     if (f.phase === 'requirements' || f.phase === 'planning') throw new Error(`${f.title} has no saved plan yet. Accept once its plan is saved.`)
     const from = this.features.get(ask.from.featureId)
     if (!from || from.removed) throw new Error('The feature that asked for this task is gone. Decline it.')
-    const task = proposedTask(raw)
-    if ('error' in task) throw new Error(task.error)
-    const ordered = [...e.tasks].sort((a, b) => a.order - b.order)
-    const built = editTasks(e.tasks, [...ordered, task], { seq: seqOf(f, e.tasks) })
-    if (!built.ok) throw new Error(built.errors.join('\n'))
-    const fresh: Task = { ...built.tasks.at(-1)!, requestedBy: { featureId: from.feature.id, taskId: ask.from.taskId, title: from.feature.title } }
-    const ref = formatRef(f.id, fresh.id)
-    // The requester's task will wait on the new one: a place where this feature would wait on the requester deadlocks.
-    const world = this.world()
-    const requester = world.get(from.feature.id)
-    if (requester) {
-      world.set(from.feature.id, {
-        ...requester,
-        tasks: requester.tasks.map((t) => (t.id === ask.from.taskId && !t.dependsOn.includes(ref) ? { ...t, dependsOn: [...t.dependsOn, ref] } : t)),
-      })
-    }
-    const placed = placeRequested(world, f.id, e.tasks, fresh, from.feature.title)
-    if ('error' in placed) throw new Error(placed.error)
+    const placed = this.placeRequest(e, { featureId: from.feature.id, taskId: ask.from.taskId, title: from.feature.title }, raw)
+    if (!placed.ok) throw new Error(placed.error)
     const trail = trailOf(this.messages.get([ask.messageId]))
-    const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true, tasks: placed.tasks, seq: built.seq }, { trail })
+    const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true, tasks: placed.tasks, seq: placed.seq }, { trail })
     if (r.error !== undefined) throw new Error(r.error)
-    if (placed.reason !== undefined) console.info(`Sennit placed the task ${from.feature.title} asked of ${f.title}: ${placed.reason}`)
-    void this.post(from, { type: 'request_answered', requestId: ask.requestId, accepted: true, ref })
+    void this.post(from, { type: 'request_answered', requestId: ask.requestId, accepted: true, ref: placed.ref })
   }
 
   private async declineRequest(e: Entry, ask: TaskRequestAsk, note: string | undefined): Promise<void> {
@@ -1376,9 +1393,10 @@ export class WorkflowRunner {
     const created = await this.create(ask.projectId, task.title, startText)
     const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true })
     if (r.error !== undefined) throw new Error(r.error)
-    await this.apply(e, { type: 'request_target_created', requestId: ask.requestId, featureId: created.id })
-    const target = this.features.get(created.id)
-    if (target) this.deliverRequest(e, target, { requestId: ask.requestId, taskId: ask.taskId, task, why: ask.why })
+    const linked = await this.apply(e, { type: 'request_target_created', requestId: ask.requestId, featureId: created.id })
+    if (linked.error !== undefined) throw new Error(linked.error)
+    // A new feature deleted before its id was recorded here declines the request, like any deleted target.
+    this.deliverRequest(e, { id: created.id, title: created.title }, { requestId: ask.requestId, taskId: ask.taskId, task, why: ask.why })
   }
 
   /**
