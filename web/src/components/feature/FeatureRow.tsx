@@ -19,7 +19,7 @@ export function FeatureRow({ feature }: { feature: FeatureView }) {
       <button className={state === 'needs_you' ? `${styles.title} ${styles.hot}` : styles.title} onClick={() => showFeature(feature.id)}>
         {feature.title}
       </button>
-      <div className={styles.line}>{featureLine(feature, features, projects)}</div>
+      <div className={state === 'waiting' ? `${styles.line} ${styles.waiting}` : styles.line} data-waiting={state === 'waiting' ? '' : undefined}>{featureLine(feature, features, projects)}</div>
     </li>
   )
 }

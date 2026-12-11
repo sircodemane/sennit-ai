@@ -23,6 +23,10 @@
 .idle {
   background: var(--idle);
 }
+.waiting {
+  border: 1.5px solid var(--warn);
+  background: linear-gradient(90deg, var(--warn) 50%, transparent 50%);
+}
 .asleep {
   border: 1.5px dashed var(--idle);
 }
