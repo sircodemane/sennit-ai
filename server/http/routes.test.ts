@@ -548,4 +548,33 @@ describe('pick-folder', { timeout: 60_000 }, () => {
     expect(res.status).toBe(401)
     expect(s.picker.calls).toEqual([])
   })
+
+  it('closing the dialog ends a waiting pick as a cancel, and a new pick then works rather than 409', async () => {
+    const s = await start()
+    s.picker.next = () => new Promise(() => {}) // the person never answers
+    const waiting = s.api('POST', '/api/pick-folder', {})
+    await waitFor(() => s.picker.calls.length === 1, 'the dialog to open')
+    const closed = await s.api('POST', '/api/pick-folder/close')
+    expect(closed.status).toBe(200)
+    expect(s.picker.closes).toBe(1)
+    const ended = await waiting
+    expect(ended.status).toBe(200)
+    expect(ended.body).toEqual({ cancelled: true })
+    s.picker.next = async () => ({ path: 'D:\\z' })
+    const again = await s.api('POST', '/api/pick-folder', {})
+    expect(again.status).toBe(200)
+    expect(again.body).toEqual({ path: 'D:\\z' })
+  })
+
+  it('closing with no dialog open is fine', async () => {
+    const s = await start()
+    expect((await s.api('POST', '/api/pick-folder/close')).status).toBe(200)
+  })
+
+  it('closing needs the token', async () => {
+    const s = await start()
+    const res = await fetch(`${s.base}/api/pick-folder/close`, { method: 'POST' })
+    expect(res.status).toBe(401)
+    expect(s.picker.closes).toBe(0)
+  })
 })

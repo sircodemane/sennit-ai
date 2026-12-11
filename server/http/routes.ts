@@ -327,6 +327,12 @@ function apiRoutes(app: App): Route[] {
       }
     }),
 
+    // The Add project form closed while its dialog was open: close the dialog too. The waiting pick ends as a cancel.
+    route('POST /api/pick-folder/close', () => {
+      app.pickFolder.close()
+      return {}
+    }),
+
     route('POST /api/projects/:id/rename', async ({ params: [id], body }) => {
       const renamed = await app.projects.rename(project(id).id, text(object(body), 'name'))
       broadcastProjects()

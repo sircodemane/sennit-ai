@@ -1,8 +1,9 @@
 ---
 title: Cancel on the Add project form leaves the Browse… folder dialog open
 type: bug
-status: open
+status: done
 found: 2026-12-10, the user on Linux
+closed: 2026-12-11, POST /api/pick-folder/close; the form calls it on Cancel or Add, the pick ends as a cancel (verified on Windows; Linux and macOS not yet)
 ---
 
 ## What happens
@@ -38,3 +39,11 @@ Two ways to tell the server, proposed by Claude:
 The first is simpler. A closed tab could be handled later.
 
 `close()` aborts the dialog's process (`execFile`'s `signal`): zenity or kdialog on Linux, osascript on macOS, PowerShell on Windows. Check on each platform that killing that process also closes the window. The Windows dialog runs inside the PowerShell process, so it should; osascript's `choose folder` may be shown by another process, so check macOS.
+
+Fixed with the close route. The picker's `pick()` now resolves `{ cancelled: true }` as soon as `close()` is called (it doesn't wait for the tool to exit, and an abort error from the killed tool is a cancel too), and frees the picker at once, so **Browse…** works straight away. A close that lands before the dialog has started stops it opening. The form calls the route from `close()` when a pick is in flight, which covers Cancel and Add.
+
+What was checked where (2026-12-11):
+
+- **Windows 10, verified.** A throwaway script drove the real `defaultFolderPicker()` twice: opened a dialog, found its `powershell.exe` child (by parent PID) with a visible "Browse For Folder" window, called `close()`. Each time the pick resolved `{ cancelled: true }` within 1 ms, a second later the child process was gone and no dialog window was left, and the second round opened a new dialog with no `PickerBusy`.
+- **Linux (zenity, kdialog), not checked.** Still to do: Browse…, then Cancel, and the dialog should go away. Killing zenity or kdialog should close its window, since each draws its own.
+- **macOS, not checked.** Still to do, and the most likely to fail: `choose folder` may be shown by another process, not by osascript, so killing osascript might leave the window up.

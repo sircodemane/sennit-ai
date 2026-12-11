@@ -24,7 +24,10 @@ export class PickerUnavailable extends Error {
   }
 }
 
-/** `close` ends an open dialog: called on shutdown, so a dialog never outlives Sennit (or stacks on a restarted one's). */
+/**
+ * `close` ends an open dialog, and its pick resolves as a cancel: called when the Add project form closes, and on
+ * shutdown, so a dialog never outlives the form or Sennit (or stacks on a restarted one's).
+ */
 export type FolderPicker = { available(): Promise<boolean>; pick(start?: string): Promise<PickOutcome>; close(): void }
 
 /**
@@ -88,23 +91,33 @@ export function createFolderPicker(deps: {
   findLinuxTool(): Promise<LinuxTool | undefined>
   isDir(p: string): Promise<boolean>
 }): FolderPicker {
-  let busy = false
   let open: AbortController | undefined
   const tool = async (): Promise<LinuxTool | undefined> => (deps.platform === 'linux' ? deps.findLinuxTool() : undefined)
   return {
     available: async () => deps.platform !== 'linux' || (await tool()) !== undefined,
     async pick(start) {
-      if (busy) throw new PickerBusy()
-      busy = true
-      try {
+      if (open) throw new PickerBusy()
+      const ctl = new AbortController()
+      open = ctl
+      const cancelled: PickOutcome = { cancelled: true }
+      // close() ends the pick as a cancel straight away, without waiting for the tool to exit, so the next pick can start.
+      const closed = new Promise<PickOutcome>((resolve) => ctl.signal.addEventListener('abort', () => resolve(cancelled), { once: true }))
+      const run = async (): Promise<PickOutcome> => {
         const linuxTool = await tool()
         if (deps.platform === 'linux' && linuxTool === undefined) throw new PickerUnavailable()
         const from = start !== undefined && start !== '' && (await deps.isDir(start)) ? start : deps.homeDir
-        open = new AbortController()
-        return parsePick(deps.platform, await deps.run(pickCommand(deps.platform, from, linuxTool), open.signal))
+        if (ctl.signal.aborted) return cancelled // closed before the dialog opened: don't open it
+        try {
+          return parsePick(deps.platform, await deps.run(pickCommand(deps.platform, from, linuxTool), ctl.signal))
+        } catch (err) {
+          if (ctl.signal.aborted) return cancelled // the tool was killed by close()
+          throw err
+        }
+      }
+      try {
+        return await Promise.race([run(), closed])
       } finally {
-        busy = false
-        open = undefined
+        if (open === ctl) open = undefined
       }
     },
     close: () => open?.abort(),
