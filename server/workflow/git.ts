@@ -379,7 +379,13 @@ export const git: GitOps = {
       return { ok: true }
     } catch (err) {
       const files = splitLines(await runGit(clonePath, ['diff', '--name-only', '--diff-filter=U']).catch(() => ''))
-      await runGit(clonePath, ['merge', '--abort']).catch(() => {})
+      const merging = await runGit(clonePath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false)
+      if (merging) {
+        await runGit(clonePath, ['merge', '--abort']).catch((abortErr: GitError) => {
+          const what = files.length > 0 ? `Merging ${commit} conflicted in ${files.join(', ')}` : (err as Error).message
+          throw new Error(`${what}, and Sennit couldn't undo the merge: ${(abortErr.stderr ?? '').trim() || abortErr.message}`)
+        })
+      }
       if (files.length === 0) throw err // not a conflict
       return { ok: false, files }
     }

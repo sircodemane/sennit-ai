@@ -6,6 +6,20 @@ import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloneExists, git, makeDeletable, PushRefused } from './git.ts'
 
+// Lets a test make `git merge --abort` fail; every other git call runs for real.
+const failAbort = vi.hoisted(() => ({ on: false }))
+vi.mock('node:child_process', async (importOriginal) => {
+  const cp = await importOriginal<typeof import('node:child_process')>()
+  const { promisify: p } = await import('node:util')
+  const real = p(cp.execFile) as (file: string, args: string[], o: object) => Promise<{ stdout: string; stderr: string }>
+  const execFile = Object.assign((...a: Parameters<typeof cp.execFile>) => cp.execFile(...a), {
+    [p.custom]: (file: string, args: string[], o: object) => failAbort.on && args.join(' ') === 'merge --abort'
+      ? Promise.reject(Object.assign(new Error('Command failed: git merge --abort'), { code: 128, stderr: 'fatal: abort broke\n' }))
+      : real(file, args, o),
+  })
+  return { ...cp, execFile }
+})
+
 const run = promisify(execFile)
 const commitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q']
 
@@ -472,6 +486,32 @@ describe('git', () => {
       await commitIn(clone2, 'b.txt', 'two\n')
       expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: up2, message: 'Merge up 2' })).toEqual({ ok: false, files: ['b.txt'] })
       expect(await git.isClean(clone2)).toBe(true)
+    })
+
+    it('throws on a merge that fails without a conflict, and leaves no merge behind', async () => {
+      await cloneOf(clone, 'up')
+      await cloneOf(clone2, 'dep')
+      const upCommit = await commitIn(clone, 'new.txt', 'up\n')
+      await fs.writeFile(path.join(clone2, 'new.txt'), 'mine\n') // untracked: the merge would overwrite it
+      const head = await git.head(clone2)
+      await expect(git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).rejects.toThrow(/untracked|overwritten/)
+      expect(await git.head(clone2)).toBe(head)
+      expect(await exists(path.join(clone2, '.git', 'MERGE_HEAD'))).toBe(false)
+      expect(await fs.readFile(path.join(clone2, 'new.txt'), 'utf8')).toBe('mine\n')
+    })
+
+    it('says so when it cannot undo a conflicted merge', async () => {
+      await cloneOf(clone, 'up')
+      await cloneOf(clone2, 'dep')
+      const upCommit = await commitIn(clone, 'b.txt', 'one\n')
+      await commitIn(clone2, 'b.txt', 'two\n')
+      failAbort.on = true
+      try {
+        await expect(git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' }))
+          .rejects.toThrow(/conflicted in b\.txt.*Sennit couldn't undo the merge: fatal: abort broke/)
+      } finally {
+        failAbort.on = false
+      }
     })
 
     it('tells whether one commit is an ancestor of another', async () => {
