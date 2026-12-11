@@ -14,11 +14,12 @@ describe('label tables', () => {
   it('has the exact words', () => {
     expect(TASK_STATUS_LABEL).toEqual({
       waiting: 'waiting', implementing: 'implementing', agent_review: 'agent review', fixing: 'fixing',
-      your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you',
+      your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you',  blocked: 'blocked',
     })
     expect(REASON_LABEL).toEqual({
       review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
       stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', started_in_worktree: 'started in a worktree',
+      dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed', local_link_committed: 'local link committed',
     })
     expect(TASK_REVIEW_LABEL).toEqual({ off: 'No review', agent: 'Agent only', human: 'You only', agent_then_human: 'Agent, then you' })
     expect(PLAN_REVIEW_LABEL).toEqual({ ask: 'Ask me', auto: 'Go straight on' })

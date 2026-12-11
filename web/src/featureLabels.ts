@@ -1,18 +1,20 @@
 import { featureAttention } from '../../shared/workflow.ts'
 import type {
-  Attention, FeaturePhase, FeatureView, NeedsYouReason, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
+  Attention, FeaturePhase, FeatureView, NeedsYouReason, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   waiting: 'waiting', implementing: 'implementing', agent_review: 'agent review', fixing: 'fixing',
-  your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you',
+  your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you', blocked: 'blocked',
 }
 
 export const REASON_LABEL: Record<NeedsYouReason, string> = {
   review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
   stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
   started_in_worktree: 'started in a worktree',
+  dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed',
+  local_link_committed: 'local link committed',
 }
 
 export const TASK_REVIEW_LABEL: Record<TaskReviewGate, string> = {
@@ -21,6 +23,8 @@ export const TASK_REVIEW_LABEL: Record<TaskReviewGate, string> = {
 export const PLAN_REVIEW_LABEL: Record<PlanReviewGate, string> = { ask: 'Ask me', auto: 'Go straight on' }
 
 export const PUSH_BACK_LABEL: Record<PushBackGate, string> = { auto: 'Automatically', ask: 'Ask me first', off: 'Never' }
+
+export const DEPENDENCY_START_LABEL: Record<DependencyStartGate, string> = { auto: 'Start on its own', ask: 'Ask me' }
 
 export const STAGES = ['Requirements', 'Planning', 'Running', 'Testing', 'Finalize']
 

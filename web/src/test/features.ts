@@ -6,7 +6,7 @@ export const featureView = (over: Partial<FeatureView> = {}): FeatureView => ({
   id: 'f1', projectId: 'p1', title: 'Export CSV', slug: 'export-csv',
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
   phase: 'running', specVersion: 1, tasksEdited: false, planningSessionIds: [],
-  tasks: [], gates: DEFAULT_WORKFLOW_GATES,
+  tasks: [], gates: DEFAULT_WORKFLOW_GATES, landing: [],
   ...over,
 })
 

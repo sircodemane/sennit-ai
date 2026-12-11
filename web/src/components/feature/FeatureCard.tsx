@@ -7,6 +7,7 @@ import styles from '../DecisionCard.module.css'
 
 function kindLabel(f: FeatureView, a: Attention): string {
   if (a.kind === 'push') return f.push?.error !== undefined ? 'push failed' : 'ready to push'
+  if (a.kind === 'start_ready') return 'Ready to start'
   if (a.kind === 'plan_review') return 'Plan review'
   if (a.kind === 'task_review') return 'Task review'
   return a.reason ? `Needs you: ${REASON_LABEL[a.reason]}` : 'Needs you'

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ProjectInfo } from '../../../shared/types.ts'
-import type { PlanReviewGate, ProjectWorkflowSettings, PushBackGate, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
-import { PLAN_REVIEW_LABEL, PUSH_BACK_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
+import type { DependencyStartGate, PlanReviewGate, ProjectWorkflowSettings, PushBackGate, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
+import { DEPENDENCY_START_LABEL, PLAN_REVIEW_LABEL, PUSH_BACK_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
 import { displayPath } from '../format.ts'
 import { useSennit } from '../store.ts'
 import styles from './SettingsPage.module.css'
@@ -62,6 +62,14 @@ export function WorkflowSettingsEditor({ value, projects, onChange }: {
         <select value={value.gates.pushBack} onChange={(e) => setGate('pushBack', e.target.value as PushBackGate)}>
           {(Object.keys(PUSH_BACK_LABEL) as PushBackGate[]).map((g) => (
             <option key={g} value={g}>{PUSH_BACK_LABEL[g]}</option>
+          ))}
+        </select>
+      </label>
+      <label className={styles.field}>
+        When another feature's work is ready
+        <select value={value.gates.dependencyStart} onChange={(e) => setGate('dependencyStart', e.target.value as DependencyStartGate)}>
+          {(Object.keys(DEPENDENCY_START_LABEL) as DependencyStartGate[]).map((g) => (
+            <option key={g} value={g}>{DEPENDENCY_START_LABEL[g]}</option>
           ))}
         </select>
       </label>

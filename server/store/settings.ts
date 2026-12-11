@@ -12,6 +12,7 @@ const ACCENTS: string[] = ['lagoon', 'iris', 'marigold'];
 const PLAN_REVIEW: string[] = ['ask', 'auto'];
 const TASK_REVIEW: string[] = ['off', 'agent', 'human', 'agent_then_human'];
 const PUSH_BACK: string[] = ['auto', 'ask', 'off'];
+const DEPENDENCY_START: string[] = ['auto', 'ask'];
 const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
 
 export function defaultSettings(): Settings {
@@ -89,6 +90,10 @@ function validateGates(x: unknown, where: string): Partial<WorkflowGates> {
   if (x.pushBack !== undefined) {
     if (!PUSH_BACK.includes(x.pushBack as string)) throw new Error(`${where}.pushBack must be auto, ask or off`);
     out.pushBack = x.pushBack as WorkflowGates['pushBack'];
+  }
+  if (x.dependencyStart !== undefined) {
+    if (!DEPENDENCY_START.includes(x.dependencyStart as string)) throw new Error(`${where}.dependencyStart must be auto or ask`);
+    out.dependencyStart = x.dependencyStart as WorkflowGates['dependencyStart'];
   }
   return out;
 }

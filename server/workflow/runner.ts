@@ -668,6 +668,7 @@ export class WorkflowRunner {
     return {
       ...structuredClone(e.feature), tasks: structuredClone(e.tasks),
       gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
+      landing: [],
     }
   }
 

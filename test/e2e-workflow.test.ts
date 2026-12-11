@@ -83,7 +83,7 @@ async function startFeature(scenarios: string[], taskReview: TaskReviewGate) {
 
   const settings: Settings = snapshot.snapshot.settings as Settings
   await ok('POST', '/api/settings', {
-    ...settings, workflow: { ...settings.workflow, gates: { planReview: 'auto', taskReview, pushBack: 'auto' } },
+    ...settings, workflow: { ...settings.workflow, gates: { planReview: 'auto', taskReview, pushBack: 'auto', dependencyStart: 'auto' } },
   })
 
   const project = await ok<ProjectInfo>('POST', '/api/projects', { path: projectDir })

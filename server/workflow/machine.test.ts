@@ -12,7 +12,7 @@ const feat = (over: Partial<Feature> = {}): Feature => ({
   id: 'f1', projectId: 'p1', title: 'F', slug: 'f', createdAt: T0, updatedAt: T0,
   phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [], ...over,
 })
-const ctx = (over: Partial<Ctx> = {}): Ctx => ({ now: NOW, gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }, ...over })
+const ctx = (over: Partial<Ctx> = {}): Ctx => ({ now: NOW, gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, ...over })
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
   status: 'waiting', pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over,
@@ -46,7 +46,7 @@ describe('brief cases', () => {
   })
   it('auto plan review goes straight to preparing', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }) })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
     expect(r.state.feature.phase).toBe('preparing')
     expect(r.effects).toEqual([{ kind: 'prepare' }])
   })
@@ -552,7 +552,7 @@ describe('table rows', () => {
 // ---- Task 7: the task runner ----
 
 type TaskReview = Ctx['gates']['taskReview']
-const gates = (taskReview: TaskReview): Ctx['gates'] => ({ planReview: 'ask', taskReview, pushBack: 'auto' })
+const gates = (taskReview: TaskReview): Ctx['gates'] => ({ planReview: 'ask', taskReview, pushBack: 'auto', dependencyStart: 'auto' })
 /** Task t1 implementing (or the given tasks), its implementer (or fixer) live as `sessionId` since `head`. */
 const runningAfterStart = (sessionId: string, o: { head: string; kind?: 'implementer' | 'fixer' }, tasks?: Task[]): MachineState =>
   state(
@@ -912,7 +912,7 @@ describe('task 6 review rulings', () => {
   })
   it('fix 2: tasks_saved while paused waits at plan review and unpauses, even with auto plan review', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
     expect(r.state.feature.phase).toBe('plan_review')
     expect(r.state.feature.paused).toBeUndefined()
     expect(r.effects).toEqual([])
@@ -978,7 +978,7 @@ describe('task 7 review rulings', () => {
 })
 
 describe('push back', () => {
-  const pushGates = (pushBack: Ctx['gates']['pushBack']): Ctx['gates'] => ({ planReview: 'ask', taskReview: 'human', pushBack })
+  const pushGates = (pushBack: Ctx['gates']['pushBack']): Ctx['gates'] => ({ planReview: 'ask', taskReview: 'human', pushBack, dependencyStart: 'auto' })
   const yourReview = (over: Partial<Feature> = {}): MachineState =>
     state({ phase: 'running', ...over }, [task({ status: 'your_review' }), t2()])
   const approve = (s: MachineState, head: string, g: Ctx['gates']) => step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head, gates: g }))

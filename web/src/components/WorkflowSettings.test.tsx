@@ -9,7 +9,7 @@ import { initialState, useSennit } from '../store.ts'
 import { WorkflowSettingsEditor } from './WorkflowSettings.tsx'
 
 const projects: ProjectInfo[] = [{ id: 'p1', name: 'Alpha', path: '/a' }]
-const base = (): WorkflowSettings => ({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto' }, projects: {} })
+const base = (): WorkflowSettings => ({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, projects: {} })
 
 beforeEach(() => useSennit.setState({ ...initialState }))
 afterEach(() => {
@@ -38,7 +38,7 @@ describe('WorkflowSettingsEditor', () => {
     const spy = vi.fn()
     render(<Harness initial={base()} spy={spy} />)
     await userEvent.selectOptions(screen.getByLabelText('Task review'), 'Agent only')
-    expect(last(spy).gates).toEqual({ planReview: 'ask', taskReview: 'agent', pushBack: 'auto' })
+    expect(last(spy).gates).toEqual({ planReview: 'ask', taskReview: 'agent', pushBack: 'auto', dependencyStart: 'auto' })
   })
 
   it('sets the push-back gate, globally and per project', async () => {

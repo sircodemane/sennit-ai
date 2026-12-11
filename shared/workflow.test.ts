@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_WORKFLOW_GATES, featureAttention, pushPending, setupCommandFor, workflowGatesFor } from './workflow.ts'
+import { DEFAULT_WORKFLOW_GATES, featureAttention, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor } from './workflow.ts'
 import type { FeatureView, PushBackGate, PushState, Task, WorkflowSettings } from './workflow.ts'
 
 const task = (o: Partial<Task>): Task => ({
@@ -8,7 +8,7 @@ const task = (o: Partial<Task>): Task => ({
 })
 const view = (o: Partial<FeatureView>, tasks: Task[]): FeatureView => ({
   id: 'f', projectId: 'p', title: 'F', slug: 'f', createdAt: '', updatedAt: '', phase: 'running',
-  specVersion: 1, tasksEdited: false, planningSessionIds: [], tasks, gates: DEFAULT_WORKFLOW_GATES, ...o,
+  specVersion: 1, tasksEdited: false, planningSessionIds: [], tasks, gates: DEFAULT_WORKFLOW_GATES, landing: [], ...o,
 })
 
 describe('workflow settings helpers', () => {
@@ -77,5 +77,39 @@ describe('workflowGatesFor pushBack', () => {
     const s: WorkflowSettings = { gates: DEFAULT_WORKFLOW_GATES, projects: { q: { gates: { pushBack: 'off' } } } }
     expect(workflowGatesFor(s, 'p').pushBack).toBe('auto')
     expect(workflowGatesFor(s, 'q').pushBack).toBe('off')
+  })
+})
+
+describe('qualified refs', () => {
+  it('parses and formats qualified refs', () => {
+    expect(formatRef('f-1', 't3')).toBe('f-1/t3')
+    expect(parseRef('f-1/t3')).toEqual({ featureId: 'f-1', taskId: 't3' })
+    expect(parseRef('t3')).toBeUndefined()
+    expect(parseRef('a/b/c')).toBeUndefined()
+    expect(isExternalRef('f-1/t3')).toBe(true)
+    expect(isExternalRef('t3')).toBe(false)
+  })
+})
+
+describe('dependencyStart gate', () => {
+  it('defaults to auto and takes project overrides', () => {
+    expect(DEFAULT_WORKFLOW_GATES.dependencyStart).toBe('auto')
+    const s: WorkflowSettings = { gates: DEFAULT_WORKFLOW_GATES, projects: { p1: { gates: { dependencyStart: 'ask' } } } }
+    expect(workflowGatesFor(s, 'p1').dependencyStart).toBe('ask')
+    expect(workflowGatesFor(s, 'p2').dependencyStart).toBe('auto')
+  })
+})
+
+describe('featureAttention for a ready blocked task', () => {
+  const ready = task({ id: 't2', order: 2, status: 'blocked', ready: true })
+  it('asks for a start, after reviews and before a push', () => {
+    const push = { target: 'b', pushed: 'a' }
+    const v = view({ phase: 'running', push, gates: { ...DEFAULT_WORKFLOW_GATES, pushBack: 'ask' } }, [task({ id: 't1', order: 1, status: 'approved' }), ready])
+    expect(featureAttention(v)).toEqual({ kind: 'start_ready', taskId: 't2' })
+    const reviewing = view({ phase: 'running' }, [task({ id: 't1', order: 1, status: 'your_review' }), ready])
+    expect(featureAttention(reviewing)).toEqual({ kind: 'task_review', taskId: 't1' })
+  })
+  it('a blocked task that is not ready asks for nothing', () => {
+    expect(featureAttention(view({}, [task({ status: 'blocked' })]))).toBeUndefined()
   })
 })
