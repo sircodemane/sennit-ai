@@ -123,6 +123,15 @@ export function landingNotes(tasks: Task[]): string[] {
   return out
 }
 
+/**
+ * Sennit's folder (resolved) as the leak check looks for it: clones and snapshots live under it, so it covers every
+ * local link. Windows paths are written with either slash; elsewhere a backslash is no separator.
+ */
+export function homeNeedles(home: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== 'win32') return [home]
+  return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
+}
+
 export class WorkflowRunner {
   private readonly deps: RunnerDeps
   private readonly git: GitOps
@@ -131,6 +140,8 @@ export class WorkflowRunner {
   /** Each project's remote URL, read once. */
   private readonly remotes = new Map<string, Promise<string | undefined>>()
   private readonly features = new Map<string, Entry>()
+  /** The titles of features removed since start-up, by id, so a dependency on one names it. */
+  private readonly removedTitles = new Map<string, string>()
   /**
    * Sessions the runner interrupted whose turn has not ended since. The turn an interrupt ends is marked stopped, and
    * that end is not a stop without finishing: a Resume may have landed before it. Cleared at the session's next turn end.
@@ -310,6 +321,7 @@ export class WorkflowRunner {
     await this.drain(e)
     e.removed = true
     this.features.delete(featureId)
+    this.removedTitles.set(featureId, e.feature.title) // a dependent's lost dependency names it
     const clone = e.feature.clone
     // Stop Claude before the clone goes: Windows won't delete a folder a running process has as its cwd.
     for (const id of this.sessionIdsOf(e)) await this.deps.sessions.remove(id).catch(() => {})
@@ -485,7 +497,9 @@ export class WorkflowRunner {
     const world = this.world()
     const ctx: Ctx = {
       now: this.now(), gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
-      deps: depStatesFor(world, e.feature.id), dependents: dependentsOf(world, e.feature.id).map((d) => d.line),
+      deps: depStatesFor(world, e.feature.id, this.removedTitles),
+      // Only open dependents: a re-plan asks first while one of them can still be affected.
+      dependents: dependentsOf(world, e.feature.id, undefined, { open: true }).map((d) => d.line),
     }
     if (clone) {
       const [head, clean] = await Promise.all([this.git.head(clone.sessionCwd), this.git.isClean(clone.sessionCwd)])
@@ -502,10 +516,8 @@ export class WorkflowRunner {
     return ctx
   }
 
-  /** Sennit's folder in both slash styles: clones and snapshots live under it, so it covers every local link. */
   private homeNeedles(): string[] {
-    const home = path.resolve(this.deps.home)
-    return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
+    return homeNeedles(path.resolve(this.deps.home))
   }
 
   private async setTasks(e: Entry, edits: unknown, confirmRemove: boolean): Promise<void> {
@@ -519,7 +531,7 @@ export class WorkflowRunner {
     if (errors.length > 0) throw new Error(errors.join('\n'))
     const removed = e.tasks.filter((t) => !r.tasks.some((n) => n.id === t.id)).map((t) => t.id)
     if (removed.length > 0 && !confirmRemove) {
-      const lines = dependentsOf(world, e.feature.id, removed).map((d) => d.line)
+      const lines = dependentsOf(world, e.feature.id, removed, { open: true }).map((d) => d.line)
       if (lines.length > 0) throw new Error(`${lines.join('; ')}. Confirm to remove them.`)
     }
     const was = { feature: e.feature, tasks: e.tasks }
@@ -1065,7 +1077,13 @@ export class WorkflowRunner {
             clonePath: clone.path, source: upClone.path, commit, message: `Merge ${upClone.branch} (${commit.slice(0, 7)}) for ${task.title}`,
           })
           if (!r.ok) {
-            conflict = `Merging ${upClone.branch} conflicts in: ${r.files.join(', ')}. Resolve it in ${clone.path} and Retry, or remove the dependency.`
+            // The merge was aborted, so there is nothing left to resolve in the clone. Upstreams stacked before it stay.
+            const stacked = links.filter((l) => l.mode === 'stack').map((l) => l.upstreamBranch)
+            const kept = stacked.length === 0 ? ''
+              : stacked.length === 1 ? ` ${stacked[0]} is already merged into this branch and stays if you remove this dependency.`
+              : ` ${stacked.slice(0, -1).join(', ')} and ${stacked.at(-1)} are already merged into this branch and stay if you remove this dependency.`
+            conflict = `Merging ${upClone.branch} conflicts in: ${r.files.join(', ')}. Merge ${upClone.branch} from ${upClone.path} into ${clone.path} yourself, `
+              + `resolve the conflicts and Retry, or remove the dependency.${kept}`
             break
           }
           links.push({ ...base, mode: 'stack' })
