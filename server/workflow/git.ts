@@ -389,7 +389,7 @@ export const git: GitOps = {
   async submodulePathFor(cloneRoot, url) {
     let out: string
     try {
-      out = await runGit(cloneRoot, ['config', '-f', '.gitmodules', '--get-regexp', '^submodule\..*\.url$'])
+      out = await runGit(cloneRoot, ['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.url$'])
     } catch (err) {
       if ((err as GitError).code === 1) return undefined // no .gitmodules, or no submodule entries
       throw err
