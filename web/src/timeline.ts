@@ -42,7 +42,7 @@ export type TimelineItem =
 /** `note` is the message you sent with a denial. */
 export type CallVerdict = { outcome: 'allow' | 'deny'; note?: string }
 
-export type UserItem =Extract<TimelineItem, { kind: 'user' }>
+export type UserItem = Extract<TimelineItem, { kind: 'user' }>
 export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
 export type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 type KeyedItem = Extract<TimelineItem, { id: string }>
