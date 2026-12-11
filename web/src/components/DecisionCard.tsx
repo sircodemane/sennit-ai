@@ -296,8 +296,9 @@ function ToolRequest({ decision, busy, compact }: { decision: Decision; busy: bo
         {preview.text}
       </b>
     ) : (
-      <pre className={`${styles.code} ${styles.clamp}`} data-testid="command-preview">
-        {preview.text}
+      // The clamp is on an inner span: on the <pre> itself its padding would show a sliver of the third line.
+      <pre className={styles.code} data-testid="command-preview">
+        <span className={styles.clamp}>{preview.text}</span>
       </pre>
     ))
   const what = (
