@@ -1579,6 +1579,64 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
   })
 
+  it("the reviewer is told what other features told the task's implementer", async () => {
+    offReview()
+    settings.workflow.gates.taskReview = 'agent'
+    settings.workflow.projects = { p1: { gates: { taskReview: 'off' } } }
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const downImpl = await liveOf(down.id)
+    expect(createdFor(down.id, 'implementer')[0].prompt).toContain('approved task "Task a"')
+    await finishTask(down.id, downImpl, 'c.txt')
+    await liveOf(down.id, 'reviewer')
+    const prompt = createdFor(down.id, 'reviewer')[0].prompt!
+    expect(prompt).toContain('## What the implementer was told by other features')
+    expect(prompt).toContain('approved task "Task a"')
+  })
+
+  it('a new spec version on a feature others depend on tells them, with the version', async () => {
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(up.id, { type: 'back_to_requirements' })
+    expect(await tool(up.requirementsSessionId!, 'save_spec', { markdown: '# Spec 2' })).toMatchObject({ ok: true })
+    const inbound = await inboundOf(down.id, 'the plan_changed message')
+    expect(inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: 2 } }])
+  })
+
+  it('an approved task whose files git cannot read is still sent, with no files', async () => {
+    offReview()
+    const ops: GitOps = { ...git, async changedFiles() { throw new Error('git is busy') } }
+    await runner.shutdown()
+    runner = await load(ops)
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const inbound = await inboundOf(down.id, 'the approved message')
+    expect(inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'approved', taskId: 't1', files: [] } }])
+  })
+
+  it('a session start a newer one replaced marks no message delivered; the live one does', async () => {
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(up.id, { type: 'back_to_requirements' })
+    await tool(up.requirementsSessionId!, 'save_spec', { markdown: '# Spec 2' })
+    const [m] = await inboundOf(down.id, 'the plan_changed message')
+    const g = gate()
+    fake.hold = g.promise // keeps the first planner's session from existing yet
+    await runner.act(down.id, { type: 'replan' })
+    await waitFor(() => createdFor(down.id, 'planning').length === 2, 'the first replacement planner asked for')
+    await runner.act(down.id, { type: 'replan' })
+    await waitFor(() => createdFor(down.id, 'planning').length === 3, 'the second replacement planner asked for')
+    // Both were handed the message.
+    for (const p of createdFor(down.id, 'planning').slice(1)) expect(p.prompt).toContain('## From other features')
+    g.open()
+    fake.hold = undefined
+    const live = await waitFor(() => view(down.id).live?.sessionId, 'the newer planner of Down')
+    await waitFor(() => view(down.id).planningSessionIds.length === 2 && view(down.id).planningSessionIds, 'the newer planner recorded')
+    const row = db.prepare('SELECT delivered_session FROM message_recipients WHERE message_id = ? AND feature_id = ?').get(m.id, down.id) as { delivered_session: string | null }
+    expect(row.delivered_session).toBe(live)
+    expect(view(down.id).inbound).toEqual([])
+  })
+
   it("a remote that git failed to read once is read again: two clones of one remote are one repo", async () => {
     let failNext = false
     const ops: GitOps = {
