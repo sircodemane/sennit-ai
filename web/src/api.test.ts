@@ -61,6 +61,22 @@ describe('get and post', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 502, statusText: 'Bad Gateway' })))
     await expect(get('/api/x')).rejects.toMatchObject({ status: 502, message: 'Bad Gateway' })
   })
+
+  it("says plainly when the request never reached Sennit, not the browser's text", async () => {
+    setToken('tok')
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('NetworkError when attempting to fetch resource.'))))
+    const err = await post('/api/x', {}).catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ message: "Couldn't reach Sennit. Check that it's still running." })
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
+    await expect(get('/api/x')).rejects.toMatchObject({ message: "Couldn't reach Sennit. Check that it's still running." })
+  })
+
+  it('lets an abort through as it is', async () => {
+    setToken('tok')
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new DOMException('The operation was aborted.', 'AbortError'))))
+    await expect(get('/api/x')).rejects.toMatchObject({ name: 'AbortError' })
+  })
 })
 
 describe('connectEvents', () => {

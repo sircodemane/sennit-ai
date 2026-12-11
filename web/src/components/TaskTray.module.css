@@ -167,6 +167,11 @@
   font-size: 12px;
   color: var(--muted);
 }
+/* A failed Stop or Clear, under its row like a summary. */
+.error {
+  margin: -3px 0 3px 30px;
+  font-size: 12px;
+}
 .fold {
   display: flex;
   align-items: center;

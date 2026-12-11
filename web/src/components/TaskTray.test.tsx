@@ -96,6 +96,34 @@ describe('TaskTray', () => {
     expect(mockGet).toHaveBeenCalledTimes(2)
   })
 
+  it('a poll that fails once keeps the output; two in a row show the error; a success clears it', async () => {
+    tray(list({ running: [row('a', { description: 'npm run dev' })] }))
+    fireEvent.click(screen.getByText(/running in the background/))
+    fireEvent.click(screen.getByText('npm run dev'))
+    await flush()
+    expect(screen.getByText('hello')).toBeTruthy()
+    mockGet.mockRejectedValue(new Error("Couldn't reach Sennit. Check that it's still running."))
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText('hello')).toBeTruthy()
+    expect(screen.queryByText(/Couldn't reach Sennit/)).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText(/Couldn't reach Sennit/)).toBeTruthy()
+    mockGet.mockResolvedValue({ output: 'hello again', totalBytes: 11, truncated: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText('hello again')).toBeTruthy()
+    expect(screen.queryByText(/Couldn't reach Sennit/)).toBeNull()
+  })
+
+  it('a failed Clear can be dismissed', async () => {
+    mockPost.mockRejectedValue(new Error('nope'))
+    tray(list({ finished: [row('a', { status: 'completed' })] }))
+    fireEvent.click(screen.getByText('Clear'))
+    await flush()
+    expect(screen.getByText('nope')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }))
+    expect(screen.queryByText('nope')).toBeNull()
+  })
+
   it('a 409 shows its message in the output box', async () => {
     mockGet.mockRejectedValue(new ApiError(409, "Output isn't available after Claude restarted."))
     tray(list({ running: [row('a', { description: 'npm run dev' })] }))
@@ -270,8 +298,8 @@ describe('TaskTray', () => {
       fireEvent.click(screen.getByText(/finished/))
       fireEvent.click(screen.getByText('Clear'))
       await flush()
-      const err = screen.getByText('disk full')
-      expect(err.getAttribute('title')).toBe('disk full')
+      const err = screen.getByRole('alert')
+      expect(err.textContent).toContain('disk full')
       expect(belowClear()).toBe(err)
       fireEvent.click(screen.getByText('Clear'))
       await flush()
@@ -283,7 +311,7 @@ describe('TaskTray', () => {
       tray(list({ finished: [done('a')] }))
       fireEvent.click(screen.getByText('Clear'))
       await flush()
-      expect(screen.getByText('disk full').getAttribute('title')).toBe('disk full')
+      expect(screen.getByRole('alert').textContent).toContain('disk full')
     })
 
     it('shows under the header while the tray is closed', async () => {
@@ -292,7 +320,7 @@ describe('TaskTray', () => {
       expect(screen.getByText(/finished/).closest('button')!.getAttribute('aria-expanded')).toBe('false')
       fireEvent.click(screen.getByText('Clear'))
       await flush()
-      expect(belowClear()).toBe(screen.getByText('disk full'))
+      expect(belowClear()).toBe(screen.getByRole('alert'))
     })
 
     it('stays when Clear moves from the header to the Finished fold', async () => {
@@ -303,7 +331,7 @@ describe('TaskTray', () => {
       await flush()
       rerender(r, list({ running: [row('b')], finished: [done('a')] }))
       expect(screen.getByText('Finished (1)')).toBeTruthy()
-      expect(belowClear()).toBe(screen.getByText('disk full'))
+      expect(belowClear()).toBe(screen.getByRole('alert'))
     })
 
     it('a successful Clear shows nothing', async () => {

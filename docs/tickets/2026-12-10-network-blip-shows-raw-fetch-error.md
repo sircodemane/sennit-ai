@@ -1,8 +1,9 @@
 ---
 title: A network blip leaves the browser's raw "NetworkError when attempting to fetch resource." under the message box, with no way to clear it
 type: bug
-status: open
+status: done
 found: 2026-12-10, the user turned off their VPN while sessions were working
+closed: 2026-12-11, request() says "Couldn't reach Sennit" for a fetch that never arrived; error lines under the session have a × and clear themselves; the task output poll shows an error only after two failures in a row; failed actions still don't retry
 ---
 
 ## What happens

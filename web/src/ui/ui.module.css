@@ -22,3 +22,36 @@
 .mono {
   font-family: var(--mono);
 }
+
+/* An error line, with its × at the end of the first line. */
+.errorLine {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--need);
+  font-size: 12.5px;
+}
+.errorText {
+  min-width: 0;
+  padding-top: 2px;
+  overflow-wrap: anywhere;
+}
+.dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: var(--chip);
+  color: var(--text);
+}

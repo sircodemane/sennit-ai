@@ -6,6 +6,7 @@ import { useSennit } from '../store.ts'
 import { buildTimeline, splitUpNext } from '../timeline.ts'
 import type { UserItem } from '../timeline.ts'
 import { Button } from '../ui/Button.tsx'
+import { ErrorLine } from '../ui/ErrorLine.tsx'
 import styles from './TurnFooter.module.css'
 
 const UP_NEXT_CHARS = 120
@@ -49,7 +50,10 @@ function ActivityLine({ activity, startedAt }: { activity: NonNullable<ReturnTyp
 
 function UpNext({ sessionId, items }: { sessionId: string; items: UserItem[] }) {
   const [cancelling, setCancelling] = useState<Set<string>>(new Set())
-  const [error, setError] = useState<string | null>(null)
+  /** The last failed Cancel, and the queued message it was about. */
+  const [error, setError] = useState<{ messageId: string; message: string } | null>(null)
+  // Once that message has left Up next (sent, or cancelled after all), the error no longer applies.
+  const shownError = error !== null && items.some((item) => item.id === error.messageId) ? error.message : null
 
   const cancel = async (messageId: string) => {
     setError(null)
@@ -57,7 +61,7 @@ function UpNext({ sessionId, items }: { sessionId: string; items: UserItem[] }) 
     try {
       await post(`/api/sessions/${sessionId}/cancel-message`, { messageId })
     } catch (err) {
-      setError(errorMessage(err))
+      setError({ messageId, message: errorMessage(err) })
     } finally {
       setCancelling((s) => {
         const next = new Set(s)
@@ -80,11 +84,7 @@ function UpNext({ sessionId, items }: { sessionId: string; items: UserItem[] }) 
           </Button>
         </div>
       ))}
-      {error !== null && (
-        <div className={styles.error} role="alert">
-          {error}
-        </div>
-      )}
+      {shownError !== null && <ErrorLine message={shownError} onDismiss={() => setError(null)} />}
     </div>
   )
 }

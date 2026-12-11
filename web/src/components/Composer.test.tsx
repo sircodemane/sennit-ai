@@ -288,6 +288,26 @@ describe('Composer', () => {
     expect(box().value).toBe('hi')
   })
 
+  it('a failed send can be dismissed, keeping the typed text', async () => {
+    mockPost.mockRejectedValue(new Error('boom'))
+    show()
+    await userEvent.type(box(), 'hi{Enter}')
+    await screen.findByRole('alert')
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss error' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(box().value).toBe('hi')
+  })
+
+  it('a send that succeeds on retry clears the error', async () => {
+    mockPost.mockRejectedValueOnce(new Error('boom'))
+    show()
+    await userEvent.type(box(), 'hi{Enter}')
+    await screen.findByRole('alert')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(box().value).toBe('')
+  })
+
   it('blocks a second submit while one is in flight', async () => {
     let done!: (v: unknown) => void
     mockPost.mockReturnValue(new Promise((r) => (done = r)))
