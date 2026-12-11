@@ -426,3 +426,76 @@ describe('foldRuns', () => {
     expect(runSummary([act('a', 'Bash'), act('b', 'Edit'), act('c', 'Bash'), act('d', 'WebFetch')])).toBe('Ran 2 commands, edited 1 file, used WebFetch 1 time')
   })
 })
+
+describe('answered cards fold into their tool calls', () => {
+  const bash = (id: string, ok = true, parentToolUseId?: string): NormalizedEvent[] => [
+    { type: 'tool.call', id, name: 'Bash', input: { command: `echo ${id}` }, ...(parentToolUseId ? { parentToolUseId } : {}) },
+    { type: 'tool.result', id, ok, content: ok ? 'ok' : 'denied' },
+  ]
+  const open = (id: string, toolUseId?: string, kind: 'permission' | 'gate' | 'question' = 'permission'): NormalizedEvent =>
+    ({ type: 'decision.open', decision: { id, sessionId: 's', createdAt: 't', kind, toolName: 'Bash', input: {}, ...(toolUseId ? { toolUseId } : {}) } })
+  const allow = (id: string): NormalizedEvent => ({ type: 'decision.closed', id, how: 'answered', outcome: { kind: 'allow' } })
+  const deny = (id: string, message?: string): NormalizedEvent =>
+    ({ type: 'decision.closed', id, how: 'answered', outcome: { kind: 'deny', ...(message !== undefined ? { message } : {}) } })
+
+  it('an allowed call folds with the calls around it and carries the verdict', () => {
+    const out = foldRuns(buildTimeline(log(...bash('b1'), open('d', 'b2'), allow('d'), ...bash('b2'), ...bash('b3'))))
+    expect(out.map((i) => i.kind)).toEqual(['run'])
+    const run = out[0]!
+    if (run.kind !== 'run') throw new Error('expected run')
+    expect(run.actions).toHaveLength(3)
+    expect(run.actions[1]).toMatchObject({ id: 'b2', decision: { outcome: 'allow' } })
+    expect(runSummary(run.actions)).toBe('Ran 3 commands')
+  })
+
+  it('a denied call folds too, the summary counts it, and it carries your note', () => {
+    const out = foldRuns(buildTimeline(log(...bash('b1'), open('d', 'b2'), ...bash('b2', false), deny('d', 'Not on main'), ...bash('b3'))))
+    expect(out.map((i) => i.kind)).toEqual(['run'])
+    const run = out[0]!
+    if (run.kind !== 'run') throw new Error('expected run')
+    expect(run.actions).toHaveLength(3)
+    expect(runSummary(run.actions)).toBe('Ran 3 commands (1 denied)')
+    expect(run.actions[1]).toMatchObject({ id: 'b2', decision: { outcome: 'deny', note: 'Not on main' } })
+  })
+
+  it('a card whose call is not in the log stays a decision item', () => {
+    const t = buildTimeline(log(...bash('b1'), open('d', 'gone'), allow('d')))
+    expect(t.map((i) => i.kind)).toEqual(['action', 'decision'])
+    expect(t[0]).not.toHaveProperty('decision')
+  })
+
+  it('a card with no toolUseId, still open, withdrawn, or a question stays its own row', () => {
+    const rows = (...events: NormalizedEvent[]) => buildTimeline(log(...bash('b1'), ...events)).map((i) => i.kind)
+    expect(rows(open('d'), allow('d'))).toEqual(['action', 'decision'])
+    expect(rows(open('d', 'b1'))).toEqual(['action', 'decision'])
+    expect(rows(open('d', 'b1'), { type: 'decision.closed', id: 'd', how: 'withdrawn' })).toEqual(['action', 'decision'])
+    expect(rows(open('d', 'b1', 'question'), { type: 'decision.closed', id: 'd', how: 'answered', outcome: { kind: 'answers', answers: {} } }))
+      .toEqual(['action', 'decision'])
+  })
+
+  it('a gate card folds in like a permission card', () => {
+    const t = buildTimeline(log(...bash('b1'), open('d', 'b1', 'gate'), allow('d')))
+    expect(t).toEqual([expect.objectContaining({ id: 'b1', decision: { outcome: 'allow' } })])
+  })
+
+  it('a denial wins when a call had more than one card', () => {
+    const t = buildTimeline(log(...bash('b1', false), open('g', 'b1', 'gate'), allow('g'), open('p', 'b1'), deny('p')))
+    expect(t).toEqual([expect.objectContaining({ id: 'b1', decision: { outcome: 'deny' } })])
+  })
+
+  it('a call that failed for another reason still stands alone', () => {
+    const out = foldRuns(buildTimeline(log(...bash('b1'), ...bash('b2', false), ...bash('b3'))))
+    expect(out.map((i) => (i.kind === 'action' ? i.id : i.kind))).toEqual(['b1', 'b2', 'b3'])
+  })
+
+  it("a subagent's answered card goes on its call, under the agent", () => {
+    const t = buildTimeline(log({ type: 'tool.call', id: 'a1', name: 'Agent', input: {} }, ...bash('c1', true, 'a1'), open('d', 'c1'), allow('d')))
+    expect(t.map((i) => i.kind)).toEqual(['action'])
+    expect(t[0]).toMatchObject({ children: [{ id: 'c1', decision: { outcome: 'allow' } }] })
+  })
+
+  it('a card on an Agent call stays its own row', () => {
+    const t = buildTimeline(log({ type: 'tool.call', id: 'a1', name: 'Agent', input: {} }, open('d', 'a1'), allow('d')))
+    expect(t.map((i) => i.kind)).toEqual(['action', 'decision'])
+  })
+})

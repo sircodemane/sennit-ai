@@ -3,6 +3,8 @@ import { actionSummary } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { Button } from '../ui/Button.tsx'
 import styles from './ActionRow.module.css'
+import verdictStyles from './ClosedDecision.module.css'
+import { ALLOWED, DENIED } from './ClosedDecision.tsx'
 // ActionRow and Item import each other on purpose: both only reference the other inside render functions, never at
 // module load, and buildTimeline guarantees the children tree is finite.
 import { Item } from './Item.tsx'
@@ -49,22 +51,29 @@ function CappedText({ text }: { text: string }) {
   )
 }
 
-function ResultView({ result }: { result: NonNullable<ActionItem['result']> }) {
+/** A denied call's result is the denial, not an error. */
+function ResultView({ result, denied }: { result: NonNullable<ActionItem['result']>; denied: boolean }) {
   return (
     <div>
-      {!result.ok && <strong className={styles.errorLabel}>Error</strong>}
+      {!result.ok && !denied && <strong className={styles.errorLabel}>Error</strong>}
       <CappedText text={result.content} />
       {result.truncated && <div className={styles.note}>Output truncated</div>}
     </div>
   )
 }
 
-/** One tool call: arrow, name, short argument and a result label; expandable to its input and result, with any subagent activity nested below. */
+/**
+ * One tool call: arrow, name, short argument, your verdict if a card asked, and a result label; expandable to your
+ * note, its input and result, with any subagent activity nested below.
+ */
 export function ActionRow({ item }: { item: ActionItem }) {
   const [open, setOpen] = useState(false)
   const full = actionSummary(item.name, item.input)
-  const failed = item.result?.ok === false
-  const label = actionResultLabel(item)
+  const denied = item.decision?.outcome === 'deny'
+  const verdict = item.decision ? (denied ? DENIED : ALLOWED) : undefined
+  const note = item.decision?.note
+  const failed = item.result?.ok === false && !denied
+  const label = denied ? undefined : actionResultLabel(item)
   const headClass = [styles.head, open && styles.open, failed && styles.failed].filter(Boolean).join(' ')
   return (
     <div className={styles.action}>
@@ -74,12 +83,20 @@ export function ActionRow({ item }: { item: ActionItem }) {
         </span>
         <span className={styles.name}>{item.name}</span>
         <span className={styles.arg}>{clip(full)}</span>
+        {verdict && <span className={`${verdictStyles.verdict} ${verdictStyles[verdict.tone]}`}>{verdict.label}</span>}
+        {note && <span className={verdictStyles.note}>with your note</span>}
         {label && <span className={styles.label}>{label}</span>}
       </button>
       {open && (
         <div className={styles.detail}>
+          {note && (
+            <div className={styles.yourNote}>
+              <div className={verdictStyles.label}>Your note</div>
+              <blockquote className={verdictStyles.quote}>{note}</blockquote>
+            </div>
+          )}
           <CappedText text={JSON.stringify(item.input, null, 2) ?? ''} />
-          {item.result ? <ResultView result={item.result} /> : <div className={styles.note}>No result yet</div>}
+          {item.result ? <ResultView result={item.result} denied={denied} /> : <div className={styles.note}>No result yet</div>}
           {item.skillText !== undefined && (
             <>
               <div className={styles.note}>Skill text</div>

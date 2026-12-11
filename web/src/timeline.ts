@@ -19,6 +19,8 @@ export type TimelineItem =
       stopped?: true
       /** For a Skill call: the text of the skill it loaded. */
       skillText?: string
+      /** Your answer to the permission or gate card this call raised: the card folds into the call. */
+      decision?: CallVerdict
     }
   | { kind: 'notice'; level: string; text: string }
   /** A skill's text with no Skill call before it to go on. */
@@ -37,7 +39,10 @@ export type TimelineItem =
   /** Two or more adjacent plain tool calls folded into one row. */
   | { kind: 'run'; id: string; actions: ActionItem[] }
 
-export type UserItem = Extract<TimelineItem, { kind: 'user' }>
+/** `note` is the message you sent with a denial. */
+export type CallVerdict = { outcome: 'allow' | 'deny'; note?: string }
+
+export type UserItem =Extract<TimelineItem, { kind: 'user' }>
 export type DecisionItem = Extract<TimelineItem, { kind: 'decision' }>
 export type ActionItem = Extract<TimelineItem, { kind: 'action' }>
 type KeyedItem = Extract<TimelineItem, { id: string }>
@@ -56,6 +61,8 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
   const byId = new Map<string, KeyedItem>()
   const actions = new Map<string, ActionItem>()
   const decisions = new Map<string, DecisionItem>()
+  // Decision id -> the tool call that asked.
+  const askedBy = new Map<string, string>()
   const entries: { item: TimelineItem; parentId?: string }[] = []
 
   const add = (item: TimelineItem, parentId?: string) => entries.push(parentId === undefined ? { item } : { item, parentId })
@@ -117,6 +124,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
             input: e.decision.input,
           }
           decisions.set(e.decision.id, item)
+          if (e.decision.toolUseId !== undefined) askedBy.set(e.decision.id, e.decision.toolUseId)
           add(item)
         }
         break
@@ -236,6 +244,20 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     }
   }
 
+  // An answered permission or gate card becomes part of the call that asked: the call carries the verdict and the card
+  // leaves the timeline. Open, withdrawn, question and plan cards keep their rows, as do cards whose call isn't here
+  // and cards on an Agent call (its row has nowhere to show a verdict). Of two cards on one call, a denial wins.
+  const folded = new Set<DecisionItem>()
+  for (const [id, d] of decisions) {
+    const callId = askedBy.get(id)
+    const call = callId === undefined ? undefined : actions.get(callId)
+    const o = d.closed?.how === 'answered' ? d.closed.outcome : undefined
+    if (!call || isAgent(call as TimelineItem) || (d.decisionKind !== 'permission' && d.decisionKind !== 'gate')) continue
+    if (o?.kind !== 'allow' && o?.kind !== 'deny') continue
+    if (call.decision?.outcome !== 'deny') call.decision = o.kind === 'allow' ? { outcome: 'allow' } : { outcome: 'deny', ...(o.message ? { note: o.message } : {}) }
+    folded.add(d)
+  }
+
   // Pass 2b: placement. `placedUnder` holds the parents actually used, so a cycle is cut where it closes.
   const top: TimelineItem[] = []
   const placedUnder = new Map<string, string>()
@@ -248,6 +270,7 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     return false
   }
   for (const { item, parentId } of entries) {
+    if (item.kind === 'decision' && folded.has(item)) continue
     const parent = parentId === undefined ? undefined : actions.get(parentId)
     const id = 'id' in item ? item.id : undefined
     if (parent && parentId !== undefined && !(id !== undefined && closesCycle(id, parentId))) {
@@ -317,7 +340,9 @@ export function agentInfo(item: ActionItem): AgentInfo {
 
 export { actionSummary }
 
-const isPlainCall = (item: TimelineItem): item is ActionItem => item.kind === 'action' && item.result?.ok !== false && !isAgent(item)
+/** Not an agent, and didn't fail, unless the failure is your denial: real errors stay on their own row. */
+const isPlainCall = (item: TimelineItem): item is ActionItem =>
+  item.kind === 'action' && (item.result?.ok !== false || item.decision?.outcome === 'deny') && !isAgent(item)
 
 /** Folds runs of 2+ adjacent plain tool calls into one 'run' item, at every depth. Pure: returns copies. */
 export function foldRuns(items: TimelineItem[]): TimelineItem[] {
@@ -351,15 +376,17 @@ const RUN_VERBS: Record<string, [verb: string, noun: string]> = {
   NotebookEdit: ['edited', 'file'],
 }
 
-/** 'Read 2 files, searched 1 time': counts per verb, in order of first appearance. */
+/** 'Read 2 files, searched 1 time': counts per verb, in order of first appearance, then any you denied: ' (1 denied)'. */
 export function runSummary(actions: ActionItem[]): string {
   const groups = new Map<string, { verb: string; noun: string; n: number }>()
+  let denied = 0
   for (const a of actions) {
+    if (a.decision?.outcome === 'deny') denied++
     const [verb, noun] = RUN_VERBS[a.name] ?? [`used ${a.name}`, 'time']
     const g = groups.get(verb) ?? { verb, noun, n: 0 }
     g.n++
     groups.set(verb, g)
   }
   const text = [...groups.values()].map((g) => `${g.verb} ${g.n} ${g.noun}${g.n === 1 ? '' : 's'}`).join(', ')
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  return text.charAt(0).toUpperCase() + text.slice(1) + (denied > 0 ? ` (${denied} denied)` : '')
 }

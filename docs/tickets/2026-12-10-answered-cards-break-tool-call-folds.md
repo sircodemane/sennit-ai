@@ -1,8 +1,9 @@
 ---
 title: Allowed and denied tool calls fold in with the tool calls around them
 type: qol
-status: open
+status: done
 found: 2026-12-10, raised by the user
+closed: 2026-12-11, buildTimeline puts an answered permission or gate card's verdict on its call (action.decision), so it folds; denials count in the fold summary
 ---
 
 ## Now

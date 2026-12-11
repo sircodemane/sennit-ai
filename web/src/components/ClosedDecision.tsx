@@ -7,12 +7,16 @@ import { questionsOf } from './QuestionForm.tsx'
 
 type Verdict = { label: string; tone: 'ok' | 'need' | 'accent' | 'muted' }
 
+/** How an allow or a deny reads, here and on a tool call the card folded into. */
+export const ALLOWED: Verdict = { label: '✓ Allowed', tone: 'ok' }
+export const DENIED: Verdict = { label: '✕ Denied', tone: 'need' }
+
 function verdictOf(closed: NonNullable<DecisionItem['closed']>): Verdict {
   if (closed.how === 'withdrawn') return { label: 'Withdrawn', tone: 'muted' }
   const o: DecisionOutcome | undefined = closed.outcome
   if (!o) return { label: 'Closed', tone: 'muted' }
-  if (o.kind === 'allow') return { label: '✓ Allowed', tone: 'ok' }
-  if (o.kind === 'deny') return { label: '✕ Denied', tone: 'need' }
+  if (o.kind === 'allow') return ALLOWED
+  if (o.kind === 'deny') return DENIED
   return { label: '✓ Answered', tone: 'accent' }
 }
 
