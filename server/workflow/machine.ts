@@ -16,7 +16,7 @@ export type Ctx = {
   now: string; gates: WorkflowGates; head?: string; clean?: boolean
   deps?: Record<string, DepState>; dependents?: string[]; leak?: string
 }
-export type MachineAction = Exclude<FeatureAction, { type: 'set_tasks' }>
+export type MachineAction = Exclude<FeatureAction, { type: 'set_tasks' | 'answer_ask' }>
 export type MachineEvent =
   | { type: 'action'; action: MachineAction }
   | { type: 'session_started'; sessionId: string }
@@ -64,7 +64,7 @@ export const REPLAN_DEPENDENTS = (lines: string[]): string => `${lines.join('; '
 const SETUP_TAIL_LINES = 20
 
 const TOOL_OF: Record<WorkflowRole, string> = {
-  requirements: 'save_spec', planning: 'save_tasks', implementer: 'finish_task', reviewer: 'report_review',
+  requirements: 'save_spec', planning: 'save_tasks', implementer: 'finish_task', reviewer: 'report_review', assessor: 'report_assessment',
 }
 export function nudgeText(kind: SessionKind): string {
   return `Please finish by calling mcp__sennit__${TOOL_OF[ROLE_OF[kind]]}.`
@@ -479,6 +479,8 @@ function onSessionStarted(st: Step, sessionId: string): undefined {
     f.requirementsSessionId = sessionId
   } else if (live.kind === 'planning') {
     f.planningSessionIds.push(sessionId)
+  } else if (live.kind === 'assessor') {
+    // Task 6 records assessor sessions.
   } else {
     const t = liveTask(st)
     t?.sessions.push({ sessionId, kind: live.kind, pass: t.pass, round: t.round, startHead: live.startHead!, at: st.ctx.now })

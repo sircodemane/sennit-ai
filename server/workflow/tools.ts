@@ -12,6 +12,7 @@ export const ROLE_TOOLS: Record<WorkflowRole, readonly string[]> = {
   planning: ['save_tasks', 'list_features', 'read_feature'],
   implementer: ['finish_task', 'register_link'],
   reviewer: ['report_review'],
+  assessor: [],
 }
 
 const str = (description: string) => ({ type: 'string', description })

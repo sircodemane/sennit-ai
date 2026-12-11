@@ -2,7 +2,7 @@ import type { FeatureAction } from '../../shared/workflow.ts'
 
 const TYPES = [
   'plan_it', 'replan', 'back_to_requirements', 'start', 'pause', 'resume', 'retry', 'continue_anyway', 'nudge',
-  'approve', 'request_changes', 'skip', 'push', 'set_tasks',
+  'approve', 'request_changes', 'skip', 'push', 'set_tasks', 'start_task', 'remove_dependency', 'answer_ask',
 ] as const
 
 const text = (o: Record<string, unknown>, key: string): string => {
@@ -34,6 +34,21 @@ export function parseFeatureAction(body: unknown): FeatureAction {
     case 'set_tasks':
       if (!Array.isArray(o.tasks)) throw new Error('tasks must be a list.')
       return { type: 'set_tasks', tasks: o.tasks as never }
+    case 'start_task':
+      return { type: 'start_task', taskId: text(o, 'taskId') }
+    case 'remove_dependency':
+      return { type: 'remove_dependency', taskId: text(o, 'taskId'), ref: text(o, 'ref') }
+    case 'answer_ask': {
+      const answer = o.answer
+      if (answer !== 'accept' && answer !== 'decline') throw new Error('answer must be accept or decline.')
+      const out: Extract<FeatureAction, { type: 'answer_ask' }> = { type: 'answer_ask', askId: text(o, 'askId'), answer }
+      if (o.note !== undefined) out.note = text(o, 'note')
+      if (o.task !== undefined) {
+        if (typeof o.task !== 'object' || o.task === null || Array.isArray(o.task)) throw new Error('task must be an object.')
+        out.task = o.task as never
+      }
+      return out
+    }
     default:
       return { type } as FeatureAction
   }

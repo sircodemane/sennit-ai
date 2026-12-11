@@ -271,7 +271,7 @@ describe('Conversation', () => {
 
   it('shows model display name, effort and branch chips', () => {
     useSennit.setState({
-      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, launch: { thinkingSummaries: false, promptSuggestions: false }, workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, projects: {} } },
+      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, launch: { thinkingSummaries: false, promptSuggestions: false }, workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} } },
     })
     show([], { model: 'opus', effort: 'high', branch: 'fix/x' })
     expect(screen.getByText('Opus 5.5')).toBeTruthy()

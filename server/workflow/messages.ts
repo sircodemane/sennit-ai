@@ -122,6 +122,8 @@ export function firstMessage(kind: SessionKind, input: MessageInput): string {
       parts.push('Call mcp__sennit__report_review when done.')
       break
     }
+    case 'assessor':
+      throw new Error('Task 6')
   }
   return `${parts.join('\n\n')}\n`
 }

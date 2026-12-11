@@ -241,7 +241,7 @@ async function finishTask(featureId: string, sessionId: string, file: string): P
 
 describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('runs a feature from requirements to done', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const f = await runner.create(project.id, 'CSV export', 'Export rows as CSV')
     expect(f.phase).toBe('requirements')
     expect(fake.created[0]).toMatchObject({
@@ -327,7 +327,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('an agent review with important issues starts a fixer with that review, two rounds, then your review', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     await commitIn(clone.sessionCwd, 'a.txt')
     expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
@@ -603,7 +603,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a new feature with a deleted one\'s title gets a fresh slug, since the old branch is kept', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     await finishTask(f.id, 's3', 'a.txt')
     await waitLive(f.id, 's4')
@@ -799,7 +799,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const failing: GitOps = { ...git, async removeClone() { throw new Error(osText) } }
     await runner.shutdown()
     runner = await load(failing)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
@@ -829,7 +829,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('remove deletes the store folder and the clone, keeps the branch in the project folder', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
@@ -854,7 +854,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   // ---- pushing back to the checkout ----
 
   it('with task review off, a finished task is pushed to the project folder at its end commit', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     expect(await runner.unpushed(f.id)).toBe(0)
     const end = await finishTask(f.id, 's3', 'a.txt')
@@ -872,7 +872,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
@@ -887,7 +887,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a push refused because the branch is checked out keeps the run going; Retry push lands it (Review Focus 1)', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     // The person checks out Sennit's branch in their project folder (made after the clone, so Start didn't refuse).
     await run('git', ['checkout', '-q', '-b', 'sennit/csv-export'], { cwd: repo })
@@ -910,7 +910,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a push waiting under ask goes out when the gate is switched to auto', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'ask', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'ask', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
@@ -923,7 +923,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('a missing project fails the push in plain words', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     await finishTask(f.id, 's3', 'a.txt')
     const real = project
@@ -942,7 +942,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => held.calls() === 1, 'the first push started')
@@ -965,7 +965,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => held.calls() === 1, 'the first push started')
@@ -981,7 +981,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => held.calls() === 1, 'the first push started')
@@ -1003,7 +1003,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
     await waitFor(() => held.calls() === 1, 'the push started')
@@ -1084,7 +1084,7 @@ const headOf = async (dir: string) => (await run('git', ['rev-parse', 'HEAD'], {
 
 describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, () => {
   const offReview = () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
   }
 
   it('a feature in another project waits on an upstream task, then runs on a snapshot of it', async () => {
@@ -1277,7 +1277,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
   })
 
   it('with dependencyStart ask, a met dependency waits for Start', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'ask' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'ask', absorbChanges: 'auto', taskRequests: 'ask' }
     const { up, down, upImpl } = await upAndDown('p2')
     await finishTask(up.id, upImpl, 'a.txt')
     await waitFor(() => featureAttention(view(down.id))?.kind === 'start_ready', 'start ready')
@@ -1404,7 +1404,7 @@ describe('landingNotes', () => {
 
 describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, () => {
   it('list_features and read_feature give refs for dependsOn and changed files', async () => {
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
     await runner.act(up.id, { type: 'start' })
     const upImpl = await liveOf(up.id)

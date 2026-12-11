@@ -13,6 +13,8 @@ const PLAN_REVIEW: string[] = ['ask', 'auto'];
 const TASK_REVIEW: string[] = ['off', 'agent', 'human', 'agent_then_human'];
 const PUSH_BACK: string[] = ['auto', 'ask', 'off'];
 const DEPENDENCY_START: string[] = ['auto', 'ask'];
+const ABSORB_CHANGES: string[] = ['auto', 'ask'];
+const TASK_REQUESTS: string[] = ['auto', 'ask'];
 const STARTER_PATTERNS = ['git push', 'git merge', 'git rebase', 'git reset --hard'];
 
 export function defaultSettings(): Settings {
@@ -94,6 +96,14 @@ function validateGates(x: unknown, where: string): Partial<WorkflowGates> {
   if (x.dependencyStart !== undefined) {
     if (!DEPENDENCY_START.includes(x.dependencyStart as string)) throw new Error(`${where}.dependencyStart must be auto or ask`);
     out.dependencyStart = x.dependencyStart as WorkflowGates['dependencyStart'];
+  }
+  if (x.absorbChanges !== undefined) {
+    if (!ABSORB_CHANGES.includes(x.absorbChanges as string)) throw new Error(`${where}.absorbChanges must be auto or ask`);
+    out.absorbChanges = x.absorbChanges as WorkflowGates['absorbChanges'];
+  }
+  if (x.taskRequests !== undefined) {
+    if (!TASK_REQUESTS.includes(x.taskRequests as string)) throw new Error(`${where}.taskRequests must be auto or ask`);
+    out.taskRequests = x.taskRequests as WorkflowGates['taskRequests'];
   }
   return out;
 }

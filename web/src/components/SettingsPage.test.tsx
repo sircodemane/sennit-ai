@@ -18,7 +18,7 @@ const makeSettings = (): Settings => ({
   cache: { models: null, account: null, cliVersion: '2.1.337' },
   appearance: { theme: 'system', accent: 'lagoon' },
   launch: { thinkingSummaries: false, promptSuggestions: false },
-  workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, projects: {} },
+  workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} },
 })
 const health: Health = { claude: { status: 'ok', message: 'Claude Code 2.1.337 is ready.' }, account: null, store: { path: 'p', writable: true } }
 const SLEEP = 'Sleep idle sessions after N minutes'
@@ -170,7 +170,7 @@ describe('SettingsPage', () => {
     await userEvent.selectOptions(screen.getByLabelText('Plan review'), 'Go straight on')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     const body = (post.mock.calls[0] as unknown as [string, Settings])[1]
-    expect(body.workflow).toEqual({ gates: { planReview: 'auto', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, projects: {} })
+    expect(body.workflow).toEqual({ gates: { planReview: 'auto', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} })
   })
 
   it('saves the whole edited settings and shows Saved', async () => {

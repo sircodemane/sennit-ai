@@ -8,7 +8,7 @@ const task = (o: Partial<Task>): Task => ({
 })
 const view = (o: Partial<FeatureView>, tasks: Task[]): FeatureView => ({
   id: 'f', projectId: 'p', title: 'F', slug: 'f', createdAt: '', updatedAt: '', phase: 'running',
-  specVersion: 1, tasksEdited: false, planningSessionIds: [], tasks, gates: DEFAULT_WORKFLOW_GATES, landing: [], ...o,
+  specVersion: 1, tasksEdited: false, planningSessionIds: [], tasks, gates: DEFAULT_WORKFLOW_GATES, landing: [], inbound: [], ...o,
 })
 
 describe('workflow settings helpers', () => {
@@ -111,5 +111,22 @@ describe('featureAttention for a ready blocked task', () => {
   })
   it('a blocked task that is not ready asks for nothing', () => {
     expect(featureAttention(view({}, [task({ status: 'blocked' })]))).toBeUndefined()
+  })
+})
+
+describe('message gates and asks', () => {
+  const proposed = { title: 'T', now: '', want: '', doneWhen: '', areas: [] }
+  const ask = { id: 'a1', at: '', kind: 'task_request' as const, messageId: 1, requestId: 'r', from: { featureId: 'g', taskId: 't1', title: 'G' }, task: proposed, why: 'w' }
+  it('defaults the new gates and takes project overrides', () => {
+    expect(DEFAULT_WORKFLOW_GATES).toMatchObject({ absorbChanges: 'auto', taskRequests: 'ask' })
+    const s = { gates: DEFAULT_WORKFLOW_GATES, projects: { p1: { gates: { taskRequests: 'auto' as const } } } }
+    expect(workflowGatesFor(s, 'p1').taskRequests).toBe('auto')
+    expect(workflowGatesFor({ gates: DEFAULT_WORKFLOW_GATES, projects: { p1: { gates: { absorbChanges: 'ask' as const } } } }, 'p1').absorbChanges).toBe('ask')
+  })
+  it('a failed assessor needs you; an ask comes after task review and before start ready', () => {
+    expect(featureAttention(view({ assessor: { id: 'x', status: 'failed', messageIds: [], toolCalled: false } }, []))).toEqual({ kind: 'needs_you', reason: 'assessor_failed' })
+    expect(featureAttention(view({ asks: [ask] }, [task({ id: 't1', order: 1, status: 'your_review' })]))).toEqual({ kind: 'task_review', taskId: 't1' })
+    const blockedReady = task({ id: 't2', order: 2, status: 'blocked', ready: true })
+    expect(featureAttention(view({ asks: [ask] }, [blockedReady]))).toEqual({ kind: 'ask', askId: 'a1' })
   })
 })

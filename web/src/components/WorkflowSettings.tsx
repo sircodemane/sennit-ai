@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ProjectInfo } from '../../../shared/types.ts'
-import type { DependencyStartGate, PlanReviewGate, ProjectWorkflowSettings, PushBackGate, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
-import { DEPENDENCY_START_LABEL, PLAN_REVIEW_LABEL, PUSH_BACK_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
+import type { AbsorbChangesGate, TaskRequestsGate, DependencyStartGate, PlanReviewGate, ProjectWorkflowSettings, PushBackGate, TaskReviewGate, WorkflowGates, WorkflowSettings } from '../../../shared/workflow.ts'
+import { ABSORB_CHANGES_LABEL, TASK_REQUESTS_LABEL, DEPENDENCY_START_LABEL, PLAN_REVIEW_LABEL, PUSH_BACK_LABEL, TASK_REVIEW_LABEL } from '../featureLabels.ts'
 import { displayPath } from '../format.ts'
 import { useSennit } from '../store.ts'
 import styles from './SettingsPage.module.css'
@@ -70,6 +70,22 @@ export function WorkflowSettingsEditor({ value, projects, onChange }: {
         <select value={value.gates.dependencyStart} onChange={(e) => setGate('dependencyStart', e.target.value as DependencyStartGate)}>
           {(Object.keys(DEPENDENCY_START_LABEL) as DependencyStartGate[]).map((g) => (
             <option key={g} value={g}>{DEPENDENCY_START_LABEL[g]}</option>
+          ))}
+        </select>
+      </label>
+      <label className={styles.field}>
+        When another feature's change affects this one
+        <select value={value.gates.absorbChanges} onChange={(e) => setGate('absorbChanges', e.target.value as AbsorbChangesGate)}>
+          {(Object.keys(ABSORB_CHANGES_LABEL) as AbsorbChangesGate[]).map((g) => (
+            <option key={g} value={g}>{ABSORB_CHANGES_LABEL[g]}</option>
+          ))}
+        </select>
+      </label>
+      <label className={styles.field}>
+        When another feature asks for a task
+        <select value={value.gates.taskRequests} onChange={(e) => setGate('taskRequests', e.target.value as TaskRequestsGate)}>
+          {(Object.keys(TASK_REQUESTS_LABEL) as TaskRequestsGate[]).map((g) => (
+            <option key={g} value={g}>{TASK_REQUESTS_LABEL[g]}</option>
           ))}
         </select>
       </label>

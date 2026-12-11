@@ -1,6 +1,6 @@
 import { REASON_LABEL, TASK_STATUS_LABEL, currentTask, featureAttention, featureProgress, taskNumber } from '../../shared/workflow.ts'
 import type {
-  Attention, FeaturePhase, FeatureView, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession,
+  Ask, AbsorbChangesGate, TaskRequestsGate, Attention, FeaturePhase, FeatureView, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
 
@@ -12,6 +12,19 @@ export const PLAN_REVIEW_LABEL: Record<PlanReviewGate, string> = { ask: 'Ask me'
 export const PUSH_BACK_LABEL: Record<PushBackGate, string> = { auto: 'Automatically', ask: 'Ask me first', off: 'Never' }
 
 export const DEPENDENCY_START_LABEL: Record<DependencyStartGate, string> = { auto: 'Start on its own', ask: 'Ask me' }
+
+export const ABSORB_CHANGES_LABEL: Record<AbsorbChangesGate, string> = { auto: 'Apply small changes on their own', ask: 'Ask me' }
+export const TASK_REQUESTS_LABEL: Record<TaskRequestsGate, string> = { auto: 'Add small, in-scope ones on their own', ask: 'Ask me' }
+
+/** The headline of an ask card. */
+export function askTitle(_f: FeatureView, ask: Ask): string {
+  switch (ask.kind) {
+    case 'task_request': return `Task requested by ${ask.from.title}`
+    case 'escalation': return `${ask.senders.join(', ')} changed something this relies on`
+    case 'apply_calls': { const n = ask.calls.length; return `${n} small change${n === 1 ? '' : 's'} to apply` }
+    case 'new_feature': return `No feature in ${ask.projectName} for a request`
+  }
+}
 
 export const STAGES = ['Requirements', 'Planning', 'Running', 'Testing', 'Finalize']
 

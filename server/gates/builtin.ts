@@ -3,7 +3,7 @@ import type { WorkflowRole } from '../../shared/workflow.ts'
 import { effectiveRules } from './engine.ts'
 
 export type { WorkflowRole }
-export const READ_ONLY_ROLES: ReadonlySet<WorkflowRole> = new Set(['requirements', 'planning', 'reviewer'])
+export const READ_ONLY_ROLES: ReadonlySet<WorkflowRole> = new Set(['requirements', 'planning', 'reviewer', 'assessor'])
 
 const SKILL_RULE: GateRule = {
   id: 'builtin:skill', tool: 'Skill', action: 'block',

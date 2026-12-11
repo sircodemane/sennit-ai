@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   TASK_STATUS_LABEL, REASON_LABEL, TASK_REVIEW_LABEL, PLAN_REVIEW_LABEL, STAGES,
-  currentTask, featureLine, featureDot, stageIndex, reviewLine, sessionLinkLabel, sessionHeading, originLine, planMarkdown,
+  currentTask, featureLine, featureDot, stageIndex, reviewLine, sessionLinkLabel, sessionHeading, originLine, planMarkdown, askTitle,
 } from './featureLabels.ts'
 import { featureView, task } from './test/features.ts'
 import type { ReviewSummary } from '../../shared/workflow.ts'
@@ -20,6 +20,7 @@ describe('label tables', () => {
       review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
       stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', started_in_worktree: 'started in a worktree',
       dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed', local_link_committed: 'local link committed',
+      assessor_failed: 'assessment failed', request_declined: 'request declined',
     })
     expect(TASK_REVIEW_LABEL).toEqual({ off: 'No review', agent: 'Agent only', human: 'You only', agent_then_human: 'Agent, then you' })
     expect(PLAN_REVIEW_LABEL).toEqual({ ask: 'Ask me', auto: 'Go straight on' })
@@ -167,5 +168,17 @@ describe('planMarkdown', () => {
       '## 2. Second', '**Now:** No export.', '**Want:** An export button.', '**Done when:** It downloads a CSV.',
       '**Test first:** A test', '**Areas:** `web/x.ts`, `web/y.ts`', '**Depends on:** 1',
     ].join('\n'))
+  })
+})
+
+describe('askTitle', () => {
+  const t = { title: 'T', now: '', want: '', doneWhen: '', areas: [] }
+  const f = featureView()
+  it('titles each ask kind', () => {
+    expect(askTitle(f, { id: 'a', at: '', kind: 'task_request', messageId: 1, requestId: 'r', from: { featureId: 'f', taskId: 't1', title: 'BHCE' }, task: t, why: 'w' })).toBe('Task requested by BHCE')
+    expect(askTitle(f, { id: 'a', at: '', kind: 'apply_calls', messageIds: [1], sessionId: 's', calls: [{ text: 'x' }, { text: 'y' }], edits: [] })).toBe('2 small changes to apply')
+    expect(askTitle(f, { id: 'a', at: '', kind: 'apply_calls', messageIds: [1], sessionId: 's', calls: [{ text: 'x' }], edits: [] })).toBe('1 small change to apply')
+    expect(askTitle(f, { id: 'a', at: '', kind: 'escalation', messageIds: [1], senders: ['A', 'B'], sessionId: 's', reasoning: '', suggestion: '', edits: [] })).toBe('A, B changed something this relies on')
+    expect(askTitle(f, { id: 'a', at: '', kind: 'new_feature', requestId: 'r', taskId: 't', projectId: 'p', projectName: 'Web', task: t, why: '' })).toBe('No feature in Web for a request')
   })
 })

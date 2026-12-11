@@ -239,6 +239,7 @@ export class WorkflowRunner {
   /** Throws Error(message) when the action is refused. */
   async act(featureId: string, action: FeatureAction): Promise<FeatureView> {
     const e = this.must(featureId)
+    if (action.type === 'answer_ask') throw new Error('answer_ask is not supported yet.')
     if (action.type === 'set_tasks') {
       await this.enqueue(e, () => this.setTasks(e, action.tasks, action.confirmRemove === true))
     } else {
@@ -923,7 +924,7 @@ export class WorkflowRunner {
     return {
       ...structuredClone(e.feature), tasks: structuredClone(e.tasks),
       gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
-      landing: landingNotes(e.tasks),
+      landing: landingNotes(e.tasks), inbound: [],
     }
   }
 

@@ -1,6 +1,6 @@
 import type { Attention, FeatureView } from '../../../../shared/workflow.ts'
 import { showFeature } from '../../featureActions.ts'
-import { REASON_LABEL, taskNumber } from '../../featureLabels.ts'
+import { REASON_LABEL, askTitle, taskNumber } from '../../featureLabels.ts'
 import { useSennit } from '../../store.ts'
 import { Button } from '../../ui/Button.tsx'
 import styles from '../DecisionCard.module.css'
@@ -10,6 +10,10 @@ function kindLabel(f: FeatureView, a: Attention): string {
   if (a.kind === 'start_ready') return 'Ready to start'
   if (a.kind === 'plan_review') return 'Plan review'
   if (a.kind === 'task_review') return 'Task review'
+  if (a.kind === 'ask') {
+    const ask = f.asks?.find((x) => x.id === a.askId)
+    return ask ? askTitle(f, ask) : 'Asks you'
+  }
   return a.reason ? `Needs you: ${REASON_LABEL[a.reason]}` : 'Needs you'
 }
 

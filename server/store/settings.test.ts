@@ -198,7 +198,7 @@ describe('loading a file that holds reserved rules', () => {
 
 describe('workflow settings', () => {
   it('default, validate and survive a missing key', async () => {
-    expect(defaultSettings().workflow).toEqual({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }, projects: {} });
+    expect(defaultSettings().workflow).toEqual({ gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} });
     const s = defaultSettings();
     expect(() => validateSettings({ ...s, workflow: { ...s.workflow, gates: { planReview: 'maybe', taskReview: 'off' } } })).toThrow(/planReview/);
     expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { taskReview: 'robots' } } } } })).toThrow(/taskReview/);
@@ -223,10 +223,18 @@ describe('workflow settings', () => {
     expect(() => validateSettings({ ...s, workflow: { gates: { ...s.workflow.gates, dependencyStart: 'off' }, projects: {} } })).toThrow(/dependencyStart must be auto or ask/);
     expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { dependencyStart: 'off' } } } } })).toThrow(/dependencyStart must be auto or ask/);
   });
+  it('accepts absorbChanges and taskRequests auto/ask and rejects others', () => {
+    const s = defaultSettings();
+    const ok = validateSettings({ ...s, workflow: { gates: { ...s.workflow.gates, absorbChanges: 'ask', taskRequests: 'auto' }, projects: { p: { gates: { absorbChanges: 'auto', taskRequests: 'ask' } } } } }).workflow;
+    expect(ok.gates).toMatchObject({ absorbChanges: 'ask', taskRequests: 'auto' });
+    expect(ok.projects.p.gates).toMatchObject({ absorbChanges: 'auto', taskRequests: 'ask' });
+    expect(() => validateSettings({ ...s, workflow: { gates: { ...s.workflow.gates, absorbChanges: 'off' }, projects: {} } })).toThrow(/absorbChanges must be auto or ask/);
+    expect(() => validateSettings({ ...s, workflow: { gates: s.workflow.gates, projects: { p: { gates: { taskRequests: 'off' } } } } })).toThrow(/taskRequests must be auto or ask/);
+  });
   it('fills pushBack for stored settings that lack it', () => {
     const s = defaultSettings();
     const old = { ...s, workflow: { gates: { planReview: 'auto', taskReview: 'off' }, projects: {} } };
-    expect(validateSettings(old).workflow.gates).toEqual({ planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' });
+    expect(validateSettings(old).workflow.gates).toEqual({ planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' });
   });
   it('drops unknown keys inside workflow', () => {
     const s = defaultSettings();

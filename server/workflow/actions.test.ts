@@ -29,3 +29,13 @@ describe('parseFeatureAction', () => {
     expect(() => parseFeatureAction({ type: 'set_tasks' })).toThrow('tasks must be a list.')
   })
 })
+
+describe('parseFeatureAction dependencies and asks', () => {
+  it('parses start_task, remove_dependency and answer_ask', () => {
+    expect(parseFeatureAction({ type: 'start_task', taskId: 't2' })).toEqual({ type: 'start_task', taskId: 't2' })
+    expect(parseFeatureAction({ type: 'remove_dependency', taskId: 't2', ref: 'f/t1' })).toEqual({ type: 'remove_dependency', taskId: 't2', ref: 'f/t1' })
+    expect(parseFeatureAction({ type: 'answer_ask', askId: 'a', answer: 'decline', note: 'no' })).toEqual({ type: 'answer_ask', askId: 'a', answer: 'decline', note: 'no' })
+    expect(parseFeatureAction({ type: 'answer_ask', askId: 'a', answer: 'accept' })).toEqual({ type: 'answer_ask', askId: 'a', answer: 'accept' })
+    expect(() => parseFeatureAction({ type: 'answer_ask', askId: 'a', answer: 'maybe' })).toThrow('answer must be accept or decline.')
+  })
+})

@@ -1,7 +1,7 @@
-export type WorkflowRole = 'requirements' | 'planning' | 'implementer' | 'reviewer'
-export type SessionKind = 'requirements' | 'planning' | 'implementer' | 'fixer' | 'reviewer'
+export type WorkflowRole = 'requirements' | 'planning' | 'implementer' | 'reviewer' | 'assessor'
+export type SessionKind = 'requirements' | 'planning' | 'implementer' | 'fixer' | 'reviewer' | 'assessor'
 export const ROLE_OF: Record<SessionKind, WorkflowRole> = {
-  requirements: 'requirements', planning: 'planning', implementer: 'implementer', fixer: 'implementer', reviewer: 'reviewer',
+  requirements: 'requirements', planning: 'planning', implementer: 'implementer', fixer: 'implementer', reviewer: 'reviewer', assessor: 'assessor',
 }
 export type SessionWorkflowTag = { featureId: string; taskId?: string; role: WorkflowRole; kind: SessionKind }
 
@@ -9,8 +9,15 @@ export type PlanReviewGate = 'ask' | 'auto'
 export type TaskReviewGate = 'off' | 'agent' | 'human' | 'agent_then_human'
 export type PushBackGate = 'auto' | 'ask' | 'off'
 export type DependencyStartGate = 'auto' | 'ask'
-export type WorkflowGates = { planReview: PlanReviewGate; taskReview: TaskReviewGate; pushBack: PushBackGate; dependencyStart: DependencyStartGate }
-export const DEFAULT_WORKFLOW_GATES: WorkflowGates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto' }
+export type AbsorbChangesGate = 'auto' | 'ask'
+export type TaskRequestsGate = 'auto' | 'ask'
+export type WorkflowGates = {
+  planReview: PlanReviewGate; taskReview: TaskReviewGate; pushBack: PushBackGate; dependencyStart: DependencyStartGate
+  absorbChanges: AbsorbChangesGate; taskRequests: TaskRequestsGate
+}
+export const DEFAULT_WORKFLOW_GATES: WorkflowGates = {
+  planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask',
+}
 export type ProjectWorkflowSettings = { gates?: Partial<WorkflowGates>; setupCommand?: string }
 export type WorkflowSettings = { gates: WorkflowGates; projects: Record<string, ProjectWorkflowSettings> }
 
@@ -21,6 +28,8 @@ export function workflowGatesFor(s: WorkflowSettings, projectId: string): Workfl
     taskReview: over.taskReview ?? s.gates.taskReview,
     pushBack: over.pushBack ?? s.gates.pushBack,
     dependencyStart: over.dependencyStart ?? s.gates.dependencyStart,
+    absorbChanges: over.absorbChanges ?? s.gates.absorbChanges,
+    taskRequests: over.taskRequests ?? s.gates.taskRequests,
   }
 }
 
@@ -34,6 +43,7 @@ export type TaskStatus = 'waiting' | 'implementing' | 'agent_review' | 'fixing' 
 export type NeedsYouReason =
   | 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed' | 'started_in_worktree'
   | 'dependency_lost' | 'stack_conflict' | 'link_failed' | 'local_link_committed'
+  | 'assessor_failed' | 'request_declined'
 /** `retry` is what Retry starts: a fresh session of that kind, or the prepare / setup step again. */
 export type NeedsYou = { reason: NeedsYouReason; detail: string; retry: SessionKind | 'prepare' | 'setup' | 'link' }
 
@@ -60,7 +70,40 @@ export type Task = {
   links?: TaskLink[]
   /** Blocked, dependencies met, waiting on the `ask` gate. */
   ready?: true
+  /** finish_task parks the task instead of sending it to review. */
+  parked?: true
+  /** Tasks this one asked other features for. */
+  requested?: PendingRequest[]
+  /** Set when another feature asked for this task. */
+  requestedBy?: { featureId: string; taskId: string; title: string }
 }
+export type ProposedTask = { title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas: string[] }
+export type MessageBody =
+  | { kind: 'approved'; taskId: string; taskTitle: string; summary: string; files: string[] }
+  | { kind: 'plan_changed'; added: string[]; removed: string[]; edited: string[]; specVersion?: number }
+  | { kind: 'announce'; taskId?: string; summary: string }
+  | { kind: 'task_request'; requestId: string; fromTaskId: string; task: ProposedTask; why: string }
+  | { kind: 'overlap'; taskId: string; taskTitle: string; files: string[]; matches: string[] }
+/** `trail`: the feature ids whose changes led to this message within one chain, sender last. */
+export type StreamMessage = { id: number; at: string; from: { featureId: string; title: string; lane?: string }; trail: string[]; body: MessageBody }
+export type CallMade = { id: string; text: string; taskId?: string; messageIds: number[]; sessionId: string; at: string }
+export type TaskPatch = { id: string } & Partial<Omit<TaskEdit, 'id'>>
+export type TaskRequestAsk = {
+  id: string; at: string; kind: 'task_request'; messageId: number; requestId: string
+  from: { featureId: string; taskId: string; title: string }; task: ProposedTask; why: string; size?: 'small' | 'changes_plan'; sizeNote?: string
+}
+export type EscalationAsk = {
+  id: string; at: string; kind: 'escalation'; messageIds: number[]; senders: string[]; sessionId: string; reasoning: string; suggestion: string; edits: TaskPatch[]
+}
+export type ApplyCallsAsk = {
+  id: string; at: string; kind: 'apply_calls'; messageIds: number[]; sessionId: string; calls: { text: string; taskId?: string }[]; edits: TaskPatch[]; tellRunning?: string
+}
+export type NewFeatureAsk = {
+  id: string; at: string; kind: 'new_feature'; requestId: string; taskId: string; projectId: string; projectName: string; task: ProposedTask; why: string
+}
+export type Ask = TaskRequestAsk | EscalationAsk | ApplyCallsAsk | NewFeatureAsk
+export type AssessorRun = { id: string; status: 'starting' | 'running' | 'failed'; sessionId?: string; messageIds: number[]; toolCalled: boolean; error?: string }
+export type PendingRequest = { id: string; projectId: string; featureId?: string; targetTitle: string; title: string; state: 'pending' | 'declined'; note?: string }
 /** The session the feature is waiting on. `sessionId` is unset between the start effect and `session_started`. */
 export type LiveSession = { kind: SessionKind; taskId?: string; sessionId?: string; startHead?: string; toolCalled: boolean; followUpSent: boolean }
 export type Paused = { resume: { kind: 'message'; sessionId: string } | { kind: 'start'; session: SessionKind; taskId?: string } | { kind: 'none' } }
@@ -80,8 +123,13 @@ export type Feature = {
   taskSeq?: number
   /** The task id whose link effect is running. */
   linking?: string
+  asks?: Ask[]
+  calls?: CallMade[]
+  assessor?: AssessorRun
+  assessorSessionIds?: string[]
 }
-export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landing: string[] }
+/** `inbound`: messages for this feature not yet delivered into a session. */
+export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landing: string[]; inbound: StreamMessage[] }
 export type TaskEdit = { id?: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
 export type FeatureAction =
   | { type: 'plan_it' } | { type: 'replan'; confirmReplace?: boolean } | { type: 'back_to_requirements' } | { type: 'start' }
@@ -89,17 +137,21 @@ export type FeatureAction =
   | { type: 'approve'; taskId: string } | { type: 'request_changes'; taskId: string; note: string } | { type: 'skip'; taskId: string } | { type: 'push' }
   | { type: 'set_tasks'; tasks: TaskEdit[]; confirmRemove?: boolean }
   | { type: 'start_task'; taskId: string } | { type: 'remove_dependency'; taskId: string; ref: string }
-export type Attention = { kind: 'plan_review' | 'task_review' | 'needs_you' | 'start_ready' | 'push'; taskId?: string; reason?: NeedsYouReason }
+  | { type: 'answer_ask'; askId: string; answer: 'accept' | 'decline'; note?: string; task?: ProposedTask }
+export type Attention = { kind: 'plan_review' | 'task_review' | 'needs_you' | 'start_ready' | 'push' | 'ask'; taskId?: string; reason?: NeedsYouReason; askId?: string }
 
 /** What the feature is waiting on you for, if anything. A paused feature still reports it. */
 export function featureAttention(f: FeatureView): Attention | undefined {
   if (f.blocked) return { kind: 'needs_you', reason: f.blocked.reason }
+  if (f.assessor?.status === 'failed') return { kind: 'needs_you', reason: 'assessor_failed' }
   if (f.phase === 'plan_review') return { kind: 'plan_review' }
   const tasks = [...f.tasks].sort((a, b) => a.order - b.order)
   const stuck = tasks.find((t) => t.status === 'needs_you')
   if (stuck) return { kind: 'needs_you', taskId: stuck.id, reason: stuck.needsYou?.reason }
   const review = tasks.find((t) => t.status === 'your_review')
   if (review) return { kind: 'task_review', taskId: review.id }
+  const ask = f.asks?.[0]
+  if (ask) return { kind: 'ask', askId: ask.id }
   const ready = tasks.find((t) => t.ready)
   if (ready) return { kind: 'start_ready', taskId: ready.id }
   if (pushPending(f) && (f.push?.error !== undefined || f.gates.pushBack === 'ask')) return { kind: 'push' }
@@ -133,6 +185,7 @@ export const REASON_LABEL: Record<NeedsYouReason, string> = {
   started_in_worktree: 'started in a worktree',
   dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed',
   local_link_committed: 'local link committed',
+  assessor_failed: 'assessment failed', request_declined: 'request declined',
 }
 
 const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
