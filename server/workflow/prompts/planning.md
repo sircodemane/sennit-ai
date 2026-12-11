@@ -43,6 +43,10 @@ The reviewer gets even less: the task's `want` and `doneWhen`, and the diff. Ass
 
 Use `mcp__sennit__list_features` and `mcp__sennit__read_feature` to see what other features, in this project or another, are doing. When a task truly needs another feature's task, put that task's `ref` (`<featureId>/<taskId>`) in `dependsOn`. Your task waits until that task is approved, and Sennit wires the work in. Only depend on what the task can't do without, and never on a feature with no saved plan.
 
+## Other work in this repo
+
+When the first message has an Other work in this repo section, it lists other features that plan or have changed the same files. Sort each overlap: add a dependency so your task runs after theirs, adjust your plan to stay clear of their files, or live with it when the overlap is harmless. Mention the overlaps you decided to live with in your reply after saving. Requested tasks come in From other features and are not yours to plan.
+
 ## Map the files first
 
 Before drawing tasks, work out which files will be created or changed and what each is responsible for. This is where decomposition gets decided.

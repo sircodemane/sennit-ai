@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { Feature, ReviewRecord, Task } from '../../shared/workflow.ts'
+import type { Feature, ReviewRecord, StreamMessage, Task } from '../../shared/workflow.ts'
+import { messageLine } from './stream.ts'
 import { DIFF_INLINE_CHARS, PROMPTS_DIR, briefPath, firstMessage } from './messages.ts'
 import { allowedToolsFor } from './tools.ts'
 
@@ -135,5 +136,80 @@ describe('Linked work', () => {
   it('is left out without links, and for other roles', () => {
     expect(firstMessage('implementer', { feature, task, earlier: [], spec: 'S', links: [] })).not.toContain('Linked work')
     expect(firstMessage('reviewer', { feature, task, diff: { command: 'git diff', text: 'x' }, links: [snap] })).not.toContain('Linked work')
+  })
+})
+
+describe('connected-workstream sections', () => {
+  const msg = (id: number, from: string, body: StreamMessage['body']): StreamMessage => ({ id, at: '2026-12-10T00:00:00Z', from: { featureId: `f-${from}`, title: from }, trail: [`f-${from}`], body })
+  const request = msg(5, 'DAWGS', { kind: 'task_request', requestId: 'r1', fromTaskId: 't9', why: 'We need the option.', task: { title: 'Add option', now: 'No option.', want: 'An option.', doneWhen: 'It works.', testFirst: 'opt.test.ts', areas: ['a/b.go'] } })
+  const approved = msg(7, 'DAWGS', { kind: 'approved', taskId: 't3', taskTitle: 'Rename Run', summary: 'Renamed Query.Run to Query.Execute.', files: ['q.go'] })
+  const repoWork = [{ title: 'Auth', phase: 'running', areas: ['server/auth'], changedFiles: ['server/auth/a.ts'] }]
+
+  it('planners see messages and other work in the repo', () => {
+    const m = firstMessage('planning', { feature, spec: 'S', fromOthers: [request, approved], repoWork })
+    expect(m).toContain('## From other features')
+    expect(m).toContain(`- ${messageLine(request)}`)
+    expect(m).toContain("Requested tasks join this feature only if the person accepts them; Sennit adds them. Don't plan them yourself; plan around them.")
+    expect(m).toContain('## Other work in this repo')
+    expect(m).toContain('- Auth (running). Plans: server/auth. Changed so far: server/auth/a.ts.')
+    expect(firstMessage('planning', { feature, spec: 'S', fromOthers: [approved] })).not.toContain("Don't plan them yourself")
+    expect(firstMessage('planning', { feature, spec: 'S', repoWork: [{ title: 'X', phase: 'planned', areas: [], changedFiles: [] }] }))
+      .toContain('- X (planned). Plans: nothing listed. Changed so far: nothing.')
+  })
+  it('implementers and fixers see what other features said', () => {
+    expect(firstMessage('implementer', { feature, spec: 'S', task, fromOthers: [approved] })).toContain('## From other features')
+    expect(firstMessage('fixer', { feature, task, review, fromOthers: [approved] })).toContain(`- ${messageLine(approved)}`)
+    expect(firstMessage('implementer', { feature, spec: 'S', task })).not.toContain('## From other features')
+  })
+  it('an implementer picking up a parked task sees its summary and declined requests', () => {
+    const parked: Task = { ...task, summary: 'Did half.', requested: [
+      { id: 'q1', projectId: 'p1', targetTitle: 'DAWGS', title: 'Add option', state: 'declined', note: 'out of scope' },
+      { id: 'q2', projectId: 'p1', targetTitle: 'Other', title: 'Wait', state: 'pending' },
+    ] }
+    const m = firstMessage('implementer', { feature, spec: 'S', task: parked })
+    expect(m).toContain('## Picking up')
+    expect(m).toContain('You or an earlier session already worked on this task. Its summary:')
+    expect(m).toContain('Did half.')
+    expect(m).toContain('DAWGS declined "Add option": out of scope. Carry on without it, or say why you can\'t.')
+    expect(m).not.toContain('Other declined')
+    expect(firstMessage('implementer', { feature, spec: 'S', task })).not.toContain('## Picking up')
+  })
+  it('reviewers see what the implementer was told', () => {
+    const m = firstMessage('reviewer', { feature, task, diff: { command: 'git diff', text: 'x' }, fromOthers: [approved] })
+    expect(m).toContain('## What the implementer was told by other features')
+    expect(m).toContain(`- ${messageLine(approved)}`)
+  })
+  it('the assessor gets its feature, the messages and the running task', () => {
+    const waiting: Task = { ...task, id: 't3', order: 3, title: 'Wire it', status: 'waiting' as Task['status'] }
+    const running: Task = { ...task, status: 'implementing' }
+    const m = firstMessage('assessor', { feature, spec: 'S', assess: { tasks: [running, waiting], messages: [{ ...approved, diff: { command: 'git diff a..b', text: '+renamed' } }, request], running } })
+    expect(m).toMatch(/^# Assess messages for: Dark mode/)
+    expect(m).toContain('## This feature\n\nrunning. Tasks, in order:')
+    expect(m).toContain('- task 2 [implementing] Theme toggle (id t2). Want: A toggle in the header.. Areas: web/Header.tsx. Summary: —')
+    expect(m).toContain('## Spec\n\nS')
+    expect(m).toContain('### 1. approved from DAWGS (message 7)')
+    expect(m).toContain('+renamed')
+    expect(m).toContain('### 2. task_request from DAWGS (message 5)')
+    expect(m).toContain('Add option')
+    expect(m).toContain('We need the option.')
+    expect(m).toContain('opt.test.ts')
+    expect(m).toContain('## Running now')
+    expect(m).toContain('Task 2 "Theme toggle" is running in a session. If it must hear about a message before it finishes, put what to tell it in tellRunning.')
+    expect(m).toContain('mcp__sennit__report_assessment')
+    expect(firstMessage('assessor', { feature, assess: { tasks: [], messages: [approved] } })).toContain('(no spec saved)')
+    expect(firstMessage('assessor', { feature, assess: { tasks: [], messages: [approved] } })).not.toContain('## Running now')
+  })
+  it('the assessor brief names its tools and the sorting rule', async () => {
+    const text = await fs.readFile(briefPath('assessor'), 'utf8')
+    for (const tool of allowedToolsFor('assessor')) expect(text).toContain(tool)
+    expect(text).toMatch(/Skill tool/)
+    expect(text).toMatch(/ToolSearch/)
+    expect(text).toContain('When unsure, escalate.')
+    expect(text).toContain('DAWGS renamed `Query.Run` to `Query.Execute`')
+    expect(text).toContain('DAWGS dropped the option this feature\'s task 2 needs')
+  })
+  it('the planning and implementer briefs cover other features', async () => {
+    expect(await fs.readFile(briefPath('planning'), 'utf8')).toContain('## Other work in this repo')
+    expect(await fs.readFile(briefPath('implementer'), 'utf8')).toContain('## Other features')
   })
 })
