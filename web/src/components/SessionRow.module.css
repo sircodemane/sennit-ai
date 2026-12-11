@@ -5,6 +5,7 @@
   column-gap: var(--space-2);
   padding: var(--space-2);
   border-radius: var(--r-row);
+  position: relative;
 }
 .row:hover {
   background: var(--chip);
@@ -26,6 +27,20 @@
   border: 0;
   padding: 0;
   cursor: pointer;
+}
+/* A stretched button: the title stays the row's one control, and its cover makes the whole row (dot, line, padding, gaps)
+   open it. The title must not be positioned itself, so the cover sizes to the row. Controls that do something else
+   sit above the cover. */
+.title::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.menuButton,
+.actions,
+.error {
+  position: relative;
+  z-index: 1;
 }
 .hot {
   font-weight: 700;

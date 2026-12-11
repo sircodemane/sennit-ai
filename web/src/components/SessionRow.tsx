@@ -48,7 +48,8 @@ export function SessionRow({ session }: { session: SessionSummary }) {
           <input aria-label="Session title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus onKeyDown={(e) => e.key === 'Escape' && setMode('view')} />
         </form>
       ) : (
-        <button className={hot ? `${styles.title} ${styles.hot}` : styles.title} onClick={() => selectSession(session.id)}>
+        // The title button covers the whole row (styles.title::after), so it carries the error tooltip the cover hides on the line.
+        <button className={hot ? `${styles.title} ${styles.hot}` : styles.title} title={session.state === 'error' ? session.error : undefined} onClick={() => selectSession(session.id)}>
           {session.title}
         </button>
       )}
@@ -56,7 +57,7 @@ export function SessionRow({ session }: { session: SessionSummary }) {
       <button className={styles.menuButton} aria-label={`Menu for ${session.title}`} onClick={() => setMode(mode === 'menu' ? 'view' : 'menu')}>
         ⋯
       </button>
-      <div className={styles.line} title={session.state === 'error' ? session.error : undefined}>{line}</div>
+      <div className={styles.line}>{line}</div>
       {mode === 'menu' && (
         <div className={styles.actions}>
           <Button onClick={() => { setTitle(session.title); setMode('rename') }}>Rename</Button>

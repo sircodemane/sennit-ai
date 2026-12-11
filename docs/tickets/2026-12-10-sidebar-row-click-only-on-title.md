@@ -1,8 +1,9 @@
 ---
 title: A sidebar row opens only when you click its title, not the rest of the row
 type: qol
-status: open
+status: done
 found: 2026-12-10, the user keeps clicking between the title and the status line and nothing happens
+closed: 2026-12-11, the title button stretches over the whole row (::after cover); the menu, its actions and the error sit above it
 ---
 
 ## Now

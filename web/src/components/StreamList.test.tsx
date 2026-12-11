@@ -175,6 +175,38 @@ describe('StreamList', () => {
     expect(mockGet.mock.calls.filter(([p]) => p === '/api/sessions/a/events')).toHaveLength(1)
   })
 
+  it("a session row's one opening control is its title button; the menu is a separate button", () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a') } })
+    render(<StreamList />)
+    const row = screen.getByRole('button', { name: 'Title a' }).closest('li')!
+    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Title a', 'Menu for Title a'])
+    expect(row.getAttribute('role')).toBeNull()
+    expect(row.getAttribute('tabindex')).toBeNull()
+  })
+
+  it('the menu, Rename, Delete, its question and the rename box never open the session', async () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a') } })
+    render(<StreamList />)
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for Title a' }))
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await userEvent.click(screen.getByText('Delete this session?'))
+    await userEvent.click(screen.getByRole('button', { name: 'No' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Menu for Title a' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Session title' })
+    await userEvent.click(input)
+    await userEvent.dblClick(input)
+    expect(useSennit.getState().selectedSessionId).toBeNull()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/sessions/a/viewed', expect.anything())
+  })
+
+  it('shows the full error when hovering anywhere on an errored row, via its title button', () => {
+    useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a', { state: 'error', error: 'x'.repeat(80) }) } })
+    render(<StreamList />)
+    expect(screen.getByRole('button', { name: 'Title a' }).getAttribute('title')).toBe('x'.repeat(80))
+  })
+
   it('renames a session', async () => {
     useSennit.setState({ projects: [project('p1', 'alpha')], sessions: { a: session('a') } })
     render(<StreamList />)
