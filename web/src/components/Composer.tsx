@@ -5,6 +5,7 @@ import { sentMessages } from '../history.ts'
 import { currentSuggestion } from '../suggestion.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
+import { ErrorLine } from '../ui/ErrorLine.tsx'
 import styles from './Composer.module.css'
 
 type SendMode = 'next' | 'now' | 'later'
@@ -181,11 +182,7 @@ function SessionComposer({ id }: { id: string }) {
         )}
       </div>
       {waking && asleep && <div className={styles.note}>waking up…</div>}
-      {error !== null && (
-        <div className={styles.error} role="alert">
-          {error}
-        </div>
-      )}
+      {error !== null && <ErrorLine className={styles.error} message={error} onDismiss={() => patchUi(id, { error: null })} />}
     </div>
   )
 }

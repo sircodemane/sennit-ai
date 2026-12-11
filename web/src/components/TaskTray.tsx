@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { errorMessage, get, post } from '../api.ts'
+import { ApiError, errorMessage, get, post } from '../api.ts'
 import type { TaskList, TaskRow } from '../backgroundTasks.ts'
 import { formatDuration } from '../format.ts'
+import { ErrorLine } from '../ui/ErrorLine.tsx'
 import styles from './TaskTray.module.css'
 import { useNow } from './TurnFooter.tsx'
 
@@ -34,17 +35,28 @@ const linksToAgent = (t: TaskRow, isAgentCall: IsAgentCall) =>
 const kindLabel = (t: TaskRow, isAgentCall: IsAgentCall) =>
   t.kind === 'local_bash' ? 'shell' : linksToAgent(t, isAgentCall) ? 'agent ›' : t.kind === 'local_agent' ? 'agent' : (t.kind ?? '')
 
-/** A task's output, read when shown, then every 3 s while the task runs, and once more when it stops running. */
+/**
+ * A task's output, read when shown, then every 3 s while the task runs, and once more when it stops running.
+ * While polling, one failed read keeps what is shown (a blip shouldn't flash an error); a second in a row shows the
+ * error, until a read succeeds. A server's answer (an ApiError) and a single read show their error at once.
+ */
 function OutputBox({ sessionId, task }: { sessionId: string; task: TaskRow }) {
   const [text, setText] = useState<string>()
   const box = useRef<HTMLPreElement>(null)
   const running = task.status === 'running'
   useEffect(() => {
     let live = true
+    let failures = 0
     const load = () => {
       get<{ output: string }>(`/api/sessions/${sessionId}/tasks/${task.id}/output`).then(
-        (r) => live && setText(r.output),
-        (err) => live && setText(errorMessage(err)),
+        (r) => {
+          failures = 0
+          if (live) setText(r.output)
+        },
+        (err: unknown) => {
+          failures += 1
+          if (live && (!running || failures >= 2 || err instanceof ApiError)) setText(errorMessage(err))
+        },
       )
     }
     load()
@@ -111,11 +123,7 @@ function Row({ task, now, sessionId, onOpenAgent, isAgentCall, shown, toggleOutp
           </button>
         )}
       </div>
-      {running && stopError && (
-        <div className={styles.summary} title={stopError}>
-          {stopError}
-        </div>
-      )}
+      {running && stopError && <ErrorLine className={styles.error} message={stopError} onDismiss={() => setStopError(undefined)} />}
       {!running && task.summary && <div className={styles.summary}>{task.summary}</div>}
       {showOutput && <OutputBox sessionId={sessionId} task={task} />}
     </>
@@ -171,11 +179,7 @@ function SessionTray({ sessionId, tasks, onOpenAgent, isAgentCall = () => false 
     setClearError(undefined)
     post(`/api/sessions/${sessionId}/tasks/clear-finished`).catch((err) => setClearError(errorMessage(err)))
   }
-  const clearErrorLine = clearError && (
-    <div className={styles.summary} title={clearError}>
-      {clearError}
-    </div>
-  )
+  const clearErrorLine = clearError && <ErrorLine className={styles.error} message={clearError} onDismiss={() => setClearError(undefined)} />
   const arrow = open ? '▾' : '▸'
   const onlyWatching = running.length === 0 && finished.length === 0
   const toggleOutput = (id: string) =>

@@ -105,4 +105,21 @@ describe('TurnFooter', () => {
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: /Cancel/ }))
     expect((await screen.findByRole('alert')).textContent).toContain('too late')
   })
+
+  it('a cancel error can be dismissed, and goes once the queued message is gone', async () => {
+    mockPost.mockRejectedValue(new Error('too late'))
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const queued = log([1, { type: 'user.message', mode: 'next', id: 'u1', text: 'queued one' }], [2, { type: 'user.message', mode: 'next', id: 'u2', text: 'queued two' }])
+    show({}, queued)
+    await user.click(screen.getAllByRole('button', { name: /Cancel/ })[0]!)
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Dismiss error' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await user.click(screen.getAllByRole('button', { name: /Cancel/ })[0]!)
+    await screen.findByRole('alert')
+    act(() => useSennit.setState({ events: { s1: [...queued, { seq: 3, at: at(3), event: { type: 'user.queue', id: 'u1', queue: 'done' } }] } }))
+    expect(screen.getByText('queued two')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })

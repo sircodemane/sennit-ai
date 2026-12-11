@@ -40,6 +40,9 @@ export class ApiError extends Error {
   }
 }
 
+/** The message of a request that never reached Sennit. */
+export const UNREACHABLE = "Couldn't reach Sennit. Check that it's still running."
+
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { [TOKEN_HEADER]: token ?? '' }
   const init: RequestInit = { method, headers }
@@ -47,7 +50,15 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     headers['content-type'] = 'application/json'
     init.body = JSON.stringify(body ?? {})
   }
-  const res = await fetch(path, init)
+  let res: Response
+  try {
+    res = await fetch(path, init)
+  } catch (err) {
+    // An abort is the caller's own doing: let it through. Anything else never reached Sennit (fetch rejects with a
+    // TypeError whose text is the browser's: "Failed to fetch", "NetworkError when attempting to fetch resource.").
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    throw new Error(UNREACHABLE, { cause: err })
+  }
   if (!res.ok) {
     let message = res.statusText
     let parsed: unknown

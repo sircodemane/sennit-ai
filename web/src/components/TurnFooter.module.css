@@ -86,7 +86,3 @@
   white-space: nowrap;
   color: var(--text-2);
 }
-.error {
-  color: var(--need);
-  font-size: 12.5px;
-}
