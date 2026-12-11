@@ -268,6 +268,16 @@ describe('TaskRow', () => {
       expect(screen.getByText('Requested by BloodHound CE · task 2')).toBeTruthy()
     })
 
+    it('shows two requests with the same words as two lines', () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const r = { projectId: 'pc', featureId: 'fc', targetTitle: 'Use the query option', title: 'A limit', state: 'pending' as const }
+      const t = task({ id: 't2', order: 2, status: 'waiting', requested: [{ id: 'r1', ...r }, { id: 'r2', ...r }] })
+      const f = featureView({ id: 'fd', projectId: 'pd', title: 'Add the query option', tasks: [task({ id: 't1', order: 1 }), t] })
+      showIn(f, t)
+      expect(screen.getAllByText('Asked BloodHound CE for "A limit"; waiting for an answer')).toHaveLength(2)
+      expect(err.mock.calls.some((c) => String(c[0]).includes('same key'))).toBe(false)
+    })
+
     it('names a requester that is not in the store by the title it left', () => {
       const t = task({ requestedBy: { featureId: 'gone', taskId: 't1', title: 'Old feature' } })
       show(t)

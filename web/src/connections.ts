@@ -61,11 +61,11 @@ function requestTarget(r: NonNullable<Task['requested']>[number], self: FeatureV
 }
 
 /** What a task has asked other features for, and that it is parked until they answer. */
-export function requestLines(task: Task, self: FeatureView, features: Features, projects: ProjectInfo[]): string[] {
+export function requestLines(task: Task, self: FeatureView, features: Features, projects: ProjectInfo[]): { key: string; text: string }[] {
   const lines = (task.requested ?? [])
     .filter((r) => r.state === 'pending')
-    .map((r) => `Asked ${requestTarget(r, self, features, projects)} for "${r.title}"; waiting for an answer`)
-  if (task.parked) lines.push('Finished for now; carries on when its request is done')
+    .map((r) => ({ key: r.id, text: `Asked ${requestTarget(r, self, features, projects)} for "${r.title}"; waiting for an answer` }))
+  if (task.parked) lines.push({ key: 'parked', text: 'Finished for now; carries on when its request is done' })
   return lines
 }
 

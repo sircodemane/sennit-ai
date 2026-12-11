@@ -135,15 +135,15 @@ describe('requestLines', () => {
   it('words pending requests and a parked task, naming a feature in another project by its project', () => {
     const { bhce, features } = build()
     expect(requestLines(task({ parked: true, requested: [asked] }), bhce, features, projects))
-      .toEqual(['Asked DAWGS for "Support a limit"; waiting for an answer', 'Finished for now; carries on when its request is done'])
+      .toEqual([{ key: 'r', text: 'Asked DAWGS for "Support a limit"; waiting for an answer' }, { key: 'parked', text: 'Finished for now; carries on when its request is done' }])
   })
   it('names a feature in the same project by its title, and keeps targetTitle when there is no feature', () => {
     const { dawgs, features } = build()
     const sibling = featureView({ id: 'fs', projectId: 'pd', title: 'Sibling' })
     const all = { ...features, fs: sibling }
-    expect(requestLines(task({ requested: [{ ...asked, featureId: 'fs' }] }), dawgs, all, projects)).toEqual(['Asked Sibling for "Support a limit"; waiting for an answer'])
+    expect(requestLines(task({ requested: [{ ...asked, featureId: 'fs' }] }), dawgs, all, projects)).toEqual([{ key: 'r', text: 'Asked Sibling for "Support a limit"; waiting for an answer' }])
     const forProject = { ...asked, featureId: undefined, targetTitle: 'a new feature in DAWGS' }
-    expect(requestLines(task({ requested: [forProject] }), dawgs, all, projects)).toEqual(['Asked a new feature in DAWGS for "Support a limit"; waiting for an answer'])
+    expect(requestLines(task({ requested: [forProject] }), dawgs, all, projects)).toEqual([{ key: 'r', text: 'Asked a new feature in DAWGS for "Support a limit"; waiting for an answer' }])
   })
   it('skips a declined request and says nothing for a plain task', () => {
     const { bhce, features } = build()
