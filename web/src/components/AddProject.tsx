@@ -14,6 +14,8 @@ export function AddProject() {
   const [picking, setPicking] = useState(false)
   // Bumped when the form closes: a pick that lands after that belongs to a form that is gone.
   const opening = useRef(0)
+  // `picking` as of now, not as of this render: Add's close() runs after its own await.
+  const pickInFlight = useRef(false)
 
   useEffect(() => {
     if (!open) return
@@ -34,6 +36,8 @@ export function AddProject() {
   }
 
   const close = () => {
+    // The dialog is the server's: closing the form closes it too, and the waiting pick comes back as a cancel.
+    if (pickInFlight.current) void post('/api/pick-folder/close').catch(() => {})
     opening.current++
     setOpen(false)
     setPath('')
@@ -58,6 +62,7 @@ export function AddProject() {
   // The dialog runs on the server's machine; the request waits while it is open. The pick only fills the box.
   const browse = async () => {
     const mine = opening.current
+    pickInFlight.current = true
     setPicking(true)
     setError(null)
     try {
@@ -67,6 +72,7 @@ export function AddProject() {
     } catch (err) {
       if (mine === opening.current) setError(errorMessage(err))
     } finally {
+      pickInFlight.current = false
       setPicking(false)
     }
   }

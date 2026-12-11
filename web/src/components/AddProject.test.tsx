@@ -11,6 +11,7 @@ const mockPost = vi.mocked(post)
 
 beforeEach(() => {
   mockPost.mockReset()
+  mockPost.mockResolvedValue({})
   mockGet.mockReset()
   mockGet.mockResolvedValue({ available: true })
 })
@@ -88,6 +89,48 @@ describe('AddProject Browse…', () => {
     finish({ path: 'D:/late' })
     await new Promise((r) => setTimeout(r, 0))
     expect(box().value).toBe('')
+  })
+
+  it('Cancel while the dialog is open asks the server to close it', async () => {
+    mockPost.mockImplementation((route) => (route === '/api/pick-folder' ? new Promise(() => {}) : Promise.resolve({})))
+    await openForm()
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(mockPost).toHaveBeenCalledWith('/api/pick-folder/close')
+  })
+
+  it('Add while the dialog is open closes it too', async () => {
+    mockPost.mockImplementation((route) => (route === '/api/pick-folder' ? new Promise(() => {}) : Promise.resolve({})))
+    await openForm()
+    await userEvent.type(box(), 'D:\\x')
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await vi.waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/pick-folder/close'))
+  })
+
+  it('Cancel with no dialog open sends no close', async () => {
+    await openForm()
+    await screen.findByRole('button', { name: 'Browse…' })
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('the pick the close ended shows no error, and the reopened form can browse again', async () => {
+    let end!: (v: unknown) => void
+    mockPost.mockImplementation((route) => {
+      if (route === '/api/pick-folder/close') {
+        end({ cancelled: true })
+        return Promise.resolve({})
+      }
+      return new Promise((r) => { end = r })
+    })
+    await openForm()
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add project' }))
+    const browse = await screen.findByRole('button', { name: 'Browse…' })
+    await vi.waitFor(() => expect(browse.hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('Browse… is disabled while the dialog is open', async () => {

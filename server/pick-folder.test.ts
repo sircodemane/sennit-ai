@@ -151,6 +151,37 @@ describe('createFolderPicker', () => {
     expect(signals[0]!.aborted).toBe(true)
   })
 
+  it('close() ends the pick as a cancel and frees the picker at once, even before the tool has exited', async () => {
+    const { picker, runs, pending } = setup({ platform: 'win32' })
+    const first = picker.pick()
+    await flush()
+    picker.close()
+    expect(await first).toEqual({ cancelled: true })
+    const next = picker.pick()
+    await flush()
+    expect(runs).toHaveLength(2)
+    pending[1]!.resolve({ code: 0, stdout: 'D:\\z\r\n', stderr: '' })
+    expect(await next).toEqual({ path: 'D:\\z' })
+  })
+
+  it('close() while the tool aborts with an error: still a cancel, not a failure', async () => {
+    const { picker, pending } = setup({ platform: 'win32' })
+    const first = picker.pick()
+    await flush()
+    pending[0]!.reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+    picker.close()
+    expect(await first).toEqual({ cancelled: true })
+  })
+
+  it('close() before the dialog has started: it never opens', async () => {
+    const { picker, runs } = setup({ tool: 'zenity' })
+    const first = picker.pick()
+    picker.close()
+    expect(await first).toEqual({ cancelled: true })
+    await flush()
+    expect(runs).toHaveLength(0)
+  })
+
   it('close() with no dialog open does nothing', () => {
     expect(() => setup({ platform: 'win32' }).picker.close()).not.toThrow()
   })

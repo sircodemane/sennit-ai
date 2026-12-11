@@ -12,6 +12,7 @@ import { SessionManager } from '../server/sessions/manager.ts'
 import { ProjectStore } from '../server/store/projects.ts'
 import { openStore } from '../server/db/migrations.ts'
 import { loadSettings, saveSettings } from '../server/store/settings.ts'
+import { PickerBusy } from '../server/pick-folder.ts'
 import type { PickOutcome } from '../server/pick-folder.ts'
 import { fakeLaunch, tmpHome } from './helpers.ts'
 
@@ -132,12 +133,15 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     branchOf: async () => undefined, // no git in the way of temp-dir cleanup
   })
   const calls = { quit: 0, refreshHealth: 0 }
-  // A stand-in for the OS folder dialog: tests set availableResult and next, and read calls.
+  // A stand-in for the OS folder dialog: tests set availableResult and next, and read calls and closes. Like the real
+  // picker, one dialog at a time, and close() ends the open one as a cancel.
   const picker = {
     availableResult: true,
     next: async (): Promise<PickOutcome> => ({ cancelled: true }),
     calls: [] as Array<string | undefined>,
+    closes: 0,
   }
+  let endOpenPick: (() => void) | undefined
   const app: App = {
     manager,
     projects,
@@ -146,11 +150,20 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     workflow: workflowStub as unknown as WorkflowRunner,
     pickFolder: {
       available: async () => picker.availableResult,
-      pick: (start) => {
+      pick: async (start) => {
+        if (endOpenPick) throw new PickerBusy()
         picker.calls.push(start)
-        return picker.next()
+        const closed = new Promise<PickOutcome>((resolve) => { endOpenPick = () => resolve({ cancelled: true }) })
+        try {
+          return await Promise.race([picker.next(), closed])
+        } finally {
+          endOpenPick = undefined
+        }
       },
-      close: () => {},
+      close: () => {
+        picker.closes++
+        endOpenPick?.()
+      },
     },
     getSettings: () => settings,
     setSettings: async (s) => {
