@@ -12,7 +12,7 @@ import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
-import { FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, RESUME_TEXT } from './machine.ts'
+import { FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, RESUME_TEXT } from './machine.ts'
 import { FeatureStore } from './store.ts'
 import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
@@ -21,7 +21,7 @@ const commitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '
 
 class FakeSessions implements WorkflowSessions {
   created: NewSessionRequest[] = []
-  sent: [string, string][] = []
+  sent: [string, string, SendMode][] = []
   interrupted: string[] = []
   removed: string[] = []
   failCreates = 0
@@ -46,9 +46,9 @@ class FakeSessions implements WorkflowSessions {
     this.all.set(id, s)
     return s
   }
-  send(id: string, text: string, _mode: SendMode): string {
+  send(id: string, text: string, mode: SendMode): string {
     if (!this.all.has(id)) throw new Error(`Unknown session: ${id}`)
-    this.sent.push([id, text])
+    this.sent.push([id, text, mode])
     return `m${this.sent.length}`
   }
   interruptOpts: ({ stopTasks?: boolean } | undefined)[] = []
@@ -374,7 +374,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing', retry: 'implementer' })
     await runner.act(f.id, { type: 'nudge' })
-    await waitFor(() => fake.sent.some(([id, t]) => id === 's3' && t.includes('finish_task')), 'nudge sent')
+    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t.includes('finish_task') && mode === 'next'), 'nudge sent')
   })
 
   it('a quick pause and resume does not read the interrupted turn as a stop', async () => {
@@ -382,7 +382,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await runner.act(f.id, { type: 'pause' })
     await waitFor(() => fake.interrupted.includes('s3'), 's3 interrupted')
     await runner.act(f.id, { type: 'resume' })
-    await waitFor(() => fake.sent.some(([id, t]) => id === 's3' && t === RESUME_TEXT), 'resume sent')
+    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
     // The interrupted turn ends only now, after the resume.
     runner.observe(stoppedTurnDone('s3'))
     await expect(runner.act(f.id, { type: 'nudge' })).rejects.toThrow('Nothing to nudge.')
@@ -471,7 +471,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const again = await load()
     expect(view(f.id, again).paused).toEqual({ resume: { kind: 'message', sessionId: 's3' } })
     await again.act(f.id, { type: 'resume' })
-    await waitFor(() => fake.sent.some(([id, t]) => id === 's3' && t === RESUME_TEXT), 'resume sent')
+    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
     expect(view(f.id, again).paused).toBeUndefined()
   })
 
@@ -1458,5 +1458,118 @@ describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, (
     expect(await tool('s3', 'register_link', { paths: ['go.work'] })).toMatchObject({ ok: true })
     expect((await run('git', ['status', '--porcelain'], { cwd: clone.sessionCwd })).stdout).not.toContain('go.work')
     expect(await tool('s3', 'register_link', { paths: ['keep.txt'] })).toMatchObject({ ok: false, error: expect.stringContaining('tracked') })
+  })
+})
+
+describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () => {
+  const offReview = () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+  }
+  const inboundOf = (featureId: string, what: string) =>
+    waitFor(() => view(featureId).inbound.length > 0 && view(featureId).inbound, what)
+
+  it('an approved task sends its own files to dependents, which see them in their next session', async () => {
+    offReview()
+    const { up, down, upImpl } = await upAndDown('p2')
+    expect(view(down.id).inbound).toEqual([])
+    await finishTask(up.id, upImpl, 'a.txt')
+    const inbound = await inboundOf(down.id, 'the approved message')
+    expect(inbound).toHaveLength(1)
+    expect(inbound[0]).toMatchObject({
+      from: { featureId: up.id, title: 'Up' }, trail: [up.id],
+      body: { kind: 'approved', taskId: 't1', taskTitle: 'Task a', summary: 'did a.txt', files: ['a.txt'] },
+    })
+    await liveOf(down.id)
+    const prompt = createdFor(down.id, 'implementer')[0].prompt!
+    expect(prompt).toContain('## From other features')
+    expect(prompt).toContain('approved task "Task a"')
+    expect(view(down.id).inbound).toEqual([])
+  })
+
+  it('a same-repo feature planning the same files gets an overlap message', async () => {
+    offReview()
+    const a = await plannedFeature('p1', 'A', [planned('a')])
+    await runner.act(a.id, { type: 'start' })
+    const aImpl = await liveOf(a.id)
+    const b = await plannedFeature('p1', 'B', [{ ...planned('b'), areas: ['a.txt'] }])
+    await runner.act(b.id, { type: 'start' })
+    await liveOf(b.id)
+    await finishTask(a.id, aImpl, 'a.txt')
+    const inbound = await inboundOf(b.id, 'the overlap message')
+    expect(inbound).toHaveLength(1)
+    expect(inbound[0]).toMatchObject({
+      from: { featureId: a.id, title: 'A' }, trail: [a.id],
+      body: { kind: 'overlap', taskId: 't1', taskTitle: 'Task a', files: ['a.txt'], matches: ['task 1 "Task b" plans a.txt'] },
+    })
+    expect(view(a.id).inbound).toEqual([])
+  })
+
+  it('a feature in another repo hears nothing about overlaps', async () => {
+    offReview()
+    const a = await plannedFeature('p1', 'A', [planned('a')])
+    await runner.act(a.id, { type: 'start' })
+    const aImpl = await liveOf(a.id)
+    const b = await plannedFeature('p2', 'B', [{ ...planned('b'), areas: ['a.txt'] }])
+    await runner.act(b.id, { type: 'start' })
+    await liveOf(b.id)
+    await finishTask(a.id, aImpl, 'a.txt')
+    await waitFor(() => view(a.id).phase === 'done', 'A done')
+    expect(view(b.id).inbound).toEqual([])
+  })
+
+  it('editing a running feature’s tasks tells its dependents', async () => {
+    offReview()
+    const { up, down } = await upAndDown('p2')
+    const edits = view(up.id).tasks.map((t) => ({
+      id: t.id, title: t.title, now: t.now, want: t.id === 't2' ? 'b exists, twice' : t.want, doneWhen: t.doneWhen, areas: t.areas, dependsOn: t.dependsOn,
+    }))
+    await runner.act(up.id, { type: 'set_tasks', tasks: edits })
+    const inbound = await inboundOf(down.id, 'the plan_changed message')
+    expect(inbound).toHaveLength(1)
+    expect(inbound[0]).toMatchObject({
+      from: { featureId: up.id, title: 'Up' }, trail: [up.id], body: { kind: 'plan_changed', added: [], removed: [], edited: ['Task b'] },
+    })
+  })
+
+  it('announce reaches dependents only from the live implementer', async () => {
+    offReview()
+    const { up, down, upImpl } = await upAndDown('p2')
+    expect(await tool(upImpl, 'announce', { summary: 'The export now streams.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    expect(view(down.id).inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'announce', taskId: 't1', summary: 'The export now streams.' } }])
+    await finishTask(up.id, upImpl, 'a.txt')
+    await waitFor(() => { const s = view(up.id).live?.sessionId; return s !== undefined && s !== upImpl }, 'the next implementer of Up')
+    expect(await tool(upImpl, 'announce', { summary: 'Late news.' })).toEqual({ ok: false, error: NOT_LIVE })
+  })
+
+  it('announce with no dependents sends nothing', async () => {
+    const { f } = await toImplementer()
+    expect(await tool('s3', 'announce', { summary: 'Hello.' })).toEqual({ ok: true, text: 'No other feature depends on this one; nothing was sent.' })
+    expect(view(f.id).inbound).toEqual([])
+  })
+
+  it('read_feature lists only the feature’s own changed files, not stacked upstream ones', async () => {
+    offReview()
+    await setIdentity(repo)
+    const { up, down, upImpl } = await upAndDown('p1')
+    await finishTask(up.id, upImpl, 'a.txt')
+    const downImpl = await liveOf(down.id)
+    await finishTask(down.id, downImpl, 'c.txt')
+    await waitFor(() => view(down.id).tasks[0].status === 'approved', 'Down task approved')
+    const r = await tool(view(up.id).planningSessionIds[0], 'read_feature', { featureId: down.id })
+    expect(r.ok).toBe(true)
+    expect(JSON.parse((r as { text: string }).text).changedFiles).toEqual(['c.txt'])
+  })
+
+  it('the planner sees other work in the same repo', async () => {
+    const a = await plannedFeature('p1', 'A', [{ ...planned('a'), areas: ['src/export.ts'] }])
+    await runner.act(a.id, { type: 'start' })
+    await liveOf(a.id)
+    const b = await runner.create('p1', 'B', 'x')
+    expect(await tool(b.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    await runner.act(b.id, { type: 'plan_it' })
+    await waitFor(() => view(b.id).live?.sessionId, 'the planner of B')
+    const prompt = createdFor(b.id, 'planning')[0].prompt!
+    expect(prompt).toContain('## Other work in this repo')
+    expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
   })
 })

@@ -9,15 +9,17 @@ import { cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
-  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
-  type TaskLink, type WorkflowRole,
+  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type MessageBody, type ReviewRecord, type SessionKind,
+  type StreamMessage, type Task, type TaskLink, type WorkflowRole,
 } from '../../shared/workflow.ts'
 import { checkExternal, dependentsOf, depStatesFor, sameRepo, type World } from './deps.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
 import { NOT_LIVE, step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
 import { briefPath, firstMessage, type MessageInput } from './messages.ts'
+import { MessageStore } from './messageStore.ts'
 import { FeatureStore, slugify } from './store.ts'
+import { assessFor, overlapsFor, planDiff, recipientsOf } from './stream.ts'
 import { editTasks, seqOf, validatePlan } from './tasks.ts'
 import { allowedToolsFor, parseToolCall, toolDefs, type ToolCall } from './tools.ts'
 
@@ -58,6 +60,8 @@ type Entry = {
   reviewWrites: Promise<void>
   /** Each push effect runs after the one before, so a late result for an older commit never lands after a newer one. Never rejects. */
   pushChain: Promise<void>
+  /** The feature's own changed files, for the approved tasks' end commits joined as `key`. */
+  ownFiles?: { key: string; files: string[] }
 }
 
 function newEntry(feature: Feature, tasks: Task[]): Entry {
@@ -77,6 +81,13 @@ async function pathExists(p: string): Promise<boolean> {
 const errorText =(err: unknown): string => (err instanceof Error ? err.message : String(err))
 const SHUTTING_DOWN = 'Sennit is shutting down.'
 const REMOVING = 'Sennit is removing this feature.'
+const NOTHING_SENT = 'No other feature depends on this one; nothing was sent.'
+
+type Recipient = { featureId: string; assess: 'none' | 'pending' }
+type Repo = { gitRoot: string; url?: string }
+
+/** A message's trail: the ids of the chain that led to it, the sender last and only once. */
+const trailWith = (trail: string[], senderId: string): string[] => [...trail.filter((id) => id !== senderId), senderId]
 
 function sessionTitle(f: Feature, kind: SessionKind, task?: Task): string {
   return task ? `${f.title} · task ${task.order} · ${kind}` : `${f.title} · ${kind}`
@@ -108,6 +119,9 @@ export class WorkflowRunner {
   private readonly deps: RunnerDeps
   private readonly git: GitOps
   private readonly store: FeatureStore
+  private readonly messages: MessageStore
+  /** Each project's remote URL, read once. */
+  private readonly remotes = new Map<string, Promise<string | undefined>>()
   private readonly features = new Map<string, Entry>()
   /**
    * Sessions the runner interrupted whose turn has not ended since. The turn an interrupt ends is marked stopped, and
@@ -125,6 +139,7 @@ export class WorkflowRunner {
     this.deps = deps
     this.git = deps.git ?? defaultGit
     this.store = new FeatureStore(deps.db)
+    this.messages = new MessageStore(deps.db)
   }
 
   /**
@@ -407,7 +422,7 @@ export class WorkflowRunner {
   }
 
   /** Reads the context, steps the machine, saves and broadcasts a change, then starts the effects. Runs inside a job. */
-  private async apply(e: Entry, event: MachineEvent): Promise<StepResult> {
+  private async apply(e: Entry, event: MachineEvent, o: { trail?: string[] } = {}): Promise<StepResult> {
     const before = { feature: e.feature, tasks: e.tasks }
     if (e.removed) {
       if (event.type === 'session_started') this.removeOrphan(event.sessionId)
@@ -418,14 +433,20 @@ export class WorkflowRunner {
     // Neither a restart nor a settings change needs the clone's HEAD; a clone gone missing must not fail them.
     const ctx = await this.ctx(e, event.type === 'restarted' || event.type === 'gates_changed' ? undefined : clone, event)
     const r = step(before, event, ctx)
-    if (JSON.stringify(r.state) !== JSON.stringify(before)) {
+    const changed = JSON.stringify(r.state) !== JSON.stringify(before)
+    if (changed) {
       await this.store.save(r.state.feature, r.state.tasks)
       e.feature = r.state.feature
       e.tasks = r.state.tasks
       this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    }
+    // The effects start first: telling other features reads git, and must not hold up this feature's own work.
+    if (!e.stopping) for (const effect of r.effects) this.runEffect(e, effect)
+    if (changed) {
+      // Messages go out before dependents look again, so a session they start next is handed them.
+      await this.afterChange(e, before, o.trail ?? [])
       if (outline(before.feature, before.tasks) !== outline(e.feature, e.tasks)) this.notifyDependents(e.feature.id)
     }
-    if (!e.stopping) for (const effect of r.effects) this.runEffect(e, effect)
     return r
   }
 
@@ -474,13 +495,14 @@ export class WorkflowRunner {
       const lines = dependentsOf(world, e.feature.id, removed).map((d) => d.line)
       if (lines.length > 0) throw new Error(`${lines.join('; ')}. Confirm to remove them.`)
     }
-    const before = outline(e.feature, e.tasks)
+    const was = { feature: e.feature, tasks: e.tasks }
     const feature: Feature = { ...e.feature, tasksEdited: true, taskSeq: r.seq, updatedAt: this.now() }
     await this.store.save(feature, r.tasks)
     e.feature = feature
     e.tasks = r.tasks
     this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
-    if (outline(e.feature, e.tasks) !== before) this.notifyDependents(e.feature.id)
+    await this.afterChange(e, was, [])
+    if (outline(e.feature, e.tasks) !== outline(was.feature, was.tasks)) this.notifyDependents(e.feature.id)
     // An edit may have dropped a blocked task's dependency, or the blocked task itself: the feature looks again.
     if (phase === 'running') void this.post(e, { type: 'dependencies_changed' })
   }
@@ -502,6 +524,143 @@ export class WorkflowRunner {
       const d = this.features.get(id)
       if (d && id !== featureId) void this.post(d, { type: 'dependencies_changed' })
     }
+  }
+
+  // ---- messages between features ----
+
+  /**
+   * Stores `body` from `from` for `to`, or else for the features routing picks; nothing is written with no recipient.
+   * Each recipient's view is broadcast, and one with an assessment pending gets one soon.
+   */
+  private send(from: Entry, body: MessageBody, trail: string[], to?: Recipient[]): StreamMessage | undefined {
+    const fullTrail = trailWith(trail, from.feature.id)
+    const recipients = to ?? recipientsOf(this.world(), from.feature.id, body, fullTrail)
+    if (recipients.length === 0) return undefined
+    const m = this.messages.add(
+      { at: this.now(), from: { featureId: from.feature.id, title: from.feature.title }, trail: fullTrail, body }, recipients,
+    )
+    for (const r of recipients) {
+      const d = this.features.get(r.featureId)
+      if (d && !d.removed) this.deps.broadcast({ type: 'feature.updated', feature: this.view(d) })
+      if (r.assess === 'pending') this.assessSoon(r.featureId)
+    }
+    return m
+  }
+
+  /** Starts an assessment of the feature's pending messages soon. Not built yet. */
+  private assessSoon(_featureId: string): void {}
+
+  /**
+   * What other features hear of a saved change: each newly approved task (and the overlaps its files make), a plan
+   * edited once it matters to others, and a new spec version others depend on. Runs inside the feature's job; it reads
+   * other features but never waits on their queues. A failure is logged: the change itself is saved.
+   */
+  private async afterChange(e: Entry, before: { feature: Feature; tasks: Task[] }, trail: string[]): Promise<void> {
+    try {
+      const id = e.feature.id
+      const fullTrail = trailWith(trail, id)
+      const was = new Map(before.tasks.map((t) => [t.id, t]))
+      const approved = [...e.tasks].sort((a, b) => a.order - b.order)
+        .filter((t) => t.status === 'approved' && was.get(t.id)?.status !== 'approved')
+      for (const t of approved) {
+        const files = await this.taskFiles(e, t)
+        const body: MessageBody = { kind: 'approved', taskId: t.id, taskTitle: t.title, summary: t.summary ?? '', files }
+        const to = recipientsOf(this.world(), id, body, fullTrail)
+        this.send(e, body, trail, to)
+        if (files.length === 0) continue
+        for (const o of await this.overlaps(e, files, new Set(to.map((r) => r.featureId)))) {
+          const r = this.world().get(o.featureId)
+          if (!r) continue
+          this.send(e, { kind: 'overlap', taskId: t.id, taskTitle: t.title, files: o.files, matches: o.matches }, trail, [
+            { featureId: o.featureId, assess: assessFor(r, 'overlap', fullTrail) },
+          ])
+        }
+      }
+      const dependents = dependentsOf(this.world(), id).length > 0
+      const diff = planDiff(before.tasks, e.tasks)
+      const changed = diff.added.length + diff.removed.length + diff.edited.length > 0
+      if (changed && (dependents || ['preparing', 'running', 'done'].includes(e.feature.phase))) {
+        this.send(e, { kind: 'plan_changed', ...diff }, trail)
+      }
+      if (e.feature.specVersion > before.feature.specVersion && dependents) {
+        this.send(e, { kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: e.feature.specVersion }, trail)
+      }
+    } catch (err) {
+      console.error(`Sennit could not tell other features about a change to feature ${e.feature.id}: ${errorText(err)}`)
+    }
+  }
+
+  /** The files one approved task changed, from its own start to its end commit; none if git can't say (logged, and `ok` false). */
+  private async taskFiles(e: Entry, t: Task): Promise<string[]> {
+    return (await this.readTaskFiles(e, t)).files
+  }
+
+  private async readTaskFiles(e: Entry, t: Task): Promise<{ ok: boolean; files: string[] }> {
+    const clone = e.feature.clone
+    if (!clone || t.startCommit === undefined || t.endCommit === undefined) return { ok: true, files: [] }
+    try {
+      return { ok: true, files: await this.git.changedFiles(clone.sessionCwd, t.startCommit, t.endCommit) }
+    } catch (err) {
+      console.error(`Sennit could not read the files task ${t.id} of feature ${e.feature.id} changed: ${errorText(err)}`)
+      return { ok: false, files: [] }
+    }
+  }
+
+  /**
+   * The files the feature's approved tasks changed themselves: work stacked in from other features never counts.
+   * Cached on the entry until the approved tasks' end commits change; a read git failed is tried again next time.
+   */
+  private async ownChangedFiles(e: Entry): Promise<string[]> {
+    const approved = [...e.tasks].sort((a, b) => a.order - b.order).filter((t) => t.status === 'approved')
+    const key = approved.map((t) => t.endCommit ?? '').join(' ')
+    if (e.ownFiles?.key === key) return e.ownFiles.files
+    const files = new Set<string>()
+    let ok = true
+    for (const t of approved) {
+      const r = await this.readTaskFiles(e, t)
+      ok &&= r.ok
+      for (const f of r.files) files.add(f)
+    }
+    if (ok) e.ownFiles = { key, files: [...files] }
+    return [...files]
+  }
+
+  /** The project's git root and remote URL (read once per project), or undefined without a git project. */
+  private async repoOf(projectId: string): Promise<Repo | undefined> {
+    const gitRoot = this.deps.projects.get(projectId)?.gitRoot
+    if (!gitRoot) return undefined
+    let url = this.remotes.get(projectId)
+    if (!url) {
+      url = this.git.remoteUrl(gitRoot).catch((err) => {
+        console.error(`Sennit could not read the remote of project ${projectId}: ${errorText(err)}`)
+        return undefined
+      })
+      this.remotes.set(projectId, url)
+    }
+    const u = await url
+    return u !== undefined ? { gitRoot, url: u } : { gitRoot }
+  }
+
+  /** The other live features in the feature's repo. */
+  private async sameRepoEntries(e: Entry): Promise<Entry[]> {
+    const here = await this.repoOf(e.feature.projectId)
+    if (!here) return []
+    const out: Entry[] = []
+    for (const o of this.features.values()) {
+      if (o === e || o.removed || o.feature.phase === 'done') continue
+      const there = await this.repoOf(o.feature.projectId)
+      if (there && sameRepo(here, there)) out.push(o)
+    }
+    return out
+  }
+
+  /** The same-repo features whose open tasks' areas or own changed files meet `files`, leaving out `skip`. */
+  private async overlaps(e: Entry, files: string[], skip: Set<string>): Promise<ReturnType<typeof overlapsFor>> {
+    const near = (await this.sameRepoEntries(e)).filter((o) => !skip.has(o.feature.id))
+    const ids = new Set(near.map((o) => o.feature.id))
+    const changed = new Map<string, string[]>()
+    for (const o of near) changed.set(o.feature.id, await this.ownChangedFiles(o))
+    return overlapsFor(this.world(), e.feature.id, files, { sameRepo: (_a, b) => ids.has(b), changed, skip })
   }
 
   /**
@@ -585,11 +744,15 @@ export class WorkflowRunner {
       if (taskId !== undefined && !task) throw new Error(`Unknown task ${taskId}.`)
       const cwd = task ? f.clone?.sessionCwd : project.path
       if (!cwd) throw new Error('The feature has no clone yet.')
-      const prompt = firstMessage(kind, await this.messageInput(e, f, tasks, kind, task, review))
+      const input = await this.messageInput(e, f, tasks, kind, task, review)
       const s = await this.deps.sessions.create({
         ...this.sessionDefaults(f.projectId), projectId: f.projectId, cwd, title: sessionTitle(f, kind, task),
-        workflow: { featureId: f.id, ...(taskId !== undefined ? { taskId } : {}), role: ROLE_OF[kind], kind }, prompt,
+        workflow: { featureId: f.id, ...(taskId !== undefined ? { taskId } : {}), role: ROLE_OF[kind], kind }, prompt: firstMessage(kind, input),
       })
+      // A start a newer one replaced hands nothing over: the newer one is given the same messages.
+      if (seq === e.startSeq && kind !== 'reviewer' && input.fromOthers?.length) {
+        this.messages.markDelivered(f.id, input.fromOthers.map((m) => m.id), { sessionId: s.id, ...(taskId !== undefined ? { taskId } : {}), at: this.now() })
+      }
       event = { type: 'session_started', sessionId: s.id }
     } catch (err) {
       event = { type: 'session_failed', error: errorText(err) }
@@ -619,6 +782,9 @@ export class WorkflowRunner {
       return input
     }
     input.spec = await this.store.readSpec(f)
+    if (kind === 'planning' || kind === 'implementer' || kind === 'fixer') input.fromOthers = this.messages.undelivered(f.id)
+    if (kind === 'reviewer' && task) input.fromOthers = this.messages.deliveredTo(f.id, task.id)
+    if (kind === 'planning') input.repoWork = await this.repoWork(e)
     if (!task) return input
     input.task = task
     const ordered = [...tasks].sort((a, b) => a.order - b.order)
@@ -636,6 +802,17 @@ export class WorkflowRunner {
       }
     }
     return input
+  }
+
+  /** What the other live features in this repo plan (their open tasks' areas) and have changed so far. */
+  private async repoWork(e: Entry): Promise<NonNullable<MessageInput['repoWork']>> {
+    const near = (await this.sameRepoEntries(e)).sort((a, b) => a.feature.createdAt.localeCompare(b.feature.createdAt))
+    const out: NonNullable<MessageInput['repoWork']> = []
+    for (const o of near) {
+      const open = [...o.tasks].sort((a, b) => a.order - b.order).filter((t) => t.status !== 'approved' && t.status !== 'skipped')
+      out.push({ title: o.feature.title, phase: o.feature.phase, areas: open.flatMap((t) => t.areas), changedFiles: await this.ownChangedFiles(o) })
+    }
+    return out
   }
 
   /** The record of the task's latest review summary, once every review write still running is done. */
@@ -848,7 +1025,7 @@ export class WorkflowRunner {
   private async toolJob(e: Entry, sessionId: string, call: ToolCall): Promise<ToolResult> {
     let event: MachineEvent
     switch (call.tool) {
-      // These three change no feature state, so the machine never sees them.
+      // These change no feature state, so the machine never sees them.
       case 'list_features': return this.listFeatures(e)
       case 'read_feature': return this.readFeature(call.featureId)
       case 'register_link': return this.registerLink(e, sessionId, call.paths)
@@ -872,7 +1049,15 @@ export class WorkflowRunner {
       case 'finish_task':
         event = { type: 'task_finished', sessionId, summary: call.summary }
         break
-      case 'announce':
+      case 'announce': {
+        const live = e.feature.live
+        if (!live || (live.kind !== 'implementer' && live.kind !== 'fixer') || live.sessionId !== sessionId) return { ok: false, error: NOT_LIVE }
+        const body: MessageBody = { kind: 'announce', ...(live.taskId !== undefined ? { taskId: live.taskId } : {}), summary: call.summary }
+        const to = recipientsOf(this.world(), e.feature.id, body, [e.feature.id])
+        if (to.length === 0) return { ok: true, text: NOTHING_SENT }
+        this.send(e, body, [], to)
+        return { ok: true, text: `Sent to ${to.length} feature(s).` }
+      }
       case 'request_task':
       case 'report_assessment':
         return { ok: false, error: 'Sennit does not handle this tool yet.' }
@@ -898,10 +1083,7 @@ export class WorkflowRunner {
     const o = this.features.get(featureId)
     if (!o || o.removed) return { ok: false, error: 'Sennit has no feature with that id. Call list_features.' }
     const f = o.feature
-    const clone = f.clone
-    const changedFiles = clone
-      ? await this.git.changedFiles(clone.sessionCwd, clone.baseCommit, f.push?.target ?? 'HEAD').catch(() => [])
-      : []
+    const changedFiles = await this.ownChangedFiles(o)
     const tasks = [...o.tasks].sort((a, b) => a.order - b.order).map((t) => ({
       ref: formatRef(f.id, t.id), title: t.title, want: t.want, areas: t.areas, status: t.status, summary: t.summary,
     }))
@@ -931,7 +1113,7 @@ export class WorkflowRunner {
     return {
       ...structuredClone(e.feature), tasks: structuredClone(e.tasks),
       gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
-      landing: landingNotes(e.tasks), inbound: [],
+      landing: landingNotes(e.tasks), inbound: this.messages.undelivered(e.feature.id),
     }
   }
 
