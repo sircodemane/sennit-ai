@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { featureView, task } from '../../test/features.ts'
@@ -19,6 +19,15 @@ describe('FeatureRow', () => {
     render(<ul><FeatureRow feature={f} /></ul>)
     await userEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
     expect(useSennit.getState().selectedFeatureId).toBe('f1')
+  })
+
+  it("the title button is the row's only control, named by the feature's title", () => {
+    const f = featureView()
+    render(<ul><FeatureRow feature={f} /></ul>)
+    const row = screen.getByRole('listitem')
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export CSV'])
+    expect(row.getAttribute('role')).toBeNull()
+    expect(row.getAttribute('tabindex')).toBeNull()
   })
 
   it('shows needs you for a feature waiting on plan review', () => {
