@@ -12,7 +12,9 @@ import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
-import { ASSESSED_REPLY, FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, RESUME_TEXT, TELL_RUNNING } from './machine.ts'
+import {
+  ASSESSED_REPLY, FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, PARKED_REPLY, REQUESTED_REPLY, RESUME_TEXT, TELL_RUNNING,
+} from './machine.ts'
 import { FeatureStore } from './store.ts'
 import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
@@ -84,7 +86,10 @@ function depsWith(gitOps: GitOps = git) {
   return {
     home,
     db,
-    projects: { get: (id: string) => [project, project2, ...moreProjects].find((p) => p.id === id) },
+    projects: {
+      get: (id: string) => [project, project2, ...moreProjects].find((p) => p.id === id),
+      list: () => [project, project2, ...moreProjects],
+    },
     settings: () => settings,
     sessions: fake,
     broadcast: (e: ServerEvent) => { events.push(e) },
@@ -592,7 +597,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('create checks the project and title, and makes slugs unique', async () => {
     await expect(runner.create('nope', 'X')).rejects.toThrow('Features need a git project.')
     const plain = { ...project, gitRoot: undefined }
-    const r2 = await WorkflowRunner.load({ ...depsWith(), projects: { get: () => plain } })
+    const r2 = await WorkflowRunner.load({ ...depsWith(), projects: { get: () => plain, list: () => [plain] } })
     runners.push(r2)
     await expect(r2.create(project.id, 'X')).rejects.toThrow('Features need a git project.')
     await expect(runner.create(project.id, '   ')).rejects.toThrow()
@@ -1747,5 +1752,257 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     const { down, assessor } = await announced()
     await runner.remove(down.id, { removeClone: true })
     expect(fake.removed).toContain(assessor)
+  })
+})
+
+describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, () => {
+  const gates = (taskRequests: 'auto' | 'ask' = 'ask') => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests }
+  }
+  const assessorOf = (featureId: string) =>
+    waitFor(() => {
+      const a = view(featureId).assessor
+      return a?.status === 'running' && a.sessionId
+    }, `the assessor of ${featureId}`)
+  const proposed = { title: 'Add option', now: 'There is no option.', want: 'An option.', doneWhen: 'The option works.', areas: ['src/option.ts'] }
+  const askOf = (featureId: string, kind: string) =>
+    waitFor(() => view(featureId).asks?.find((k) => k.kind === kind), `a ${kind} card on ${featureId}`)
+  const downTask = (id: string) => view(id).tasks.find((t) => t.id === 't1')!
+
+  /** Up (p1, task a) runs its implementer; Down (p2, task c) runs its implementer, which requests a task from Up. */
+  async function requested(o: { upTasks?: unknown[]; startUp?: boolean } = {}) {
+    const up = await plannedFeature('p1', 'Up', o.upTasks ?? [planned('a')])
+    let upImpl: string | undefined
+    if (o.startUp !== false) {
+      await runner.act(up.id, { type: 'start' })
+      upImpl = await liveOf(up.id)
+    }
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    expect(await tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    return { up: view(up.id), down: view(down.id), upImpl, downImpl }
+  }
+  /** Down's implementer finishes for now, with nothing committed: its task parks. */
+  async function park(downId: string, downImpl: string) {
+    expect(await tool(downImpl, 'finish_task', { summary: 'Half done; waits on the option.' })).toEqual({ ok: true, text: PARKED_REPLY })
+    expect(downTask(downId).status).toBe('blocked')
+  }
+
+  it('an implementer requests a task: it parks, the target gets a card, Accept adds the task and the requester resumes once it is approved', async () => {
+    gates('ask')
+    const { up, down, upImpl, downImpl } = await requested()
+    await park(down.id, downImpl)
+    expect(downTask(down.id).requested).toMatchObject([{ projectId: 'p1', featureId: up.id, targetTitle: 'Up', title: 'Add option', state: 'pending' }])
+    const card = await askOf(up.id, 'task_request')
+    expect(card).toMatchObject({ kind: 'task_request', from: { featureId: down.id, taskId: 't1', title: 'Down' }, task: proposed, why: 'Down needs the option.' })
+    const assessor = await assessorOf(up.id)
+    expect(createdFor(up.id, 'assessor')[0].prompt).toContain('Down needs the option.')
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', reasoning: 'Fits.', requests: [{ messageId: (card as { messageId: number }).messageId, size: 'small', note: 'In scope.' }],
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    expect(view(up.id).asks).toMatchObject([{ id: card.id, kind: 'task_request', size: 'small', sizeNote: 'In scope.' }])
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    const v = view(up.id)
+    expect(v.asks).toEqual([])
+    const added = v.tasks.find((t) => t.title === 'Add option')!
+    expect(added).toMatchObject({ status: 'waiting', order: 2, requestedBy: { featureId: down.id, taskId: 't1', title: 'Down' }, areas: ['src/option.ts'] })
+    const ref = `${up.id}/${added.id}`
+    await waitFor(() => downTask(down.id).dependsOn.includes(ref), 'Down depends on the new task')
+    expect(downTask(down.id).requested).toBeUndefined()
+    expect(downTask(down.id).status).toBe('blocked')
+    // Up runs task a, then the new task; once that is approved, Down links it and picks up in a new implementer.
+    await finishTask(up.id, upImpl!, 'a.txt')
+    await waitFor(() => view(up.id).live?.taskId === added.id && view(up.id).live?.sessionId, 'the new task running')
+    await finishTask(up.id, view(up.id).live!.sessionId!, 'option.txt')
+    await waitFor(() => {
+      const s = view(down.id).live?.sessionId
+      return s !== undefined && s !== downImpl && s
+    }, 'a new implementer on Down')
+    expect(downTask(down.id).links).toMatchObject([{ ref, mode: 'snapshot' }])
+    expect(createdFor(down.id, 'implementer')).toHaveLength(2)
+    const made = createdFor(down.id, 'implementer')[1]
+    expect(made.prompt).toContain('## Picking up')
+    expect(made.prompt).toContain('Half done; waits on the option.')
+  })
+
+  it('with taskRequests auto, a small request is added without a card', async () => {
+    gates('auto')
+    const { up, down, downImpl } = await requested()
+    await park(down.id, downImpl)
+    const card = await askOf(up.id, 'task_request')
+    const assessor = await assessorOf(up.id)
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', reasoning: 'Fits.', requests: [{ messageId: (card as { messageId: number }).messageId, size: 'small', note: 'In scope.' }],
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const v = view(up.id)
+    expect(v.asks).toEqual([])
+    const added = v.tasks.find((t) => t.title === 'Add option')!
+    expect(added.requestedBy).toMatchObject({ featureId: down.id })
+    await waitFor(() => downTask(down.id).dependsOn.includes(`${up.id}/${added.id}`), 'Down depends on the new task')
+  })
+
+  it('with taskRequests auto, a request that changes the plan keeps its card', async () => {
+    gates('auto')
+    const { up, down, downImpl } = await requested()
+    await park(down.id, downImpl)
+    const card = await askOf(up.id, 'task_request')
+    const assessor = await assessorOf(up.id)
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', reasoning: 'Big.', requests: [{ messageId: (card as { messageId: number }).messageId, size: 'changes_plan', note: 'Reworks a.' }],
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    expect(view(up.id).asks).toMatchObject([{ id: card.id, size: 'changes_plan' }])
+    expect(view(up.id).tasks).toHaveLength(1)
+  })
+
+  it('a declined request sends the requester to needs you with the note', async () => {
+    gates('ask')
+    const { up, down, downImpl } = await requested()
+    await park(down.id, downImpl)
+    const card = await askOf(up.id, 'task_request')
+    await expect(runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'decline' })).rejects.toThrow('Say why, so the other feature knows.')
+    await expect(runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'decline', note: '  ' })).rejects.toThrow('Say why, so the other feature knows.')
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'decline', note: 'Out of scope for Up.' })
+    expect(view(up.id).asks).toEqual([])
+    expect(view(up.id).tasks).toHaveLength(1)
+    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain('Out of scope for Up.')
+  })
+
+  it('a request to a done feature reopens it on Accept (Review Focus 5)', async () => {
+    gates('ask')
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    await runner.act(up.id, { type: 'start' })
+    const upImpl = await liveOf(up.id)
+    await finishTask(up.id, upImpl, 'a.txt')
+    await waitFor(() => view(up.id).phase === 'done' && view(up.id).push?.pushed !== undefined, 'Up done and pushed')
+    const clone = view(up.id).clone!
+    const pushedBefore = view(up.id).push!.pushed!
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    expect(await tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    await park(down.id, downImpl)
+    const card = await askOf(up.id, 'task_request')
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    expect(view(up.id).phase).toBe('running')
+    const impl = await liveOf(up.id)
+    expect(impl).not.toBe(upImpl)
+    const made = createdFor(up.id, 'implementer').at(-1)!
+    expect(made.cwd).toBe(clone.sessionCwd)
+    const added = view(up.id).tasks.find((t) => t.title === 'Add option')!
+    expect(added.startCommit).toBe(pushedBefore)
+    const end = await finishTask(up.id, impl, 'option.txt')
+    await waitFor(() => view(up.id).phase === 'done' && view(up.id).push?.pushed === end, 'Up pushed again')
+    expect(view(up.id).push!.target).toBe(end)
+    expect(await refIn(repo, clone.branch)).toBe(end)
+    await liveOf(down.id).then((s) => expect(s).not.toBe(downImpl))
+  })
+
+  it('a request that would deadlock is placed earlier, and the card answer says so', async () => {
+    gates('ask')
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    const up = await plannedFeature('p1', 'Up', [planned('a'), { ...planned('b'), dependsOn: [`${down.id}/t1`] }])
+    expect(await tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    const card = await askOf(up.id, 'task_request')
+    await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    const tasks = [...view(up.id).tasks].sort((x, y) => x.order - y.order)
+    expect(tasks.map((t) => t.title)).toEqual(['Task a', 'Add option', 'Task b'])
+    await waitFor(() => downTask(down.id).dependsOn.includes(`${up.id}/${tasks[1].id}`), 'Down depends on the new task')
+  })
+
+  it('deleting the target of a pending request sends the requester to needs you (Review Focus 1)', async () => {
+    gates('ask')
+    const { up, down, downImpl } = await requested()
+    await park(down.id, downImpl)
+    await askOf(up.id, 'task_request')
+    await runner.remove(up.id, { removeClone: true })
+    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain('Up was deleted.')
+  })
+
+  it('deleting the requester withdraws its cards', async () => {
+    gates('ask')
+    const { up, down } = await requested()
+    await askOf(up.id, 'task_request')
+    await runner.remove(down.id, { removeClone: true })
+    await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
+  })
+
+  it('a request naming a project starts a new feature on Accept', async () => {
+    gates('ask')
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    expect(await tool(downImpl, 'request_task', { projectId: 'p1', task: proposed, why: 'Down needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('a new feature in repo') })
+    await park(down.id, downImpl)
+    const card = view(down.id).asks![0]
+    expect(card).toMatchObject({ kind: 'new_feature', projectId: 'p1', projectName: 'repo', taskId: 't1', task: proposed, why: 'Down needs the option.' })
+    expect(downTask(down.id).requested![0].featureId).toBeUndefined()
+    await runner.act(down.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
+    expect(view(down.id).asks).toEqual([])
+    const nf = runner.list().find((f) => f.id !== down.id)!
+    expect(nf).toMatchObject({ projectId: 'p1', title: 'Add option', phase: 'requirements' })
+    expect(await runner.startText(nf.id)).toBe(
+      'Down asked for this work: Down needs the option.\n\nProposed task: Add option\nNow: There is no option.\nWant: An option.\nDone when: The option works.',
+    )
+    await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
+    const request = await askOf(nf.id, 'task_request')
+    expect(request).toMatchObject({ from: { featureId: down.id, taskId: 't1', title: 'Down' }, task: proposed })
+    await expect(runner.act(nf.id, { type: 'answer_ask', askId: request.id, answer: 'accept' }))
+      .rejects.toThrow('Add option has no saved plan yet. Accept once its plan is saved.')
+    expect(view(nf.id).asks).toHaveLength(1)
+  })
+
+  it('a declined new-feature card sends the requester to needs you', async () => {
+    gates('ask')
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    await tool(downImpl, 'request_task', { projectId: 'p1', task: proposed, why: 'Down needs the option.' })
+    await park(down.id, downImpl)
+    const card = view(down.id).asks![0]
+    await runner.act(down.id, { type: 'answer_ask', askId: card.id, answer: 'decline' })
+    expect(view(down.id).asks).toEqual([])
+    expect(runner.list()).toHaveLength(1)
+    expect(downTask(down.id).status).toBe('needs_you')
+  })
+
+  it('accept is refused while the target has no saved plan', async () => {
+    gates('ask')
+    const up = await runner.create('p1', 'Up', 'x')
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    expect(await tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' }))
+      .toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
+    const card = await askOf(up.id, 'task_request')
+    await expect(runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' }))
+      .rejects.toThrow('Up has no saved plan yet. Accept once its plan is saved.')
+    expect(view(up.id).asks).toEqual([card])
+  })
+
+  it('request_task refuses the wrong callers and targets', async () => {
+    gates('ask')
+    const { up, down, downImpl } = await requested()
+    const call = (sessionId: string, args: object) => tool(sessionId, 'request_task', { task: proposed, why: 'w', ...args })
+    expect(await call(downImpl, { featureId: up.id, forTaskId: 't1' })).toEqual({ ok: false, error: 'forTaskId is only for assessors.' })
+    expect(await call(downImpl, { featureId: down.id })).toEqual({ ok: false, error: 'Your own feature: add the work to your own task instead.' })
+    expect(await call(downImpl, { featureId: 'nope' })).toEqual({
+      ok: false, error: 'Sennit has no feature with that id. If no feature covers this work, call again with projectId (repo: p1, repo2: p2).',
+    })
+    // Up's assessor (it is sizing Down's request) must name the waiting task.
+    const assessor = await assessorOf(up.id)
+    expect(await call(assessor, { featureId: down.id })).toEqual({ ok: false, error: 'Name the waiting task that needs it in forTaskId.' })
+    await park(down.id, downImpl)
+    expect(await call(downImpl, { featureId: up.id })).toEqual({ ok: false, error: NOT_LIVE })
   })
 })

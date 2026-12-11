@@ -9,11 +9,12 @@ import { cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
-  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type MessageBody, type ReviewRecord, type SessionKind,
-  type StreamMessage, type Task, type TaskLink, type TaskPatch, type WorkflowRole,
+  type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type MessageBody, type NewFeatureAsk, type PendingRequest,
+  type ProposedTask, type ReviewRecord, type SessionKind, type StreamMessage, type Task, type TaskLink, type TaskPatch, type TaskRequestAsk,
+  type WorkflowRole,
 } from '../../shared/workflow.ts'
 import { Batcher } from './batcher.ts'
-import { checkExternal, dependentsOf, depStatesFor, sameRepo, type World } from './deps.ts'
+import { checkExternal, dependentsOf, depStatesFor, placeRequested, sameRepo, type World } from './deps.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
 import { CARD_GONE, NOT_LIVE, step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
@@ -22,7 +23,7 @@ import { MessageStore } from './messageStore.ts'
 import { FeatureStore, slugify } from './store.ts'
 import { assessFor, overlapsFor, planDiff, recipientsOf, trailOf } from './stream.ts'
 import { editTasks, patchTasks, seqOf, validatePlan } from './tasks.ts'
-import { allowedToolsFor, parseToolCall, toolDefs, type AssessmentReport, type ToolCall } from './tools.ts'
+import { allowedToolsFor, parseToolCall, proposedTask, toolDefs, type AssessmentReport, type ToolCall } from './tools.ts'
 
 /** The part of SessionManager the runner uses (tests pass a fake). */
 export type WorkflowSessions = {
@@ -36,7 +37,7 @@ export type WorkflowSessions = {
 export type RunnerDeps = {
   home: string
   db: Db
-  projects: { get(id: string): ProjectInfo | undefined }
+  projects: { get(id: string): ProjectInfo | undefined; list(): ProjectInfo[] }
   settings(): Settings
   sessions: WorkflowSessions
   broadcast(e: ServerEvent): void
@@ -323,6 +324,7 @@ export class WorkflowRunner {
     await e.reviewWrites
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
+    this.releaseRequests(e)
     this.notifyDependents(featureId)
     await this.removeUnusedSnapshots()
     if (cloneError !== undefined) {
@@ -595,8 +597,21 @@ export class WorkflowRunner {
     })
   }
 
-  /** Where Task 9 accepts small task requests on its own, after an assessment is applied. Nothing yet. */
-  private async autoAcceptRequests(_e: Entry): Promise<void> {}
+  /**
+   * After an assessment is applied: with the `taskRequests` gate on auto, each request it just sized small is accepted
+   * as the person would. A refusal is logged and the card stays for the person.
+   */
+  private async autoAcceptRequests(e: Entry, small: number[]): Promise<void> {
+    if (small.length === 0 || workflowGatesFor(this.deps.settings().workflow, e.feature.projectId).taskRequests !== 'auto') return
+    const asks = (e.feature.asks ?? []).filter((k): k is TaskRequestAsk => k.kind === 'task_request' && small.includes(k.messageId))
+    for (const ask of asks) {
+      try {
+        await this.acceptRequest(e, ask, ask.task)
+      } catch (err) {
+        console.error(`Sennit could not add the task ${ask.from.title} asked of feature ${e.feature.id}: ${errorText(err)}`)
+      }
+    }
+  }
 
   /**
    * What other features hear of a saved change: each newly approved task (and the overlaps its files make), a plan
@@ -1155,7 +1170,7 @@ export class WorkflowRunner {
         return { ok: true, text: `Sent to ${to.length} feature(s).` }
       }
       case 'request_task':
-        return { ok: false, error: 'Sennit does not handle this tool yet.' }
+        return this.requestTask(e, sessionId, call)
       case 'report_assessment':
         return this.reportAssessment(e, sessionId, call.report)
       case 'report_review':
@@ -1190,7 +1205,7 @@ export class WorkflowRunner {
     if (r.reply?.ok) {
       this.messages.finish(e.feature.id, a.id)
       if (this.messages.toAssess(e.feature.id).length > 0) this.assessSoon(e.feature.id)
-      await this.autoAcceptRequests(e)
+      await this.autoAcceptRequests(e, report.requests.filter((q) => q.size === 'small').map((q) => q.messageId))
     }
     return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
   }
@@ -1208,12 +1223,21 @@ export class WorkflowRunner {
 
   /**
    * The person answered an escalation or an apply-calls card. Accepting runs its edits as they stand now: any that no
-   * longer fit refuse the answer and the card stays. Task requests and new-feature cards come later.
+   * longer fit refuse the answer and the card stays. Task requests and new-feature cards have their own paths.
    */
   private async answerAsk(e: Entry, action: Extract<FeatureAction, { type: 'answer_ask' }>): Promise<void> {
     const ask = e.feature.asks?.find((k) => k.id === action.askId)
     if (!ask) throw new Error(CARD_GONE)
-    if (ask.kind !== 'escalation' && ask.kind !== 'apply_calls') throw new Error('Sennit cannot answer this card yet.')
+    if (ask.kind === 'task_request') {
+      if (action.answer === 'accept') return this.acceptRequest(e, ask, action.task ?? ask.task)
+      return this.declineRequest(e, ask, action.note)
+    }
+    if (ask.kind === 'new_feature') {
+      if (action.answer === 'accept') return this.startRequestedFeature(e, ask, action.task ?? ask.task)
+      const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: false })
+      if (r.error !== undefined) throw new Error(r.error)
+      return
+    }
     let event: MachineEvent = { type: 'ask_answered', askId: ask.id, accept: false }
     let trail: string[] = []
     if (action.answer === 'accept') {
@@ -1228,6 +1252,153 @@ export class WorkflowRunner {
     }
     const r = await this.apply(e, event, { trail })
     if (r.error !== undefined) throw new Error(r.error)
+  }
+
+  /**
+   * `request_task`: the live implementer or fixer asks for its own task, the assessor for a waiting task it names. The
+   * caller's task records the request; then the target feature gets the message and a card, or, for a project, the
+   * caller gets a card offering to start a new feature there.
+   */
+  private async requestTask(e: Entry, sessionId: string, call: Extract<ToolCall, { tool: 'request_task' }>): Promise<ToolResult> {
+    const f = e.feature
+    const live = f.live
+    let taskId: string
+    if (live?.sessionId === sessionId && (live.kind === 'implementer' || live.kind === 'fixer') && live.taskId !== undefined) {
+      if (call.forTaskId !== undefined) return { ok: false, error: 'forTaskId is only for assessors.' }
+      taskId = live.taskId
+    } else if (f.assessor?.sessionId === sessionId) {
+      if (call.forTaskId === undefined) return { ok: false, error: 'Name the waiting task that needs it in forTaskId.' }
+      taskId = call.forTaskId
+    } else {
+      return { ok: false, error: NOT_LIVE }
+    }
+    const requestId = randomUUID()
+    const at = this.now()
+    if (call.featureId === undefined) {
+      const project = this.deps.projects.get(call.projectId ?? '')
+      if (!project?.gitRoot) return { ok: false, error: `Sennit has no git project with that id (${this.projectList()}).` }
+      const request: PendingRequest = {
+        id: requestId, projectId: project.id, targetTitle: `a new feature in ${project.name}`, title: call.task.title, state: 'pending',
+      }
+      const ask: NewFeatureAsk = {
+        id: randomUUID(), at, kind: 'new_feature', requestId, taskId, projectId: project.id, projectName: project.name, task: call.task, why: call.why,
+      }
+      const r = await this.apply(e, { type: 'task_requested', sessionId, taskId, request, ask })
+      return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+    }
+    if (call.featureId === f.id) return { ok: false, error: 'Your own feature: add the work to your own task instead.' }
+    const target = this.features.get(call.featureId)
+    if (!target || target.removed) {
+      return { ok: false, error: `Sennit has no feature with that id. If no feature covers this work, call again with projectId (${this.projectList()}).` }
+    }
+    const request: PendingRequest = {
+      id: requestId, projectId: target.feature.projectId, featureId: target.feature.id, targetTitle: target.feature.title, title: call.task.title, state: 'pending',
+    }
+    const r = await this.apply(e, { type: 'task_requested', sessionId, taskId, request })
+    if (r.reply?.ok) this.deliverRequest(e, target, { requestId, taskId, task: call.task, why: call.why })
+    return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  /** The known git projects as `name: id`, for an agent that named no feature. */
+  private projectList(): string {
+    return this.deps.projects.list().filter((p) => p.gitRoot).map((p) => `${p.name}: ${p.id}`).join(', ')
+  }
+
+  /**
+   * Sends the `task_request` message from `from` to `target` and posts its card there. Never waits on the target's
+   * queue: this runs inside a job of `from`.
+   */
+  private deliverRequest(from: Entry, target: Entry, o: { requestId: string; taskId: string; task: ProposedTask; why: string }): void {
+    const body: MessageBody = { kind: 'task_request', requestId: o.requestId, fromTaskId: o.taskId, task: o.task, why: o.why }
+    const t = this.world().get(target.feature.id)
+    if (!t) return
+    const m = this.send(from, body, [], [{ featureId: target.feature.id, assess: assessFor(t, 'task_request', trailWith([], from.feature.id)) }])
+    if (!m) return
+    const ask: TaskRequestAsk = {
+      id: randomUUID(), at: this.now(), kind: 'task_request', messageId: m.id, requestId: o.requestId,
+      from: { featureId: from.feature.id, taskId: o.taskId, title: from.feature.title }, task: o.task, why: o.why,
+    }
+    void this.post(target, { type: 'request_received', ask })
+  }
+
+  /**
+   * Adds the requested task to this feature, where it deadlocks nothing, and tells the requester the ref it now waits
+   * on. Refused (throws, the card stays) before this feature has a saved plan, when the requester is gone, or when the
+   * task can't be placed.
+   */
+  private async acceptRequest(e: Entry, ask: TaskRequestAsk, raw: unknown): Promise<void> {
+    const f = e.feature
+    if (f.phase === 'requirements' || f.phase === 'planning') throw new Error(`${f.title} has no saved plan yet. Accept once its plan is saved.`)
+    const from = this.features.get(ask.from.featureId)
+    if (!from || from.removed) throw new Error('The feature that asked for this task is gone. Decline it.')
+    const task = proposedTask(raw)
+    if ('error' in task) throw new Error(task.error)
+    const ordered = [...e.tasks].sort((a, b) => a.order - b.order)
+    const built = editTasks(e.tasks, [...ordered, task], { seq: seqOf(f, e.tasks) })
+    if (!built.ok) throw new Error(built.errors.join('\n'))
+    const fresh: Task = { ...built.tasks.at(-1)!, requestedBy: { featureId: from.feature.id, taskId: ask.from.taskId, title: from.feature.title } }
+    const ref = formatRef(f.id, fresh.id)
+    // The requester's task will wait on the new one: a place where this feature would wait on the requester deadlocks.
+    const world = this.world()
+    const requester = world.get(from.feature.id)
+    if (requester) {
+      world.set(from.feature.id, {
+        ...requester,
+        tasks: requester.tasks.map((t) => (t.id === ask.from.taskId && !t.dependsOn.includes(ref) ? { ...t, dependsOn: [...t.dependsOn, ref] } : t)),
+      })
+    }
+    const placed = placeRequested(world, f.id, e.tasks, fresh, from.feature.title)
+    if ('error' in placed) throw new Error(placed.error)
+    const trail = trailOf(this.messages.get([ask.messageId]))
+    const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true, tasks: placed.tasks, seq: built.seq }, { trail })
+    if (r.error !== undefined) throw new Error(r.error)
+    if (placed.reason !== undefined) console.info(`Sennit placed the task ${from.feature.title} asked of ${f.title}: ${placed.reason}`)
+    void this.post(from, { type: 'request_answered', requestId: ask.requestId, accepted: true, ref })
+  }
+
+  private async declineRequest(e: Entry, ask: TaskRequestAsk, note: string | undefined): Promise<void> {
+    const text = note?.trim() ?? ''
+    if (!text) throw new Error('Say why, so the other feature knows.')
+    const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: false })
+    if (r.error !== undefined) throw new Error(r.error)
+    const from = this.features.get(ask.from.featureId)
+    if (from) void this.post(from, { type: 'request_answered', requestId: ask.requestId, accepted: false, note: text })
+  }
+
+  /**
+   * Starts a new feature in the named project with the request as its starting text, then sends it the request, so
+   * its card is there once it has a plan. The requester's request now names that feature.
+   */
+  private async startRequestedFeature(e: Entry, ask: NewFeatureAsk, raw: unknown): Promise<void> {
+    const task = proposedTask(raw)
+    if ('error' in task) throw new Error(task.error)
+    const startText = `${e.feature.title} asked for this work: ${ask.why}\n\nProposed task: ${task.title}\nNow: ${task.now}\nWant: ${task.want}\nDone when: ${task.doneWhen}`
+    const created = await this.create(ask.projectId, task.title, startText)
+    const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true })
+    if (r.error !== undefined) throw new Error(r.error)
+    await this.apply(e, { type: 'request_target_created', requestId: ask.requestId, featureId: created.id })
+    const target = this.features.get(created.id)
+    if (target) this.deliverRequest(e, target, { requestId: ask.requestId, taskId: ask.taskId, task, why: ask.why })
+  }
+
+  /**
+   * A feature is gone: requests pending on it are declined (their tasks don't wait forever), and the cards it put on
+   * other features are withdrawn.
+   */
+  private releaseRequests(removed: Entry): void {
+    const id = removed.feature.id
+    for (const o of this.features.values()) {
+      if (o.removed || o === removed) continue
+      for (const t of o.tasks) {
+        for (const q of t.requested ?? []) {
+          if (q.state === 'pending' && q.featureId === id) {
+            void this.post(o, { type: 'request_answered', requestId: q.id, accepted: false, note: `${removed.feature.title} was deleted.` })
+          }
+        }
+      }
+      const askIds = (o.feature.asks ?? []).filter((k) => k.kind === 'task_request' && k.from.featureId === id).map((k) => k.id)
+      if (askIds.length > 0) void this.post(o, { type: 'asks_withdrawn', askIds })
+    }
   }
 
   private listFeatures(caller: Entry): ToolResult {
