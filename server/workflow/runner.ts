@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { cloneDir } from '../paths.ts'
+import { cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
-  ROLE_OF, pushPending, setupCommandFor, workflowGatesFor,
+  ROLE_OF, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
   type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
-  type WorkflowRole,
+  type TaskLink, type WorkflowRole,
 } from '../../shared/workflow.ts'
+import { checkExternal, dependentsOf, depStatesFor, sameRepo, type World } from './deps.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
 import { step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
@@ -80,6 +82,28 @@ function sessionTitle(f: Feature, kind: SessionKind, task?: Task): string {
   return task ? `${f.title} · task ${task.order} · ${kind}` : `${f.title} · ${kind}`
 }
 
+/** What other features see of this one: a change here is worth telling its dependents about. */
+const outline = (f: Feature, tasks: Task[]): string => JSON.stringify([f.phase, tasks.map((t) => [t.id, t.status])])
+
+/**
+ * What landing the feature's branch needs, from its tasks' links: one note per upstream branch (the newest commit,
+ * by task order, wins), in task order, with a second note when the upstream repo is a submodule here.
+ */
+export function landingNotes(tasks: Task[]): string[] {
+  const byBranch = new Map<string, TaskLink>()
+  for (const t of [...tasks].sort((a, b) => a.order - b.order)) for (const l of t.links ?? []) byBranch.set(l.upstreamBranch, l)
+  const out: string[] = []
+  for (const l of byBranch.values()) {
+    out.push(l.mode === 'stack'
+      ? `Contains ${l.upstreamBranch}; land after it.`
+      : `Uses ${l.upstreamTitle} work on ${l.upstreamBranch}, not in a release yet. Land ${l.upstreamTitle} first.`)
+    if (l.submodule !== undefined) {
+      out.push(`The submodule ${l.submodule} may point at ${l.commit.slice(0, 7)}, which is only in Sennit's clone and your project folder's ${l.upstreamBranch}.`)
+    }
+  }
+  return out
+}
+
 export class WorkflowRunner {
   private readonly deps: RunnerDeps
   private readonly git: GitOps
@@ -98,18 +122,19 @@ export class WorkflowRunner {
     this.store = new FeatureStore(deps.db)
   }
 
-  /** Reads the store and applies `restarted` to each feature: agent work comes back paused. */
+  /**
+   * Reads the store and applies `restarted` to each feature: agent work comes back paused. Every feature is in memory
+   * and has its `restarted` queued first, so a dependent sees the whole world and is restarted before any news of it.
+   * Then snapshots no task uses any more are deleted.
+   */
   static async load(deps: RunnerDeps): Promise<WorkflowRunner> {
     const r = new WorkflowRunner(deps)
-    for (const { feature, tasks } of await r.store.loadAll()) {
-      const e = newEntry(feature, tasks)
-      r.features.set(feature.id, e)
-      try {
-        await r.enqueue(e, () => r.apply(e, { type: 'restarted' }))
-      } catch (err) {
-        console.error(`Sennit could not restore feature ${feature.id}: ${errorText(err)}`)
-      }
-    }
+    const entries = (await r.store.loadAll()).map(({ feature, tasks }) => newEntry(feature, tasks))
+    for (const e of entries) r.features.set(e.feature.id, e)
+    await Promise.all(entries.map((e) => r.enqueue(e, () => r.apply(e, { type: 'restarted' })).catch((err) => {
+      console.error(`Sennit could not restore feature ${e.feature.id}: ${errorText(err)}`)
+    })))
+    await r.removeUnusedSnapshots()
     return r
   }
 
@@ -210,7 +235,7 @@ export class WorkflowRunner {
   async act(featureId: string, action: FeatureAction): Promise<FeatureView> {
     const e = this.must(featureId)
     if (action.type === 'set_tasks') {
-      await this.enqueue(e, () => this.setTasks(e, action.tasks))
+      await this.enqueue(e, () => this.setTasks(e, action.tasks, action.confirmRemove === true))
     } else {
       await this.enqueue(e, async () => {
         const r = await this.apply(e, { type: 'action', action })
@@ -254,6 +279,8 @@ export class WorkflowRunner {
     await e.reviewWrites
     await this.store.remove(e.feature)
     this.deps.broadcast({ type: 'feature.removed', featureId })
+    this.notifyDependents(featureId)
+    await this.removeUnusedSnapshots()
     if (cloneError !== undefined) {
       // With no successful push, the project folder never had the branch: don't promise it.
       const kept = e.feature.push?.pushed !== undefined
@@ -383,40 +410,108 @@ export class WorkflowRunner {
     // clone_ready brings the clone the first task starts in, so its HEAD is read there.
     const clone = event.type === 'clone_ready' ? event.clone : e.feature.clone
     // Neither a restart nor a settings change needs the clone's HEAD; a clone gone missing must not fail them.
-    const ctx = await this.ctx(e, event.type === 'restarted' || event.type === 'gates_changed' ? undefined : clone)
+    const ctx = await this.ctx(e, event.type === 'restarted' || event.type === 'gates_changed' ? undefined : clone, event)
     const r = step(before, event, ctx)
     if (JSON.stringify(r.state) !== JSON.stringify(before)) {
       await this.store.save(r.state.feature, r.state.tasks)
       e.feature = r.state.feature
       e.tasks = r.state.tasks
       this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+      if (outline(before.feature, before.tasks) !== outline(e.feature, e.tasks)) this.notifyDependents(e.feature.id)
     }
     if (!e.stopping) for (const effect of r.effects) this.runEffect(e, effect)
     return r
   }
 
-  /** Read inside the job: the time, the live gates and, once there is a clone, its HEAD and cleanliness. */
-  private async ctx(e: Entry, clone: CloneInfo | undefined): Promise<Ctx> {
-    const ctx: Ctx = { now: this.now(), gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId) }
+  /**
+   * Read inside the job: the time, the live gates, the feature's dependencies and dependents and, once there is a
+   * clone, its HEAD and cleanliness. A finished task's commits are searched for paths into Sennit's folders.
+   */
+  private async ctx(e: Entry, clone: CloneInfo | undefined, event: MachineEvent): Promise<Ctx> {
+    const world = this.world()
+    const ctx: Ctx = {
+      now: this.now(), gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
+      deps: depStatesFor(world, e.feature.id), dependents: dependentsOf(world, e.feature.id).map((d) => d.line),
+    }
     if (clone) {
       const [head, clean] = await Promise.all([this.git.head(clone.sessionCwd), this.git.isClean(clone.sessionCwd)])
       ctx.head = head
       ctx.clean = clean
+      const startHead = e.feature.live?.startHead
+      if (event.type === 'task_finished' && startHead !== undefined) {
+        const leak = await this.git.findPaths(clone.sessionCwd, startHead, 'HEAD', this.homeNeedles())
+        if (leak !== undefined) ctx.leak = leak
+      }
     }
     return ctx
   }
 
-  private async setTasks(e: Entry, edits: unknown): Promise<void> {
+  /** Sennit's folder in both slash styles: clones and snapshots live under it, so it covers every local link. */
+  private homeNeedles(): string[] {
+    const home = path.resolve(this.deps.home)
+    return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
+  }
+
+  private async setTasks(e: Entry, edits: unknown, confirmRemove: boolean): Promise<void> {
     const phase = e.feature.phase
     if (phase === 'planning') throw new Error('Wait for the planner to finish.')
     if (phase !== 'plan_review' && phase !== 'preparing' && phase !== 'running') throw new Error(`set_tasks isn't possible while the feature is ${phase}.`)
     const r = editTasks(e.tasks, edits, { seq: seqOf(e.feature, e.tasks) })
     if (!r.ok) throw new Error(r.errors.join('\n'))
+    const world = this.world()
+    const errors = checkExternal(world, e.feature.id, r.tasks)
+    if (errors.length > 0) throw new Error(errors.join('\n'))
+    const removed = e.tasks.filter((t) => !r.tasks.some((n) => n.id === t.id)).map((t) => t.id)
+    if (removed.length > 0 && !confirmRemove) {
+      const lines = dependentsOf(world, e.feature.id, removed).map((d) => d.line)
+      if (lines.length > 0) throw new Error(`${lines.join('; ')}. Confirm to remove them.`)
+    }
+    const before = outline(e.feature, e.tasks)
     const feature: Feature = { ...e.feature, tasksEdited: true, taskSeq: r.seq, updatedAt: this.now() }
     await this.store.save(feature, r.tasks)
     e.feature = feature
     e.tasks = r.tasks
     this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
+    if (outline(e.feature, e.tasks) !== before) this.notifyDependents(e.feature.id)
+  }
+
+  /** Every feature here, as the dependency checks see it. */
+  private world(): World {
+    const w: World = new Map()
+    for (const [id, e] of this.features) {
+      if (e.removed) continue
+      w.set(id, { feature: e.feature, tasks: e.tasks, projectTitle: this.deps.projects.get(e.feature.projectId)?.name ?? '' })
+    }
+    return w
+  }
+
+  /** Tells each feature with a task depending on `featureId` that it changed (or is gone). */
+  private notifyDependents(featureId: string): void {
+    const ids = new Set(dependentsOf(this.world(), featureId).map((d) => d.featureId))
+    for (const id of ids) {
+      const d = this.features.get(id)
+      if (d && id !== featureId) void this.post(d, { type: 'dependencies_changed' })
+    }
+  }
+
+  /** Deletes folders under `<home>/snapshots/` that no task's link names. Errors are logged, never thrown. */
+  private async removeUnusedSnapshots(): Promise<void> {
+    const root = path.join(this.deps.home, 'snapshots')
+    const used: string[] = []
+    for (const e of this.features.values()) for (const t of e.tasks) for (const l of t.links ?? []) if (l.path) used.push(l.path)
+    const list = (dir: string) => fs.readdir(dir, { withFileTypes: true }).then((d) => d.filter((x) => x.isDirectory()).map((x) => x.name), () => [] as string[])
+    for (const featureDir of await list(root)) {
+      for (const commit of await list(path.join(root, featureDir))) {
+        const dir = path.join(root, featureDir, commit)
+        if (used.some((p) => samePath(p, dir))) continue
+        try {
+          await this.git.removeSnapshot(dir)
+        } catch (err) {
+          console.error(`Sennit could not remove the unused snapshot ${dir}: ${errorText(err)}`)
+        }
+      }
+      await fs.rmdir(path.join(root, featureDir)).catch(() => {}) // only when it is empty
+    }
   }
 
   // ---- effects: started after the job's state is saved; they report back by posting events ----
@@ -436,6 +531,9 @@ export class WorkflowRunner {
         return
       case 'prepare':
         this.track(e, this.prepare(e, feature))
+        return
+      case 'link':
+        this.track(e, this.link(e, feature, tasks, effect.taskId))
         return
       case 'run_setup':
         this.runSetup(e, feature)
@@ -562,6 +660,59 @@ export class WorkflowRunner {
   }
 
   /**
+   * Brings the work of each task the task depends on in other features into this clone, at the upstream's approved
+   * commit: merged onto this branch when both are one repo, else checked out read-only as a snapshot. Safe to run
+   * again after a restart: a merged commit is not merged twice and an existing snapshot is reused.
+   */
+  private async link(e: Entry, f: Feature, tasks: Task[], taskId: string): Promise<void> {
+    let event: MachineEvent
+    try {
+      const task = tasks.find((t) => t.id === taskId)
+      if (!task) throw new Error(`Unknown task ${taskId}.`)
+      const clone = f.clone
+      if (!clone) throw new Error('The feature has no clone yet.')
+      const gitRoot = this.deps.projects.get(f.projectId)?.gitRoot
+      if (!gitRoot) throw new Error("Sennit can't find this feature's project.")
+      const here = { gitRoot, url: await this.git.remoteUrl(gitRoot) }
+      const links: TaskLink[] = []
+      let conflict: string | undefined
+      for (const ref of task.dependsOn.filter(isExternalRef)) {
+        const p = parseRef(ref)
+        const up = p && this.features.get(p.featureId)
+        if (!p || !up || up.removed) throw new Error(`Sennit no longer has the feature ${ref} names.`)
+        const commit = up.feature.push?.target ?? up.tasks.find((t) => t.id === p.taskId)?.endCommit
+        if (commit === undefined) throw new Error(`${up.feature.title} has no approved commit for ${ref}.`)
+        const upClone = up.feature.clone
+        if (!upClone) throw new Error(`${up.feature.title} has no clone.`)
+        const upRoot = this.deps.projects.get(up.feature.projectId)?.gitRoot
+        if (!upRoot) throw new Error(`Sennit can't find the project of ${up.feature.title}.`)
+        const there = { gitRoot: upRoot, url: await this.git.remoteUrl(upRoot) }
+        const base = { ref, commit, upstreamTitle: up.feature.title, upstreamBranch: upClone.branch }
+        if (sameRepo(here, there)) {
+          const r = await this.git.stackMerge({
+            clonePath: clone.path, source: upClone.path, commit, message: `Merge ${upClone.branch} (${commit.slice(0, 7)}) for ${task.title}`,
+          })
+          if (!r.ok) {
+            conflict = `Merging ${upClone.branch} conflicts in: ${r.files.join(', ')}. Resolve it in ${clone.path} and Retry, or remove the dependency.`
+            break
+          }
+          links.push({ ...base, mode: 'stack' })
+        } else {
+          const dir = await this.git.snapshot({ source: upClone.path, commit, dir: snapshotDir(this.deps.home, up.feature.id, commit) })
+          const submodule = there.url !== undefined ? await this.git.submodulePathFor(clone.path, there.url) : undefined
+          links.push({ ...base, mode: 'snapshot', path: dir, ...(submodule !== undefined ? { submodule } : {}) })
+        }
+      }
+      event = conflict !== undefined
+        ? { type: 'upstream_linked', taskId, ok: false, reason: 'stack_conflict', detail: conflict }
+        : { type: 'upstream_linked', taskId, ok: true, links }
+    } catch (err) {
+      event = { type: 'upstream_linked', taskId, ok: false, reason: 'link_failed', detail: errorText(err) }
+    }
+    return this.post(e, event, { landing: true })
+  }
+
+  /**
    * Copies the included files into a clone this prepare just made. On failure it deletes that clone (its branch was
    * never pushed, so the checkout has nothing to undo), so Retry starts clean, and throws naming the copy failure.
    */
@@ -647,7 +798,8 @@ export class WorkflowRunner {
       }
       case 'save_tasks': {
         const v = validatePlan(call.tasks, { seq: seqOf(e.feature, e.tasks) })
-        if (!v.ok) return { ok: false, error: `Sennit could not save these tasks:\n- ${v.errors.join('\n- ')}` }
+        const errors = v.ok ? checkExternal(this.world(), e.feature.id, v.tasks) : v.errors
+        if (!v.ok || errors.length > 0) return { ok: false, error: `Sennit could not save these tasks:\n- ${errors.join('\n- ')}` }
         event = { type: 'tasks_saved', sessionId, tasks: v.tasks, seq: v.seq }
         break
       }
@@ -668,7 +820,7 @@ export class WorkflowRunner {
     return {
       ...structuredClone(e.feature), tasks: structuredClone(e.tasks),
       gates: workflowGatesFor(this.deps.settings().workflow, e.feature.projectId),
-      landing: [],
+      landing: landingNotes(e.tasks),
     }
   }
 

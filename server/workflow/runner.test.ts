@@ -5,16 +5,16 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
-import { featureAttention, type FeatureView } from '../../shared/workflow.ts'
-import { featureDir } from '../paths.ts'
+import { featureAttention, type FeatureView, type Task, type TaskLink } from '../../shared/workflow.ts'
+import { featureDir, snapshotDir } from '../paths.ts'
 import type { Db } from '../db/db.ts'
 import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
-import { FINISHED_REPLY, RESUME_TEXT } from './machine.ts'
+import { FINISHED_REPLY, LINK_LEAK, RESUME_TEXT } from './machine.ts'
 import { FeatureStore } from './store.ts'
-import { WorkflowRunner, type WorkflowSessions } from './runner.ts'
+import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
 const run = promisify(execFile)
 const commitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q']
@@ -66,9 +66,13 @@ class FakeSessions implements WorkflowSessions {
 }
 
 let repo: string
+let repo2: string
 let home: string
 let db: Db
 let project: ProjectInfo
+let project2: ProjectInfo
+/** Projects `projects.get` resolves besides `project` and `project2`; a test may add more. */
+let moreProjects: ProjectInfo[]
 let settings: Settings
 let fake: FakeSessions
 let events: ServerEvent[]
@@ -80,7 +84,7 @@ function depsWith(gitOps: GitOps = git) {
   return {
     home,
     db,
-    projects: { get: (id: string) => (id === project.id ? project : undefined) },
+    projects: { get: (id: string) => [project, project2, ...moreProjects].find((p) => p.id === id) },
     settings: () => settings,
     sessions: fake,
     broadcast: (e: ServerEvent) => { events.push(e) },
@@ -93,16 +97,24 @@ async function load(gitOps?: GitOps): Promise<WorkflowRunner> {
   return r
 }
 
+async function newRepo(prefix: string): Promise<string> {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
+  await run('git', ['init', '-q', '-b', 'main'], { cwd: dir })
+  await run('git', ['config', 'core.autocrlf', 'false'], { cwd: dir })
+  await fs.writeFile(path.join(dir, 'readme.txt'), 'hi\n')
+  await fs.writeFile(path.join(dir, '.gitignore'), '*.env\n')
+  await run('git', ['add', '.'], { cwd: dir })
+  await run('git', [...commitArgs, '-m', 'init'], { cwd: dir })
+  return dir
+}
+
 beforeEach(async () => {
-  repo = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-runner-repo-')))
+  repo = await newRepo('sennit-runner-repo-')
+  repo2 = await newRepo('sennit-runner-repo2-')
   home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-runner-home-')))
-  await run('git', ['init', '-q', '-b', 'main'], { cwd: repo })
-  await run('git', ['config', 'core.autocrlf', 'false'], { cwd: repo })
-  await fs.writeFile(path.join(repo, 'readme.txt'), 'hi\n')
-  await fs.writeFile(path.join(repo, '.gitignore'), '*.env\n')
-  await run('git', ['add', '.'], { cwd: repo })
-  await run('git', [...commitArgs, '-m', 'init'], { cwd: repo })
   project = { id: 'p1', name: 'repo', path: repo, gitRoot: repo, branch: 'main' }
+  project2 = { id: 'p2', name: 'repo2', path: repo2, gitRoot: repo2, branch: 'main' }
+  moreProjects = []
   settings = defaultSettings()
   db = openTestDb()
   fake = new FakeSessions()
@@ -116,6 +128,7 @@ afterEach(async () => {
   db.close()
   await fs.rm(home, { recursive: true, force: true })
   await fs.rm(repo, { recursive: true, force: true })
+  await fs.rm(repo2, { recursive: true, force: true })
 })
 
 function metaOf(id: string): SessionMeta {
@@ -1024,5 +1037,249 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(await again.unpushed('legacy')).toBe(0)
     expect(await again.remove('legacy', { removeClone: true })).toEqual({})
     expect(await exists(worktreePath)).toBe(true)
+  })
+})
+
+/** Creates a feature in `projectId` and runs it to plan review with `tasks`. */
+async function plannedFeature(projectId: string, title: string, tasks: unknown[]): Promise<FeatureView> {
+  const f = await runner.create(projectId, title, 'x')
+  expect(await tool(f.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+  await runner.act(f.id, { type: 'plan_it' })
+  const planner = await waitFor(() => view(f.id).live?.sessionId, `the planner of ${title}`)
+  expect(await tool(planner, 'save_tasks', { tasks })).toMatchObject({ ok: true })
+  return view(f.id)
+}
+/** The live session of `kind` in the feature, once it has started. */
+const liveOf = (featureId: string, kind = 'implementer', r: WorkflowRunner = runner) =>
+  waitFor(() => {
+    const live = view(featureId, r).live
+    return live?.kind === kind && live.sessionId
+  }, `the ${kind} of ${featureId}`)
+const createdFor = (featureId: string, kind: string) =>
+  fake.created.filter((c) => c.workflow?.featureId === featureId && c.workflow.kind === kind)
+/** Up (p1, tasks a and b) runs to its first implementer; Down (in `downProject`) depends on Up's task 1 and is started, blocked. */
+async function upAndDown(downProject: string, downTasks: unknown[] = []) {
+  const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
+  await runner.act(up.id, { type: 'start' })
+  const upImpl = await liveOf(up.id)
+  const down = await plannedFeature(downProject, 'Down', [...downTasks, { ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+  await runner.act(down.id, { type: 'start' })
+  if (downTasks.length === 0) await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+  return { up: view(up.id), down: view(down.id), upImpl }
+}
+/** Commits `file` with `text` in the feature's clone and has `sessionId` finish its task. */
+async function finishWith(featureId: string, sessionId: string, file: string, text: string): Promise<void> {
+  const cwd = view(featureId).clone!.sessionCwd
+  await fs.writeFile(path.join(cwd, file), text)
+  await run('git', ['add', file], { cwd })
+  await run('git', [...commitArgs, '-m', `add ${file}`], { cwd })
+  expect(await tool(sessionId, 'finish_task', { summary: `did ${file}` })).toEqual({ ok: true, text: FINISHED_REPLY })
+}
+/** A merge in a clone needs an identity: clones copy the checkout's. */
+async function setIdentity(dir: string) {
+  await run('git', ['config', 'user.name', 't'], { cwd: dir })
+  await run('git', ['config', 'user.email', 't@example.invalid'], { cwd: dir })
+}
+const headOf = async (dir: string) => (await run('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim()
+
+describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, () => {
+  const offReview = () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+  }
+
+  it('a feature in another project waits on an upstream task, then runs on a snapshot of it', async () => {
+    offReview()
+    const { up, down, upImpl } = await upAndDown('p2')
+    expect(down.tasks[0].status).toBe('blocked')
+    expect(createdFor(down.id, 'implementer')).toHaveLength(0)
+    const end = await finishTask(up.id, upImpl, 'a.txt')
+    await liveOf(down.id)
+    expect(createdFor(down.id, 'implementer')).toHaveLength(1)
+    const v = view(down.id)
+    expect(v.tasks[0].status).toBe('implementing')
+    const link = v.tasks[0].links![0]
+    expect(link).toMatchObject({ ref: `${up.id}/t1`, mode: 'snapshot', commit: end, upstreamTitle: 'Up', upstreamBranch: 'sennit/up' })
+    expect(link.path).toBe(snapshotDir(home, up.id, end))
+    expect(path.relative(path.join(home, 'snapshots', up.id), link.path!).startsWith('..')).toBe(false)
+    // A snapshot is a plain clone: its line endings follow the git settings it finds, not the checkout's.
+    expect(await fs.readFile(path.join(link.path!, 'a.txt'), 'utf8')).toMatch(/^a\.txt\r?\n$/)
+    expect(v.landing).toEqual(['Uses Up work on sennit/up, not in a release yet. Land Up first.'])
+  })
+
+  it('a dependency in the same repo stacks the upstream work into the clone', async () => {
+    offReview()
+    await setIdentity(repo)
+    const { up, down, upImpl } = await upAndDown('p1')
+    const end = await finishTask(up.id, upImpl, 'a.txt')
+    await liveOf(down.id)
+    const clone = view(down.id).clone!
+    expect(await fs.readFile(path.join(clone.sessionCwd, 'a.txt'), 'utf8')).toBe('a.txt\n')
+    const head = await headOf(clone.sessionCwd)
+    const parents = (await run('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { cwd: clone.sessionCwd })).stdout.trim().split(' ')
+    expect(parents).toHaveLength(3)
+    expect(parents[2]).toBe(end)
+    const t = view(down.id).tasks[0]
+    expect(t.startCommit).toBe(head)
+    expect(t.links).toEqual([{ ref: `${up.id}/t1`, mode: 'stack', commit: end, upstreamTitle: 'Up', upstreamBranch: 'sennit/up' }])
+    expect(view(down.id).landing).toEqual(['Contains sennit/up; land after it.'])
+  })
+
+  it('two projects whose repos share an origin stack too', async () => {
+    offReview()
+    await setIdentity(repo)
+    const repo3 = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-runner-repo3-')))
+    cleanups.push(() => fs.rm(repo3, { recursive: true, force: true }))
+    await run('git', ['clone', '-q', repo, repo3])
+    await setIdentity(repo3)
+    await run('git', ['remote', 'add', 'origin', 'https://example.com/team/app.git'], { cwd: repo })
+    await run('git', ['remote', 'set-url', 'origin', 'git@example.com:team/app.git'], { cwd: repo3 })
+    moreProjects.push({ id: 'p3', name: 'repo3', path: repo3, gitRoot: repo3, branch: 'main' })
+    const { up, down, upImpl } = await upAndDown('p3')
+    await finishTask(up.id, upImpl, 'a.txt')
+    await liveOf(down.id)
+    expect(view(down.id).tasks[0].links![0].mode).toBe('stack')
+    expect(await exists(path.join(view(down.id).clone!.sessionCwd, 'a.txt'))).toBe(true)
+  })
+
+  it('a merge conflict needs you with the files named', async () => {
+    offReview()
+    await setIdentity(repo)
+    const { up, down, upImpl } = await upAndDown('p1', [planned('first')])
+    const downImpl = await liveOf(down.id)
+    await finishWith(down.id, downImpl, 'x.txt', 'down\n')
+    await waitFor(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
+    await finishWith(up.id, upImpl, 'x.txt', 'up\n')
+    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
+    expect(t.needsYou).toEqual({
+      reason: 'stack_conflict', retry: 'link',
+      detail: `Merging sennit/up conflicts in: x.txt. Resolve it in ${view(down.id).clone!.path} and Retry, or remove the dependency.`,
+    })
+    expect(view(down.id).linking).toBeUndefined()
+  })
+
+  it('deleting the upstream feature sends a blocked dependent to needs you (Review Focus 1)', async () => {
+    const { up, down } = await upAndDown('p2')
+    await runner.remove(up.id, { removeClone: true })
+    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
+    expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: `${up.id} was deleted`, retry: 'link' })
+  })
+
+  it('after a restart a blocked dependent is paused; Resume starts it once the upstream task is approved (Review Focus 2)', async () => {
+    const { up, down } = await upAndDown('p2')
+    const upClone = up.clone!
+    await commitIn(upClone.sessionCwd, 'a.txt')
+    const end = await headOf(upClone.sessionCwd)
+    await runner.shutdown()
+    const { tasks, gates: _g, landing: _l, ...feature } = view(up.id)
+    tasks[0] = { ...tasks[0], status: 'approved', endCommit: end }
+    await new FeatureStore(db).save({ ...feature, push: { target: end } }, tasks)
+    const again = await load()
+    const d = view(down.id, again)
+    expect(d.paused).toBeDefined()
+    expect(d.tasks[0].status).toBe('blocked')
+    expect(createdFor(down.id, 'implementer')).toHaveLength(0)
+    await again.act(down.id, { type: 'resume' })
+    await liveOf(down.id, 'implementer', again)
+    expect(createdFor(down.id, 'implementer')).toHaveLength(1)
+    expect(view(down.id, again).tasks[0].links![0]).toMatchObject({ mode: 'snapshot', commit: end })
+  })
+
+  it('refuses a plan that names a feature without a saved plan, or a deadlock', async () => {
+    const early = await runner.create('p1', 'Early', 'x')
+    const down = await runner.create('p2', 'Down', 'x')
+    await tool(down.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })
+    await runner.act(down.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(down.id).live?.sessionId, 'the planner')
+    expect(await tool(planner, 'save_tasks', { tasks: [{ ...planned('c'), dependsOn: [`${early.id}/t1`] }] })).toEqual({
+      ok: false,
+      error: 'Sennit could not save these tasks:\n- Early has no saved plan yet; request a task from it later, or add the dependency once it has one.',
+    })
+
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const other = await plannedFeature('p2', 'Other', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    const t1 = up.tasks[0]
+    await expect(runner.act(up.id, {
+      type: 'set_tasks', tasks: [{ id: 't1', title: t1.title, now: t1.now, want: t1.want, doneWhen: t1.doneWhen, dependsOn: [`${other.id}/t1`] }],
+    })).rejects.toThrow('These tasks would wait on each other forever: Up · task 1 → Other · task 1 → Up · task 1.')
+    expect(view(up.id).tasks[0].dependsOn).toEqual([])
+  })
+
+  it('refuses an edit that removes a task another feature depends on, unless confirmed (Review Focus 4)', async () => {
+    const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
+    const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(down.id, { type: 'start' })
+    await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+    const t2 = up.tasks[1]
+    const keep = [{ id: 't2', title: t2.title, now: t2.now, want: t2.want, doneWhen: t2.doneWhen }]
+    await expect(runner.act(up.id, { type: 'set_tasks', tasks: keep }))
+      .rejects.toThrow('Down · task 1 depends on "Task a". Confirm to remove them.')
+    expect(view(up.id).tasks).toHaveLength(2)
+    await runner.act(up.id, { type: 'set_tasks', tasks: keep, confirmRemove: true })
+    expect(view(up.id).tasks.map((t) => t.id)).toEqual(['t2'])
+    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
+    expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: 'Up no longer has that task' })
+  })
+
+  it('with dependencyStart ask, a met dependency waits for Start', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'ask' }
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    await waitFor(() => featureAttention(view(down.id))?.kind === 'start_ready', 'start ready')
+    expect(featureAttention(view(down.id))).toEqual({ kind: 'start_ready', taskId: 't1' })
+    expect(createdFor(down.id, 'implementer')).toHaveLength(0)
+    await runner.act(down.id, { type: 'start_task', taskId: 't1' })
+    await liveOf(down.id)
+    expect(createdFor(down.id, 'implementer')).toHaveLength(1)
+  })
+
+  it('removes snapshots no task uses any more', async () => {
+    const orphan = path.join(home, 'snapshots', 'x', 'y')
+    const used = path.join(home, 'snapshots', 'u', 'v')
+    for (const dir of [orphan, used]) {
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, 'f.txt'), 'f')
+    }
+    const now = '2026-12-08T00:00:00Z'
+    const feature = {
+      id: 'stored', projectId: 'p1', title: 'Stored', slug: 'stored', createdAt: now, updatedAt: now,
+      phase: 'plan_review' as const, specVersion: 1, tasksEdited: false, planningSessionIds: [],
+    }
+    const task = {
+      id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: ['u/t1'], status: 'waiting' as const,
+      pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [],
+      links: [{ ref: 'u/t1', mode: 'snapshot' as const, commit: 'v', upstreamTitle: 'U', upstreamBranch: 'sennit/u', path: used }],
+    }
+    const store = new FeatureStore(db)
+    await store.create(feature, '')
+    await store.save(feature, [task])
+    await load()
+    expect(await exists(orphan)).toBe(false)
+    expect(await exists(used)).toBe(true)
+  })
+
+  it('a task whose commits name a path into Sennit\'s folders is asked to take it out', async () => {
+    const { f, clone } = await toImplementer()
+    await fs.writeFile(path.join(clone.sessionCwd, 'link.txt'), path.join(home, 'snapshots', 'x'))
+    await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+    await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
+    expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: LINK_LEAK(path.resolve(home)) })
+    expect(view(f.id).tasks[0].status).toBe('implementing')
+  })
+})
+
+describe('landingNotes', () => {
+  const link = (o: Partial<TaskLink>): TaskLink => ({ ref: 'u/t1', mode: 'stack', commit: 'aaaaaaaaaa', upstreamTitle: 'Up', upstreamBranch: 'sennit/up', ...o })
+  const task = (order: number, links: TaskLink[]) => ({ order, links }) as Task
+
+  it('gives one line per upstream branch, the newest commit winning, in task order', () => {
+    expect(landingNotes([
+      task(2, [link({ commit: 'bbbbbbbbbb', mode: 'snapshot', submodule: 'vendor/up' }), link({ upstreamBranch: 'sennit/other', upstreamTitle: 'Other' })]),
+      task(1, [link({})]),
+    ])).toEqual([
+      'Uses Up work on sennit/up, not in a release yet. Land Up first.',
+      "The submodule vendor/up may point at bbbbbbb, which is only in Sennit's clone and your project folder's sennit/up.",
+      'Contains sennit/other; land after it.',
+    ])
+    expect(landingNotes([task(1, [])])).toEqual([])
   })
 })
