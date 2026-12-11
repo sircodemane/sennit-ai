@@ -690,16 +690,18 @@ export class WorkflowRunner {
     return [...files]
   }
 
-  /** The project's git root and remote URL (read once per project), or undefined without a git project. */
+  /** The project's git root and remote URL (read once per project; a failed read is tried again next time), or undefined without a git project. */
   private async repoOf(projectId: string): Promise<Repo | undefined> {
     const gitRoot = this.deps.projects.get(projectId)?.gitRoot
     if (!gitRoot) return undefined
     let url = this.remotes.get(projectId)
     if (!url) {
-      url = this.git.remoteUrl(gitRoot).catch((err) => {
+      const read: Promise<string | undefined> = this.git.remoteUrl(gitRoot).catch((err) => {
         console.error(`Sennit could not read the remote of project ${projectId}: ${errorText(err)}`)
+        if (this.remotes.get(projectId) === read) this.remotes.delete(projectId)
         return undefined
       })
+      url = read
       this.remotes.set(projectId, url)
     }
     const u = await url

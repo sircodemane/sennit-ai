@@ -1578,6 +1578,35 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     expect(prompt).toContain('## Other work in this repo')
     expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
   })
+
+  it("a remote that git failed to read once is read again: two clones of one remote are one repo", async () => {
+    let failNext = false
+    const ops: GitOps = {
+      ...git,
+      async remoteUrl() {
+        if (failNext) {
+          failNext = false
+          throw new Error('git is busy')
+        }
+        return 'https://example.invalid/one.git'
+      },
+    }
+    await runner.shutdown()
+    runner = await load(ops)
+    const a = await plannedFeature('p1', 'A', [{ ...planned('a'), areas: ['src/export.ts'] }])
+    await runner.act(a.id, { type: 'start' })
+    await liveOf(a.id)
+    const b = await runner.create('p2', 'B', 'x')
+    expect(await tool(b.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    failNext = true
+    await runner.act(b.id, { type: 'plan_it' })
+    const first = await liveOf(b.id, 'planning')
+    expect(failNext).toBe(false)
+    expect(createdFor(b.id, 'planning')[0].prompt).not.toContain('## Other work in this repo')
+    await runner.act(b.id, { type: 'replan' })
+    await waitFor(() => { const s = view(b.id).live?.sessionId; return s !== first && s }, 'a new planner of B')
+    expect(createdFor(b.id, 'planning')[1].prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
+  })
 })
 
 describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
