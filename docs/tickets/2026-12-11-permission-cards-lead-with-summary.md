@@ -1,8 +1,9 @@
 ---
 title: Permission and gate cards lead with Claude's description and keep the command short until you ask for it
 type: qol
-status: open
+status: done
 found: 2026-12-11, the user: in the needs-you inbox a single command can take up the whole height of the screen and more
+closed: 2026-12-11, both layouts lead with "Claude says <description>", cut the command to two lines (one inline) behind one "Show full command" expander, and put Deny and "Add a note" on the button row
 ---
 
 ## Now

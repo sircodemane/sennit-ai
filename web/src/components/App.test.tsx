@@ -173,6 +173,7 @@ describe('App with the subagent panel open in the middle range', () => {
     useSennit.setState({ sessions: { s1: summary() }, selectedSessionId: 's1', events: { s1: envelopes }, decisions: [decision('d1')] })
     render(<App />)
     const note = () => needsYou().querySelector<HTMLInputElement>('input[aria-label="Note for Claude (optional)"]')!
+    await userEvent.click(within(needsYou()).getByRole('button', { name: 'Add a note' }))
     await userEvent.type(note(), 'half typed')
     act(() => useSennit.setState({ agentPanel: { sessionId: 's1' } }))
     expect(needsYou().hidden).toBe(true)

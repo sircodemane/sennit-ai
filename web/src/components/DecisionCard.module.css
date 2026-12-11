@@ -70,9 +70,48 @@
   max-height: 320px;
   overflow: auto;
 }
+/* The command cut to two lines; the full text is behind "Show full command". */
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
 .note {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* Claude's description of its command: the headline, kept to two lines so the command stays on the card. */
+.said {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-weight: 650;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.saidBy {
+  margin-right: var(--space-1);
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+/* The tool and its command in the inbox: the name beside the code block. */
+.whatStacked {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.whatStacked .code {
+  flex: 1;
+  min-width: 0;
 }
 
 /* The one-row layout for permission and gate requests. */

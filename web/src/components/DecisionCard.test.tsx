@@ -62,6 +62,7 @@ describe('DecisionCard', () => {
 
   it('Deny posts the note', async () => {
     open(decision({}))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a note' }))
     await userEvent.type(screen.getByLabelText('Note for Claude (optional)'), 'no thanks')
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'no thanks' })
@@ -136,18 +137,18 @@ describe('DecisionCard', () => {
 
   describe('F4: what is being approved', () => {
     const fullInput = async () => {
-      await userEvent.click(screen.getByRole('button', { name: 'Show full input' }))
+      await userEvent.click(screen.getByRole('button', { name: /^Show full (input|command)/ }))
       return screen.queryAllByTestId('raw-input').map((p) => p.textContent)
     }
     const longCommand = `git push origin ${'x'.repeat(200)} \\\n  && rm -rf /tmp/build\n  && echo done`
 
-    it('permission: the full command, verbatim with its line breaks, plus the other fields', async () => {
-      open(decision({ input: { command: longCommand, description: 'Push it' } }))
+    it('permission: the full command, verbatim with its line breaks, plus the other fields but not the headline description', async () => {
+      open(decision({ input: { command: longCommand, description: 'Push it', timeout: 60000 } }))
       expect(screen.queryByTestId('raw-input')).toBeNull()
       const [command, rest] = await fullInput()
       expect(command).toBe(longCommand)
-      expect(JSON.parse(rest!)).toEqual({ description: 'Push it' })
-      await userEvent.click(screen.getByRole('button', { name: 'Hide full input' }))
+      expect(JSON.parse(rest!)).toEqual({ timeout: 60000 })
+      await userEvent.click(screen.getByRole('button', { name: 'Hide full command' }))
       expect(screen.queryByTestId('raw-input')).toBeNull()
     })
 
@@ -341,6 +342,76 @@ describe('card header and inline copy', () => {
     cleanup()
     open(decision({ kind: 'question', toolName: 'AskUserQuestion', input: questionInput }))
     expect(screen.getByRole('button', { name: 'Send answer' }).getAttribute('data-variant')).toBe('primary')
+  })
+})
+
+describe('permission cards lead with the description and a short command', () => {
+  const heredoc = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n')
+  const preview = () => screen.getByTestId('command-preview').textContent ?? ''
+  const showsExactlyOnce = (text: string) =>
+    expect([...document.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent === text)).toHaveLength(1)
+
+  for (const compact of [false, true]) {
+    const layout = compact ? 'inline' : 'inbox'
+
+    it(`${layout}: Claude's description is the headline, labelled as Claude's, above the command`, () => {
+      open(decision({ input: { command: 'npm test -w web', description: 'Run the web tests' } }), compact)
+      const said = screen.getByTestId('claude-description')
+      expect(said.textContent).toBe('Claude says Run the web tests')
+      expect(said.compareDocumentPosition(screen.getByTestId('command-preview')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it(`${layout}: a long command shows ${compact ? 'one line' : 'two lines'} until expanded, then the whole of it once`, async () => {
+      open(decision({ input: { command: heredoc, description: 'Write the file' } }), compact)
+      expect(preview().split('\n').length).toBeLessThanOrEqual(compact ? 1 : 2)
+      expect(preview()).toContain('line 1')
+      expect(preview()).not.toContain('line 3')
+      expect(document.body.textContent).not.toContain('line 40')
+      await userEvent.click(screen.getByRole('button', { name: 'Show full command (40 lines)' }))
+      expect(screen.queryByTestId('command-preview')).toBeNull()
+      showsExactlyOnce(heredoc)
+      expect(screen.getAllByText('Write the file')).toHaveLength(1)
+      await userEvent.click(screen.getByRole('button', { name: 'Hide full command' }))
+      expect(screen.getByTestId('command-preview')).toBeTruthy()
+    })
+
+    it(`${layout}: a long single-line command offers the full command too`, async () => {
+      const long = `echo ${'x'.repeat(400)}`
+      open(decision({ input: { command: long } }), compact)
+      await userEvent.click(screen.getByRole('button', { name: 'Show full command' }))
+      showsExactlyOnce(long)
+    })
+
+    it(`${layout}: without a description the command leads`, () => {
+      open(decision({ input: { command: 'npm test' } }), compact)
+      expect(screen.queryByTestId('claude-description')).toBeNull()
+      expect(preview()).toBe('npm test')
+      expect(screen.queryByText(/Allow Bash\?/)).toBeNull()
+    })
+  }
+
+  it('inbox: Deny sits on the row with Allow once, and the note opens on request', async () => {
+    open(decision({}))
+    const allow = screen.getByRole('button', { name: 'Allow once' })
+    expect(allow.parentElement).toBe(screen.getByRole('button', { name: 'Deny' }).parentElement)
+    expect(screen.queryByLabelText('Note for Claude (optional)')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Add a note' }))
+    await userEvent.type(screen.getByLabelText('Note for Claude (optional)'), 'no thanks')
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(mockPost).toHaveBeenLastCalledWith(ANSWER, { kind: 'deny', message: 'no thanks' })
+  })
+
+  it('inbox gate: no heading that repeats the gate line', () => {
+    open(decision({ kind: 'gate', gateRule: { id: 'r', tool: 'shell', pattern: 'git push', action: 'ask' }, input: { command: 'git push' } }))
+    expect(screen.getByText('Your gate: shell git push')).toBeTruthy()
+    expect(screen.queryByText(/Ask before/)).toBeNull()
+  })
+
+  it('a non-shell tool keeps its path as the summary and has no description headline', () => {
+    open(decision({ toolName: 'Edit', input: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b', description: 'x' } }))
+    expect(preview()).toBe('src/a.ts')
+    expect(screen.queryByTestId('claude-description')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show full input' })).toBeTruthy()
   })
 })
 
