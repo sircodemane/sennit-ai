@@ -81,4 +81,20 @@ describe('message tools', () => {
     expect(r).toMatchObject({ ok: true, call: { report: { taskEdits: [{ id: 't2', now: 'x' }] } } })
     if (r.ok && r.call.tool === 'report_assessment') expect('want' in r.call.report.taskEdits[0]!).toBe(false)
   })
+  it('refuses sizing one message twice', () => {
+    const requests = [{ messageId: 3, size: 'small', note: 'n' }, { messageId: 3, size: 'changes_plan', note: 'm' }]
+    expect(parseToolCall('assessor', 'report_assessment', { result: 'absorbed', requests })).toEqual({ ok: false, error: 'Size message 3 once.' })
+  })
+  it('caps the areas and dependsOn lists', () => {
+    const many = Array.from({ length: 51 }, (_, i) => `a${i}`)
+    const long = ['x'.repeat(501)]
+    expect(parseToolCall('implementer', 'request_task', { featureId: 'f', task: { ...task, areas: many }, why: 'w' })).toMatchObject({ ok: false })
+    expect(parseToolCall('implementer', 'request_task', { featureId: 'f', task: { ...task, areas: long }, why: 'w' })).toMatchObject({ ok: false })
+    expect(parseToolCall('implementer', 'request_task', { featureId: 'f', task: { ...task, areas: many.slice(0, 50) }, why: 'w' })).toMatchObject({ ok: true })
+    for (const k of ['areas', 'dependsOn']) {
+      for (const v of [many, long]) {
+        expect(parseToolCall('assessor', 'report_assessment', { result: 'absorbed', calls: [{ text: 'c' }], taskEdits: [{ id: 't2', [k]: v }] })).toMatchObject({ ok: false })
+      }
+    }
+  })
 })

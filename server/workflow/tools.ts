@@ -9,6 +9,9 @@ const MAX_ID_CHARS = 200
 const MAX_TITLE_CHARS = 200
 const MAX_TASK_TEXT_CHARS = 4_000
 const MAX_CALL_CHARS = 300
+/** A task's areas and dependsOn lists: how many entries, and how long each may be. */
+const MAX_LIST_ITEMS = 50
+const MAX_LIST_ITEM_CHARS = 500
 
 export const ROLE_TOOLS: Record<WorkflowRole, readonly string[]> = {
   requirements: ['save_spec', 'list_features', 'read_feature'],
@@ -303,13 +306,23 @@ export function proposedTask(raw: unknown): ProposedTask | { error: string } {
     if (raw.testFirst.trim()) out.testFirst = raw.testFirst
   }
   if (raw.areas !== undefined) {
-    if (!Array.isArray(raw.areas) || raw.areas.some((a) => typeof a !== 'string')) return { error: 'task areas must be a list of strings.' }
-    out.areas = raw.areas as string[]
+    if (!stringList(raw.areas)) return { error: 'task areas must be a list of strings.' }
+    const over = listLimit(raw.areas)
+    if (over) return { error: `task areas ${over}` }
+    out.areas = raw.areas
   }
   return out
 }
 
-const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
+function stringList(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string')
+}
+/** Why a list is over the caps, or undefined when it is within them. */
+function listLimit(list: string[]): string | undefined {
+  if (list.length > MAX_LIST_ITEMS) return `can have at most ${MAX_LIST_ITEMS} entries.`
+  if (list.some((s) => s.length > MAX_LIST_ITEM_CHARS)) return `entries can be at most ${MAX_LIST_ITEM_CHARS} characters.`
+  return undefined
+}
 
 function taskPatch(raw: unknown, n: number): TaskPatch | { error: string } {
   const at = `taskEdits ${n}`
@@ -324,10 +337,13 @@ function taskPatch(raw: unknown, n: number): TaskPatch | { error: string } {
         if (typeof v !== 'string' || v.length > (k === 'title' ? MAX_TITLE_CHARS : MAX_TASK_TEXT_CHARS)) return { error: `${at}: ${k} must be a string within the length limit.` }
         patch[k] = v
         break
-      case 'areas': case 'dependsOn':
+      case 'areas': case 'dependsOn': {
         if (!stringList(v)) return { error: `${at}: ${k} must be a list of strings.` }
+        const over = listLimit(v)
+        if (over) return { error: `${at}: ${k} ${over}` }
         patch[k] = v
         break
+      }
       default:
         return { error: `${at}: ${k} is not a task field.` }
     }
@@ -364,6 +380,7 @@ function assessment(args: Record<string, unknown>): Parsed {
     if (!Number.isInteger(r.messageId)) return fail(`Request ${i + 1}: messageId must be an integer.`)
     if (r.size !== 'small' && r.size !== 'changes_plan') return fail(`Request ${i + 1}: size must be "small" or "changes_plan".`)
     if (typeof r.note !== 'string' || !r.note.trim()) return fail(`Request ${i + 1}: note must be a non-blank string.`)
+    if (requests.some((q) => q.messageId === r.messageId)) return fail(`Size message ${r.messageId} once.`)
     requests.push({ messageId: r.messageId as number, size: r.size, note: r.note })
   }
   for (const f of ['reasoning', 'suggestion', 'tellRunning'] as const)
