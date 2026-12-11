@@ -11,6 +11,7 @@ import { Chip } from '../../ui/Chip.tsx'
 import screenStyles from './FeatureScreen.module.css'
 import styles from './TaskPanel.module.css'
 import { DeleteFeature } from './DeleteFeature.tsx'
+import { RequestEditor } from './RequestEditor.tsx'
 import { TaskEditor } from './TaskEditor.tsx'
 import { CallLine, TaskRow } from './TaskRow.tsx'
 
@@ -313,6 +314,18 @@ function ChatLinks({ feature }: { feature: FeatureView }) {
   )
 }
 
+/** The request an inbox card's Edit… opened, while it is still waiting. One that has gone is cleared. */
+function Request({ feature }: { feature: FeatureView }) {
+  const askEdit = useSennit((s) => s.askEdit)
+  const ask = askEdit?.featureId === feature.id ? (feature.asks ?? []).find((a) => a.id === askEdit.askId) : undefined
+  const gone = askEdit?.featureId === feature.id && (ask === undefined || ask.kind !== 'task_request')
+  useEffect(() => {
+    if (gone) useSennit.setState({ askEdit: null })
+  }, [gone])
+  if (!ask || ask.kind !== 'task_request') return null
+  return <RequestEditor key={ask.id} feature={feature} ask={ask} onClose={() => useSennit.setState({ askEdit: null })} />
+}
+
 /** The right of the feature view: where the feature is, what you can do with it, and its tasks. */
 export function TaskPanel({ feature }: { feature: FeatureView }) {
   const panelOpen = useSennit((s) => s.panelOpen)
@@ -325,6 +338,7 @@ export function TaskPanel({ feature }: { feature: FeatureView }) {
         <TopLinks feature={feature} />
         <PushStatus feature={feature} />
         <FeatureActions feature={feature} />
+        <Request feature={feature} />
         <TaskList feature={feature} />
         <Calls feature={feature} />
         <Inbound feature={feature} />

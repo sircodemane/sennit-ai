@@ -39,7 +39,7 @@ let nextKey = 1
 const blank = (): Draft => ({ key: `new-${nextKey++}`, locked: false, title: '', now: '', want: '', doneWhen: '', testFirst: '', areas: [], dependsOn: [] })
 
 type Field = 'title' | 'now' | 'want' | 'doneWhen' | 'testFirst'
-const FIELDS: { field: Field; label: string; rows?: number }[] = [
+export const FIELDS: { field: Field; label: string; rows?: number }[] = [
   { field: 'title', label: 'Title' },
   { field: 'now', label: 'Now', rows: 2 },
   { field: 'want', label: 'Want', rows: 2 },
