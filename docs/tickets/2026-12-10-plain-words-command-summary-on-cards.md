@@ -24,7 +24,7 @@ Claude's Bash tool already sends its own one-line `description` with most comman
 
 Proposed by Claude:
 
-- **Show Claude's own `description` first.** It costs nothing and is already in `decision.input`. It is the requesting agent describing its own command, though, so it's a claim, not a check. The separate summarizer is the independent read; when both are shown, keep them apart and label each.
+- **Show Claude's own `description` first.** Split out as `2026-12-11-permission-cards-lead-with-summary.md`. It costs nothing and is already in `decision.input`. It is the requesting agent describing its own command, though, so it's a claim, not a check. The separate summarizer is the independent read; when both are shown, keep them apart and label each.
 - **The summarizer session:**
   - Start it through the connection layer, not `SessionManager`, so it can't appear as a session. This is the same plumbing as `2026-12-10-fetch-claude-info-at-startup.md`.
   - Give it no tools at all, so it can only answer and can never trip a gate or permission prompt itself.
