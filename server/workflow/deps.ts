@@ -49,6 +49,7 @@ export function dependentsOf(world: World, featureId: string, taskIds?: string[]
 
 export function checkExternal(world: World, featureId: string, tasks: Task[]): string[] {
   const errors: string[] = []
+  const noPlan = new Set<string>()
   for (const t of byOrder(tasks)) {
     const n = numberOf(tasks, t.id)
     for (const ref of t.dependsOn.filter(isExternalRef)) {
@@ -58,7 +59,10 @@ export function checkExternal(world: World, featureId: string, tasks: Task[]): s
       const up = world.get(p.featureId)
       if (!up) { errors.push(`Task ${n} depends on a feature Sennit doesn't have ("${ref}").`); continue }
       if (up.feature.phase === 'requirements' || up.feature.phase === 'planning') {
-        errors.push(`${up.feature.title} has no saved plan yet; request a task from it later, or add the dependency once it has one.`)
+        if (!noPlan.has(p.featureId)) {
+          noPlan.add(p.featureId)
+          errors.push(`${up.feature.title} has no saved plan yet; request a task from it later, or add the dependency once it has one.`)
+        }
         continue
       }
       if (!up.tasks.some((u) => u.id === p.taskId)) errors.push(`Task ${n} depends on "${ref}", but ${up.feature.title} has no such task.`)
@@ -81,7 +85,6 @@ function findCycle(world: World, featureId: string, tasks: Task[]): string[] | u
   const edges = new Map<string, string[]>()
   for (const [fid, f] of features) {
     const ordered = byOrder(f.tasks)
-    const live = new Set(ordered.filter(open).map((t) => t.id))
     ordered.forEach((t, i) => {
       if (!open(t)) return
       const k = key(fid, t.id)
@@ -93,8 +96,8 @@ function findCycle(world: World, featureId: string, tasks: Task[]): string[] | u
         const target = features.get(p.featureId)?.tasks.find((u) => u.id === p.taskId)
         if (target && open(target)) out.push(key(p.featureId, p.taskId))
       }
-      const prev = ordered[i - 1]
-      if (prev && live.has(prev.id)) out.push(key(fid, prev.id))
+      const prev = ordered.slice(0, i).reverse().find(open)
+      if (prev) out.push(key(fid, prev.id))
       edges.set(k, out)
     })
   }

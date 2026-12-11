@@ -66,6 +66,19 @@ describe('checkExternal', () => {
     expect(errs.join()).toContain('would wait on each other forever')
     expect(errs.join()).toMatch(/A · task 1 → B · task 2 → B · task 1 → A · task 2 → A · task 1\./)
   })
+  it('finds a deadlock through a skipped middle task', () => {
+    const w = world(
+      feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2, status: 'skipped' }), task({ id: 't3', order: 3 })]),
+      feat('B', [task({ id: 't1', dependsOn: ['A/t3'] })]),
+    )
+    const errs = checkExternal(w, 'A', [task({ id: 't1', dependsOn: ['B/t1'] }), task({ id: 't2', order: 2, status: 'skipped' }), task({ id: 't3', order: 3 })])
+    expect(errs.join()).toContain('would wait on each other forever')
+  })
+  it('reports a missing plan once per feature', () => {
+    const w = world(feat('up', [], 'Up', { phase: 'planning' }))
+    const errs = checkExternal(w, 'down', [task({ dependsOn: ['up/t1'] }), task({ id: 't2', order: 2, dependsOn: ['up/t2'] })])
+    expect(errs.filter((e) => e.includes('has no saved plan yet'))).toHaveLength(1)
+  })
   it('ignores order edges to approved tasks', () => {
     const w = world(feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('B', [task({ id: 't1', dependsOn: ['A/t2'] }), task({ id: 't2', order: 2 })]))
     expect(checkExternal(w, 'A', [task({ id: 't1', status: 'approved', dependsOn: ['B/t2'] }), task({ id: 't2', order: 2 })])).toEqual([])
