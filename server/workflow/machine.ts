@@ -289,7 +289,7 @@ function link(st: Step, t: Task): void {
  */
 function recheck(st: Step, statuses: Task['status'][]): undefined {
   const f = st.s.feature
-  if (f.phase !== 'running' || f.paused || f.live || f.linking !== undefined) return
+  if (f.phase !== 'running' || f.paused || f.blocked || f.live || f.linking !== undefined) return
   const t = firstOpen(st)
   if (t && statuses.includes(t.status)) next(st)
 }
@@ -543,7 +543,9 @@ function onLinkFailed(st: Step, taskId: string, reason: 'stack_conflict' | 'link
   if (f.linking !== taskId || !t) return // a stale result
   f.linking = undefined
   t.status = 'needs_you'
-  t.needsYou = { reason, detail, retry: 'link' }
+  // An upstream deleted or skipped mid-link: say so, not what git said about it.
+  const ext = externalState(st, t)
+  t.needsYou = ext?.state === 'lost' ? { reason: 'dependency_lost', detail: ext.detail, retry: 'link' } : { reason, detail, retry: 'link' }
 }
 
 // ---- session events ----
@@ -652,8 +654,10 @@ function pushIfWaiting(st: Step): undefined {
 /** The person saved settings: a waiting push may go, and with dependencyStart auto a ready blocked task starts. */
 function gatesChanged(st: Step): undefined {
   pushIfWaiting(st)
-  // Only a ready task: the runner reads no HEAD for this event, which a task starting without a link would need.
-  if (st.ctx.gates.dependencyStart === 'auto' && firstOpen(st)?.ready) recheck(st, ['blocked'])
+  // Only a ready task whose dependencies are still met, so it links: the runner reads no HEAD for this event, which a
+  // task starting without a link would need. One whose refs an edit dropped starts at the edit's dependencies_changed.
+  const t = firstOpen(st)
+  if (st.ctx.gates.dependencyStart === 'auto' && t?.ready && externalState(st, t)?.state === 'met') recheck(st, ['blocked'])
 }
 
 function onRestarted(st: Step): undefined {
@@ -666,14 +670,18 @@ function onRestarted(st: Step): undefined {
   }
   pushIfWaiting(st)
   if (f.phase === 'running' && !f.live) {
-    // Nothing to message: a blocked task, or a link that was in flight, waits for Resume to re-check.
+    // Nothing to message: a link that was in flight, or a blocked task whose dependencies changed while Sennit was
+    // down, waits for Resume to re-check. One still waiting on another feature has nothing to resume, nor does a
+    // ready one waiting on the person's Start.
     const linking = f.linking !== undefined ? st.s.tasks.find((t) => t.id === f.linking) : undefined
     if (f.linking !== undefined) {
       f.linking = undefined
       if (linking) linking.status = 'waiting'
     }
     const t = firstOpen(st)
-    if (!f.paused && (linking || t?.status === 'blocked')) f.paused = { resume: { kind: 'none' } }
+    const ext = t?.status === 'blocked' ? externalState(st, t) : undefined
+    const settled = ext?.state === 'waiting' || (ext?.state === 'met' && t?.ready && st.ctx.gates.dependencyStart === 'ask')
+    if (!f.paused && (linking || (t?.status === 'blocked' && !settled))) f.paused = { resume: { kind: 'none' } }
     return
   }
   if (f.phase === 'planning' || f.phase === 'running') {

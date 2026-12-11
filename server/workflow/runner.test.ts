@@ -16,7 +16,7 @@ import {
   ASSESSED_REPLY, FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, PARKED_REPLY, REQUESTED_REPLY, RESUME_TEXT, TELL_RUNNING,
 } from './machine.ts'
 import { FeatureStore } from './store.ts'
-import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
+import { homeNeedles, landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
 const run = promisify(execFile)
 const commitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q']
@@ -1158,19 +1158,68 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
     expect(t.needsYou).toEqual({
       reason: 'stack_conflict', retry: 'link',
-      detail: `Merging sennit/up conflicts in: x.txt. Resolve it in ${view(down.id).clone!.path} and Retry, or remove the dependency.`,
+      detail: `Merging sennit/up conflicts in: x.txt. Merge sennit/up from ${view(up.id).clone!.path} into ${view(down.id).clone!.path} yourself, resolve the conflicts and Retry, or remove the dependency.`,
     })
     expect(view(down.id).linking).toBeUndefined()
   })
 
-  it('deleting the upstream feature sends a blocked dependent to needs you (Review Focus 1)', async () => {
+  it('a conflict after an earlier upstream was stacked says that merge stays', async () => {
+    offReview()
+    await setIdentity(repo)
+    const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
+    await runner.act(up.id, { type: 'start' })
+    const upImpl = await liveOf(up.id)
+    const up2 = await plannedFeature('p1', 'Up two', [planned('e'), planned('f')])
+    await runner.act(up2.id, { type: 'start' })
+    const up2Impl = await liveOf(up2.id)
+    const down = await plannedFeature('p1', 'Down', [planned('first'), { ...planned('c'), dependsOn: [`${up.id}/t1`, `${up2.id}/t1`] }])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    await finishWith(down.id, downImpl, 'x.txt', 'down\n')
+    await waitFor(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
+    await finishWith(up.id, upImpl, 'a.txt', 'a\n')
+    await waitFor(() => view(up.id).tasks[0].status === 'approved', 'Up task 1 approved')
+    await finishWith(up2.id, up2Impl, 'x.txt', 'up\n')
+    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
+    expect(t.needsYou?.reason).toBe('stack_conflict')
+    expect(t.needsYou?.detail).toBe(
+      `Merging sennit/up-two conflicts in: x.txt. Merge sennit/up-two from ${view(up2.id).clone!.path} into ${view(down.id).clone!.path} yourself, `
+      + 'resolve the conflicts and Retry, or remove the dependency. sennit/up is already merged into this branch and stays if you remove this dependency.',
+    )
+  })
+
+  it('deleting the upstream feature sends a blocked dependent to needs you, naming it (Review Focus 1)', async () => {
     const { up, down } = await upAndDown('p2')
     await runner.remove(up.id, { removeClone: true })
     const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
-    expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: `${up.id} was deleted`, retry: 'link' })
+    expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: 'Up was deleted', retry: 'link' })
   })
 
-  it('after a restart a blocked dependent is paused; Resume starts it once the upstream task is approved (Review Focus 2)', async () => {
+  it('removing the features that use a snapshot deletes its folder', async () => {
+    offReview()
+    const { up, down, upImpl } = await upAndDown('p2')
+    await finishTask(up.id, upImpl, 'a.txt')
+    await liveOf(down.id)
+    const snap = view(down.id).tasks[0].links![0].path!
+    expect(await exists(snap)).toBe(true)
+    await runner.remove(up.id, { removeClone: true })
+    expect(await exists(snap)).toBe(true) // Down's task still links it
+    await runner.remove(down.id, { removeClone: true })
+    expect(await exists(snap)).toBe(false)
+    expect(await exists(path.join(home, 'snapshots', up.id))).toBe(false)
+  })
+
+  it('after a restart a dependent only waiting on another feature is not paused', async () => {
+    const { up, down } = await upAndDown('p2')
+    await runner.shutdown()
+    const again = await load()
+    const d = view(down.id, again)
+    expect(d.paused).toBeUndefined()
+    expect(d.tasks[0].status).toBe('blocked')
+    expect(view(up.id, again).tasks[0].status).not.toBe('approved')
+  })
+
+  it('after a restart a dependent whose upstream task was approved meanwhile is paused; Resume starts it (Review Focus 2)', async () => {
     const { up, down } = await upAndDown('p2')
     const upClone = up.clone!
     await commitIn(upClone.sessionCwd, 'a.txt')
@@ -1282,6 +1331,34 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: 'Up no longer has that task' })
   })
 
+  it('an edit or re-plan does not ask when every dependent task is already approved or skipped', async () => {
+    const now = '2026-12-08T00:00:00Z'
+    const base = { projectId: 'p1', createdAt: now, updatedAt: now, specVersion: 1, tasksEdited: false, planningSessionIds: [] }
+    const stored = (id: string, over: Partial<Task>) => ({
+      id, order: Number(id.slice(1)), title: `Task ${id}`, now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [], status: 'waiting' as const,
+      pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [], ...over,
+    })
+    const store = new FeatureStore(db)
+    const up = { ...base, id: 'up', title: 'Up', slug: 'up', phase: 'plan_review' as const }
+    const up2 = { ...base, id: 'up2', title: 'Up two', slug: 'up-two', phase: 'plan_review' as const }
+    const down = { ...base, id: 'down', title: 'Down', slug: 'down', phase: 'done' as const }
+    for (const f of [up, up2]) {
+      await store.create(f, '')
+      await store.save(f, [stored('t1', {}), stored('t2', {})])
+    }
+    await store.create(down, '')
+    await store.save(down, [
+      stored('t1', { dependsOn: ['up/t1', 'up2/t1'], status: 'approved' }), stored('t2', { dependsOn: ['up/t1', 'up2/t1'], status: 'skipped' }),
+    ])
+    await runner.shutdown()
+    const again = await load()
+    const t2 = view('up', again).tasks[1]
+    await again.act('up', { type: 'set_tasks', tasks: [{ id: 't2', title: t2.title, now: t2.now, want: t2.want, doneWhen: t2.doneWhen }] })
+    expect(view('up', again).tasks.map((t) => t.id)).toEqual(['t2'])
+    await again.act('up2', { type: 'replan' })
+    expect(view('up2', again).phase).toBe('planning')
+  })
+
   it('with dependencyStart ask, a met dependency waits for Start', async () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'ask', absorbChanges: 'auto', taskRequests: 'ask' }
     const { up, down, upImpl } = await upAndDown('p2')
@@ -1388,6 +1465,14 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
     expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: LINK_LEAK(path.resolve(home)) })
     expect(view(f.id).tasks[0].status).toBe('implementing')
+  })
+})
+
+describe('homeNeedles', () => {
+  it('has both slash styles on Windows, and only the path itself elsewhere', () => {
+    expect(homeNeedles('C:\\Users\\x\\.sennit', 'win32')).toEqual(['C:\\Users\\x\\.sennit', 'C:/Users/x/.sennit'])
+    expect(homeNeedles('/home/x/.sennit', 'linux')).toEqual(['/home/x/.sennit'])
+    expect(homeNeedles('/Users/x/.sennit', 'darwin')).toEqual(['/Users/x/.sennit'])
   })
 })
 

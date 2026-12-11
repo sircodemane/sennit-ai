@@ -11,11 +11,19 @@ const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b
 /** The task's 1-based position in its feature's run order: the number the UI shows. */
 const numberOf = (tasks: Task[], taskId: string): number => byOrder(tasks).findIndex((t) => t.id === taskId) + 1
 
-export function depState(world: World, ref: string): DepState {
+/** Deleted features' titles by id, so a lost dependency names the feature rather than its id. */
+export type RemovedTitles = ReadonlyMap<string, string>
+const DELETED_UNNAMED = 'A feature this task depended on was deleted.'
+
+/** `linkedTitle`: the upstream's title a link of the dependent task recorded, used when `removed` has none. */
+export function depState(world: World, ref: string, removed?: RemovedTitles, linkedTitle?: string): DepState {
   const parsed = parseRef(ref)
   const up = parsed && world.get(parsed.featureId)
   if (!parsed) return { state: 'lost', detail: `${ref} is not a task reference` }
-  if (!up) return { state: 'lost', detail: `${parsed.featureId} was deleted` }
+  if (!up) {
+    const name = removed?.get(parsed.featureId) ?? linkedTitle
+    return { state: 'lost', detail: name !== undefined ? `${name} was deleted` : DELETED_UNNAMED }
+  }
   const title = up.feature.title
   const task = up.tasks.find((t) => t.id === parsed.taskId)
   if (!task) return { state: 'lost', detail: `${title} no longer has that task` }
@@ -24,20 +32,26 @@ export function depState(world: World, ref: string): DepState {
   return { state: 'waiting' }
 }
 
-export function depStatesFor(world: World, featureId: string): Record<string, DepState> {
+export function depStatesFor(world: World, featureId: string, removed?: RemovedTitles): Record<string, DepState> {
   const out: Record<string, DepState> = {}
   for (const t of world.get(featureId)?.tasks ?? []) {
-    for (const ref of t.dependsOn) if (isExternalRef(ref)) out[ref] = depState(world, ref)
+    for (const ref of t.dependsOn) {
+      if (isExternalRef(ref)) out[ref] = depState(world, ref, removed, t.links?.find((l) => l.ref === ref)?.upstreamTitle)
+    }
   }
   return out
 }
 
-export function dependentsOf(world: World, featureId: string, taskIds?: string[]): { featureId: string; taskId: string; line: string }[] {
+/** `open`: only dependent tasks not yet approved or skipped, the ones a change can still affect. */
+export function dependentsOf(
+  world: World, featureId: string, taskIds?: string[], o: { open?: boolean } = {},
+): { featureId: string; taskId: string; line: string }[] {
   const out: { featureId: string; taskId: string; line: string }[] = []
   const up = world.get(featureId)
   for (const [id, wf] of world) {
     if (id === featureId) continue
     for (const t of byOrder(wf.tasks)) {
+      if (o.open && (t.status === 'approved' || t.status === 'skipped')) continue
       for (const ref of t.dependsOn) {
         const p = isExternalRef(ref) ? parseRef(ref) : undefined
         if (!p || p.featureId !== featureId || (taskIds && !taskIds.includes(p.taskId))) continue

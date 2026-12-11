@@ -21,8 +21,9 @@ describe('depState', () => {
     expect(depState(w, 'gone/t1')).toMatchObject({ state: 'lost' })
     expect(depState(w, 'up/t9')).toEqual({ state: 'lost', detail: 'Up no longer has that task' })
   })
-  it('says a deleted feature was deleted', () => {
-    expect(depState(world(), 'gone/t1')).toEqual({ state: 'lost', detail: 'gone was deleted' })
+  it('names a deleted feature by its title, else says a feature was deleted', () => {
+    expect(depState(world(), 'gone/t1', new Map([['gone', 'Gone feature']]))).toEqual({ state: 'lost', detail: 'Gone feature was deleted' })
+    expect(depState(world(), 'gone/t1')).toEqual({ state: 'lost', detail: 'A feature this task depended on was deleted.' })
   })
 })
 
@@ -30,6 +31,14 @@ describe('depStatesFor', () => {
   it('is keyed by external ref only', () => {
     const w = world(feat('up', [task({ id: 't1', status: 'approved' })]), feat('down', [task({ dependsOn: ['up/t1', 'zz'] })]))
     expect(depStatesFor(w, 'down')).toEqual({ 'up/t1': { state: 'met' } })
+  })
+  it('names a deleted upstream by its removed title, else by the title its link recorded', () => {
+    const link = { ref: 'old/t1', mode: 'stack' as const, commit: 'c', upstreamTitle: 'Old one', upstreamBranch: 'sennit/old' }
+    const w = world(feat('down', [task({ dependsOn: ['gone/t1', 'old/t1'], links: [link] })]))
+    expect(depStatesFor(w, 'down', new Map([['gone', 'Gone feature']]))).toEqual({
+      'gone/t1': { state: 'lost', detail: 'Gone feature was deleted' },
+      'old/t1': { state: 'lost', detail: 'Old one was deleted' },
+    })
   })
 })
 
@@ -42,6 +51,15 @@ describe('dependentsOf', () => {
     const w = world(feat('up', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('down', [task({ id: 't1', dependsOn: ['up/t2'] })], 'Down'))
     expect(dependentsOf(w, 'up', ['t1'])).toEqual([])
     expect(dependentsOf(w, 'up', ['t2'])).toHaveLength(1)
+  })
+  it('with open, leaves out dependent tasks already approved or skipped', () => {
+    const w = world(feat('up', [task({ id: 't1' })]), feat('down', [
+      task({ id: 't1', dependsOn: ['up/t1'], status: 'approved' }),
+      task({ id: 't2', order: 2, dependsOn: ['up/t1'], status: 'skipped' }),
+      task({ id: 't3', order: 3, dependsOn: ['up/t1'], status: 'blocked' }),
+    ], 'Down'))
+    expect(dependentsOf(w, 'up')).toHaveLength(3)
+    expect(dependentsOf(w, 'up', undefined, { open: true }).map((d) => d.taskId)).toEqual(['t3'])
   })
 })
 

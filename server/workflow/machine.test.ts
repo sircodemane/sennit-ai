@@ -1251,6 +1251,17 @@ describe('cross-feature dependencies', () => {
     expect(b.state.tasks[0].needsYou).toBeUndefined()
     expect(b.state.feature.linking).toBe('t1')
   })
+  it('a failed link whose upstream is gone meanwhile needs you as dependency_lost, not with the git text', () => {
+    const s = state({ phase: 'running', linking: 't1' }, [task({ id: 't1', status: 'implementing', dependsOn: ['up/t3'] })])
+    const r = step(s, { type: 'upstream_linked', taskId: 't1', ok: false, reason: 'link_failed', detail: 'fatal: bad object c9' }, ctx({ deps: { 'up/t3': dep('lost', 'Up was deleted') } }))
+    expect(r.state.feature.linking).toBeUndefined()
+    expect(r.state.tasks[0]).toMatchObject({ status: 'needs_you', needsYou: { reason: 'dependency_lost', detail: 'Up was deleted', retry: 'link' } })
+  })
+  it('several lost dependencies are joined in one detail', () => {
+    const s = state({ phase: 'running' }, [task({ id: 't1', status: 'blocked', dependsOn: ['up/t3', 'other/t1', 'up/t4'] })])
+    const r = step(s, { type: 'dependencies_changed' }, ctx({ deps: { 'up/t3': dep('lost', 'Up was deleted'), 'other/t1': dep('met'), 'up/t4': dep('lost', 'Up · task 4 was skipped') } }))
+    expect(r.state.tasks[0].needsYou).toEqual({ reason: 'dependency_lost', detail: 'Up was deleted; Up · task 4 was skipped', retry: 'link' })
+  })
   it('a commit with a local link gets one follow-up, then needs you (local_link_committed)', () => {
     const s = running('s1', { startHead: 'h0' })
     const a = step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'h1', clean: true, leak: 'C:/Users/x/.sennit/snapshots/f/abc' }))
@@ -1267,12 +1278,33 @@ describe('cross-feature dependencies', () => {
     expect(step(s, act({ type: 'replan', confirmReplace: true }), ctx({ dependents: lines })).error).toBeUndefined()
     expect(step(s, act({ type: 'replan' }), ctx({ dependents: [] })).error).toBeUndefined()
   })
-  it('a blocked feature comes back paused after a restart, and Resume re-checks (Review Focus 2)', () => {
+  it('a re-plan with dependents and edited tasks names the dependents first; one confirmation passes both', () => {
+    const s = state({ phase: 'plan_review', tasksEdited: true }, [task()])
+    const lines = ['BHCE · task 2 depends on "Add option"']
+    expect(step(s, act({ type: 'replan' }), ctx({ dependents: lines })).error).toBe(REPLAN_DEPENDENTS(lines))
+    const r = step(s, act({ type: 'replan', confirmReplace: true }), ctx({ dependents: lines }))
+    expect(r.error).toBeUndefined()
+    expect(r.state.feature.phase).toBe('planning')
+  })
+  it('a blocked feature whose dependency met while Sennit was down comes back paused, and Resume re-checks (Review Focus 2)', () => {
     const s = state({ phase: 'running' }, [task({ status: 'blocked', dependsOn: ['up/t3'] })])
-    const a = step(s, { type: 'restarted' }, ctx())
+    const a = step(s, { type: 'restarted' }, ctx({ deps: { 'up/t3': dep('met') } }))
     expect(a.state.feature.paused).toEqual({ resume: { kind: 'none' } })
     const b = step(a.state, act({ type: 'resume' }), ctx({ deps: { 'up/t3': dep('met') } }))
     expect(b.effects).toEqual([{ kind: 'link', taskId: 't1' }])
+  })
+  it('a blocked feature whose dependency was lost while Sennit was down comes back paused', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', dependsOn: ['up/t3'] })])
+    expect(step(s, { type: 'restarted' }, ctx({ deps: { 'up/t3': dep('lost') } })).state.feature.paused).toEqual({ resume: { kind: 'none' } })
+  })
+  it('a feature only waiting on another one is not paused by a restart', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', dependsOn: ['up/t3'] })])
+    const r = step(s, { type: 'restarted' }, ctx({ deps: { 'up/t3': dep('waiting') } }))
+    expect(r.state).toEqual(s)
+    expect(r.effects).toEqual([])
+    // A ready task waiting on the person's Start has nothing to resume either.
+    const ready = state({ phase: 'running' }, [task({ status: 'blocked', ready: true, dependsOn: ['up/t3'] })])
+    expect(step(ready, { type: 'restarted' }, ctx({ gates: askGates, deps: { 'up/t3': dep('met') } })).state).toEqual(ready)
   })
   it('a link in flight at a restart goes back to waiting', () => {
     const s = state({ phase: 'running', linking: 't1' }, [task({ status: 'implementing', dependsOn: ['up/t3'] })])
@@ -1287,7 +1319,7 @@ describe('cross-feature dependencies', () => {
     const s = state({ phase: 'running' }, [task({ status: 'your_review' })])
     expect(step(s, { type: 'restarted' }, ctx()).state).toEqual(s)
   })
-  it('dependencies_changed does nothing while paused, linking or with a live session', () => {
+  it('dependencies_changed does nothing while paused, linking, blocked or with a live session', () => {
     const c = ctx({ deps: { 'up/t3': dep('met') } })
     const blocked = (over: Partial<Feature>) =>
       state({ phase: 'running', ...over }, [task({ id: 't1', status: 'blocked', dependsOn: ['up/t3'] }), task({ id: 't2', order: 2, status: 'implementing' })])
@@ -1296,6 +1328,7 @@ describe('cross-feature dependencies', () => {
       blocked({ linking: 't2' }),
       blocked({ live: live({ kind: 'implementer', taskId: 't2', sessionId: 's1' }) }),
       blocked({ phase: 'plan_review' }),
+      blocked({ blocked: { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' } }),
       state({ phase: 'running' }, [task({ status: 'your_review' }), task({ id: 't2', order: 2, status: 'blocked', dependsOn: ['up/t3'] })]),
     ]) {
       const r = step(s, { type: 'dependencies_changed' }, c)
@@ -1334,6 +1367,23 @@ describe('cross-feature dependencies', () => {
     expect(r.state.feature.linking).toBe('t1')
     expect(step(state({ phase: 'running' }, tasks), { type: 'gates_changed' }, ctx({ gates: askGates, deps: { 'up/t3': dep('met') } })).effects).toEqual([])
     expect(step(state({ phase: 'running', paused: { resume: { kind: 'none' } } }, tasks), { type: 'gates_changed' }, c).effects).toEqual([])
+  })
+  it('gates_changed does not start a ready task whose external refs were all dropped; the next dependencies_changed does, with HEAD', () => {
+    const s = state({ phase: 'running' }, [task({ id: 't1', status: 'blocked', ready: true, dependsOn: [] })])
+    const a = step(s, { type: 'gates_changed' }, ctx())
+    expect(a.effects).toEqual([])
+    expect(a.state).toEqual(s)
+    const b = step(a.state, { type: 'dependencies_changed' }, ctx({ head: 'h1' }))
+    expect(b.state.tasks[0]).toMatchObject({ status: 'implementing', startCommit: 'h1' })
+    expect(b.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+  })
+  it('gates_changed leaves a ready task alone while a dependency waits or is lost', () => {
+    for (const d of [dep('waiting'), dep('lost')]) {
+      const s = state({ phase: 'running' }, [task({ id: 't1', status: 'blocked', ready: true, dependsOn: ['up/t3'] })])
+      const r = step(s, { type: 'gates_changed' }, ctx({ deps: { 'up/t3': d } }))
+      expect(r.effects).toEqual([])
+      expect(r.state).toEqual(s)
+    }
   })
   it('a task without external refs starts as before', () => {
     const s = state({ phase: 'running' }, [task({ id: 't1', status: 'your_review' }), task({ id: 't2', order: 2, dependsOn: ['t1'] })])
