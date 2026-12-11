@@ -1,5 +1,5 @@
 import { currentTask, featureProgress, isExternalRef, parseRef, taskNumber } from '../../shared/workflow.ts'
-import type { FeatureView, Task, TaskStatus } from '../../shared/workflow.ts'
+import type { EscalationAsk, FeatureView, LandingNote, NeedsYou, Task, TaskStatus } from '../../shared/workflow.ts'
 import type { ProjectInfo } from '../../shared/types.ts'
 
 export type Features = Record<string, FeatureView>
@@ -11,6 +11,38 @@ const finished = (t: Task): boolean => t.status === 'approved' || t.status === '
 export function otherName(self: FeatureView, other: FeatureView, projects: ProjectInfo[]): string {
   if (other.projectId === self.projectId) return other.title
   return projects.find((p) => p.id === other.projectId)?.name ?? other.title
+}
+
+/** otherName for a feature known by id, or `fallback` (the title the server kept) when it is not in the store. */
+function nameById(self: FeatureView, featureId: string | undefined, fallback: string, features: Features, projects: ProjectInfo[]): string {
+  const other = featureId !== undefined ? features[featureId] : undefined
+  return other ? otherName(self, other, projects) : fallback
+}
+
+/** A landing note in words. */
+export function landingLine(note: LandingNote, self: FeatureView, features: Features, projects: ProjectInfo[]): string {
+  switch (note.kind) {
+    case 'stack': return `Contains ${note.branch}; land after it.`
+    case 'snapshot': {
+      const name = nameById(self, note.featureId, note.title, features, projects)
+      return `Uses ${name} work on ${note.branch}, not in a release yet. Land ${name} first.`
+    }
+    case 'submodule':
+      return `The submodule ${note.submodule} may point at ${note.commit.slice(0, 7)}, which is only in Sennit's clone and your project folder's ${note.branch}.`
+  }
+}
+
+/** Who an escalation came from, once each; an escalation saved before it kept ids shows the titles it kept. */
+export function escalationSenders(ask: EscalationAsk, self: FeatureView, features: Features, projects: ProjectInfo[]): string[] {
+  if (!ask.from) return ask.senders
+  return [...new Set(ask.from.map((s) => nameById(self, s.featureId, s.title, features, projects)))]
+}
+
+/** What a needs-you state says; a declined request names the feature that declined it, a need saved before that its detail. */
+export function needDetail(need: NeedsYou, self: FeatureView, features: Features, projects: ProjectInfo[]): string {
+  const d = need.declined
+  if (need.reason !== 'request_declined' || !d) return need.detail
+  return `${nameById(self, d.featureId, d.targetTitle, features, projects)} declined "${d.title}": ${d.note}`
 }
 
 /** The feature a ref names, as the store has it; and its task's 1-based number there. */
@@ -56,8 +88,7 @@ export function waitedOnBy(self: FeatureView, taskId: string, features: Features
 
 /** A pending request's target: the feature as the store has it, else the title the request recorded. */
 function requestTarget(r: NonNullable<Task['requested']>[number], self: FeatureView, features: Features, projects: ProjectInfo[]): string {
-  const target = r.featureId !== undefined ? features[r.featureId] : undefined
-  return target ? otherName(self, target, projects) : r.targetTitle
+  return nameById(self, r.featureId, r.targetTitle, features, projects)
 }
 
 /** What a task has asked other features for, and that it is parked until they answer. */

@@ -345,9 +345,23 @@ describe('TaskPanel', () => {
     })
 
     it('shows landing notes under Before you land', () => {
-      show(featureView({ landing: ['Contains sennit/x; land after it.'] }))
+      show(featureView({ landing: [{ kind: 'stack', branch: 'sennit/x' }] }))
       expect(screen.getByRole('heading', { name: 'Before you land' })).toBeTruthy()
       expect(screen.getByText('Contains sennit/x; land after it.')).toBeTruthy()
+    })
+
+    it('names the upstream of a landing note by its project when elsewhere, by its title in the same project', () => {
+      const projects = [{ id: 'pd', name: 'DAWGS' }, { id: 'pc', name: 'BloodHound CE' }] as ProjectInfo[]
+      const up = featureView({ id: 'fd', projectId: 'pd', title: 'Add the query option' })
+      const sibling = featureView({ id: 'fs', projectId: 'pc', title: 'Fix ingest' })
+      const f = featureView({ id: 'fc', projectId: 'pc', landing: [
+        { kind: 'snapshot', featureId: 'fd', title: 'Add the query option', branch: 'sennit/q' },
+        { kind: 'snapshot', featureId: 'fs', title: 'Fix ingest', branch: 'sennit/i' },
+      ] })
+      useSennit.setState({ features: { fc: f, fd: up, fs: sibling }, projects, selectedFeatureId: 'fc' })
+      render(<TaskPanel feature={f} />)
+      expect(screen.getByText('Uses DAWGS work on sennit/q, not in a release yet. Land DAWGS first.')).toBeTruthy()
+      expect(screen.getByText('Uses Fix ingest work on sennit/i, not in a release yet. Land Fix ingest first.')).toBeTruthy()
     })
 
     it('lists calls that belong to no task under Calls made', () => {

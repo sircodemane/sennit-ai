@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { isExternalRef, type CallMade, type FeatureView, type NeedsYouReason, type Task, type TaskStatus } from '../../../../shared/workflow.ts'
 import type { SessionState } from '../../../../shared/types.ts'
 import { openFromPanel, showFeature, useFeatureAct } from '../../featureActions.ts'
-import { otherName, refInfo, requestLines, waitedOnBy, waitLine } from '../../connections.ts'
+import { needDetail, otherName, refInfo, requestLines, waitedOnBy, waitLine } from '../../connections.ts'
 import { useSennit } from '../../store.ts'
 import { currentTask, REASON_LABEL, reviewLine, sessionLinkLabel, TASK_STATUS_LABEL } from '../../featureLabels.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -112,7 +112,7 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
         </div>
       )}
       {review !== undefined && <p className={styles.line}>{review}</p>}
-      {actionable && needs && <p className={styles.need}>{`${REASON_LABEL[needs.reason]}: ${needs.detail}`}</p>}
+      {actionable && needs && <p className={styles.need}>{`${REASON_LABEL[needs.reason]}: ${needDetail(needs, feature, features, projects)}`}</p>}
       {waits.map((w) => (
         // "Waiting on" sits inside the button: a button is an atomic inline box, so text outside it would leave it alone
         // on its own line whenever the link text wraps.

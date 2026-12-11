@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Ask, FeatureView } from '../../../../shared/workflow.ts'
 import { taskNumber } from '../../../../shared/workflow.ts'
-import { otherName, refInfo } from '../../connections.ts'
+import { escalationSenders, otherName, refInfo } from '../../connections.ts'
 import { showFeature, useFeatureAct } from '../../featureActions.ts'
 import { askTitle } from '../../featureLabels.ts'
 import { useSennit } from '../../store.ts'
@@ -53,6 +53,7 @@ export function AskCard({ feature, ask }: { feature: FeatureView; ask: Ask }) {
   }
   const requester = ask.kind === 'task_request' ? (features[ask.from.featureId] ?? undefined) : undefined
   const requesterName = requester ? otherName(feature, requester, projects) : ask.kind === 'task_request' ? ask.from.title : ''
+  const who = ask.kind === 'escalation' ? escalationSenders(ask, feature, features, projects).join(', ') : requesterName
 
   let body: React.ReactNode = null
   let buttons: React.ReactNode = null
@@ -124,7 +125,7 @@ export function AskCard({ feature, ask }: { feature: FeatureView; ask: Ask }) {
   return (
     <div className={cardStyles.card} data-ask-card={ask.id} data-kind={ask.kind}>
       <Top feature={feature} at={ask.at} />
-      <div className={cardStyles.kind}>{askTitle(feature, ask, requesterName || undefined)}</div>
+      <div className={cardStyles.kind}>{askTitle(feature, ask, who || undefined)}</div>
       {body}
       {declining ? (
         <>
