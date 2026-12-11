@@ -1768,6 +1768,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
   const askOf = (featureId: string, kind: string) =>
     waitFor(() => view(featureId).asks?.find((k) => k.kind === kind), `a ${kind} card on ${featureId}`)
   const downTask = (id: string) => view(id).tasks.find((t) => t.id === 't1')!
+  const settle = () => new Promise((r) => setTimeout(r, 100))
 
   /** Up (p1, task a) runs its implementer; Down (p2, task c) runs its implementer, which requests a task from Up. */
   async function requested(o: { upTasks?: unknown[]; startUp?: boolean } = {}) {
@@ -2008,12 +2009,38 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(await runner.startText(nf.id)).toBe(
       'Down asked for this work: Down needs the option.\n\nProposed task: Add option\nNow: There is no option.\nWant: An option.\nDone when: The option works.',
     )
+    const requestId = downTask(down.id).requested![0].id
     await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
-    const request = await askOf(nf.id, 'task_request')
-    expect(request).toMatchObject({ from: { featureId: down.id, taskId: 't1', title: 'Down' }, task: proposed })
-    await expect(runner.act(nf.id, { type: 'answer_ask', askId: request.id, answer: 'accept' }))
-      .rejects.toThrow('Add option has no saved plan yet. Accept once its plan is saved.')
-    expect(view(nf.id).asks).toHaveLength(1)
+    expect(view(nf.id).fromRequest).toEqual({ requestId, featureId: down.id, taskId: 't1', title: 'Down' })
+    // The new feature's start text is its whole purpose: it gets no request message and no card.
+    await settle()
+    expect(view(nf.id).asks ?? []).toEqual([])
+    expect(view(nf.id).inbound).toEqual([])
+    // Once its planner saves a plan, Down waits on the plan's last task.
+    expect(await tool(nf.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    await runner.act(nf.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    expect(createdFor(nf.id, 'planning')[0].prompt).not.toContain("Don't plan them yourself")
+    expect(await tool(planner, 'save_tasks', { tasks: [planned('x'), planned('y')] })).toMatchObject({ ok: true })
+    expect(view(nf.id).fromRequest).toBeUndefined()
+    await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/t2`), 'Down depends on the last task of the new feature')
+    expect(downTask(down.id).requested).toBeUndefined()
+    expect(downTask(down.id).status).toBe('blocked')
+  })
+
+  it('a new feature deleted before its plan is saved declines the request', async () => {
+    gates('ask')
+    const down = await plannedFeature('p2', 'Down', [planned('c')])
+    await runner.act(down.id, { type: 'start' })
+    const downImpl = await liveOf(down.id)
+    await tool(downImpl, 'request_task', { projectId: 'p1', task: proposed, why: 'Down needs the option.' })
+    await park(down.id, downImpl)
+    await runner.act(down.id, { type: 'answer_ask', askId: view(down.id).asks![0].id, answer: 'accept' })
+    const nf = runner.list().find((f) => f.id !== down.id)!
+    await runner.remove(nf.id, { removeClone: true })
+    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
+    expect(t.needsYou!.detail).toContain('Add option was deleted.')
   })
 
   it('a declined new-feature card sends the requester to needs you', async () => {

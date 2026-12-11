@@ -129,6 +129,11 @@ export type Feature = {
   calls?: CallMade[]
   assessor?: AssessorRun
   assessorSessionIds?: string[]
+  /**
+   * Started to do a task another feature asked for: once its plan is saved, the requester's task waits on the plan's
+   * last task, and this is cleared.
+   */
+  fromRequest?: { requestId: string; featureId: string; taskId: string; title: string }
 }
 /** `inbound`: messages for this feature not yet delivered into a session. */
 export type FeatureView = Feature & { tasks: Task[]; gates: WorkflowGates; landing: string[]; inbound: StreamMessage[] }

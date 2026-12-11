@@ -225,7 +225,7 @@ export class WorkflowRunner {
 
   // ---- changing ----
 
-  async create(projectId: string, title: string, startText = ''): Promise<FeatureView> {
+  async create(projectId: string, title: string, startText = '', o: { fromRequest?: Feature['fromRequest'] } = {}): Promise<FeatureView> {
     this.assertOpen()
     const project = this.deps.projects.get(projectId)
     if (!project?.gitRoot) throw new Error('Features need a git project.')
@@ -239,6 +239,7 @@ export class WorkflowRunner {
     const feature: Feature = {
       id: randomUUID(), projectId, title: name, slug, createdAt: now, updatedAt: now,
       phase: 'requirements', specVersion: 0, tasksEdited: false, planningSessionIds: [],
+      ...(o.fromRequest ? { fromRequest: o.fromRequest } : {}),
     }
     // In memory first, so the new session's launch finds its feature; the queue holds its tool calls until it is recorded.
     const e = newEntry(feature, [])
@@ -1205,7 +1206,27 @@ export class WorkflowRunner {
         break
     }
     const r = await this.apply(e, event)
+    if (event.type === 'tasks_saved' && r.reply?.ok) await this.answerFromRequest(e)
     return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  /**
+   * A feature started from another feature's request has saved its plan: the requester's task now waits on the plan's
+   * last task, and the feature forgets the request. With the requester or its task gone, it only forgets it.
+   */
+  private async answerFromRequest(e: Entry): Promise<void> {
+    const q = e.feature.fromRequest
+    if (!q || (e.feature.phase !== 'plan_review' && e.feature.phase !== 'preparing')) return
+    const last = [...e.tasks].sort((a, b) => a.order - b.order).at(-1)
+    const from = this.features.get(q.featureId)
+    if (last && from && !from.removed && from.tasks.some((t) => t.id === q.taskId)) {
+      void this.post(from, { type: 'request_answered', requestId: q.requestId, accepted: true, ref: formatRef(e.feature.id, last.id) })
+    }
+    const { fromRequest: _answered, ...rest } = e.feature
+    const feature: Feature = { ...rest, updatedAt: this.now() }
+    await this.store.save(feature, e.tasks)
+    e.feature = feature
+    this.deps.broadcast({ type: 'feature.updated', feature: this.view(e) })
   }
 
   /**
@@ -1416,20 +1437,23 @@ export class WorkflowRunner {
   }
 
   /**
-   * Starts a new feature in the named project with the request as its starting text, then sends it the request, so
-   * its card is there once it has a plan. The requester's request now names that feature.
+   * Starts a new feature in the named project with the request as its starting text: that is its whole purpose, so it
+   * gets no request message or card. It remembers the request, and once its plan is saved the requester's task waits
+   * on the plan's last task. The requester's request now names that feature, so deleting it declines the request.
    */
   private async startRequestedFeature(e: Entry, ask: NewFeatureAsk, raw: unknown): Promise<void> {
     const task = proposedTask(raw)
     if ('error' in task) throw new Error(task.error)
     const startText = `${e.feature.title} asked for this work: ${ask.why}\n\nProposed task: ${task.title}\nNow: ${task.now}\nWant: ${task.want}\nDone when: ${task.doneWhen}`
-    const created = await this.create(ask.projectId, task.title, startText)
+    const fromRequest = { requestId: ask.requestId, featureId: e.feature.id, taskId: ask.taskId, title: e.feature.title }
+    const created = await this.create(ask.projectId, task.title, startText, { fromRequest })
     const r = await this.apply(e, { type: 'ask_answered', askId: ask.id, accept: true })
     if (r.error !== undefined) throw new Error(r.error)
     const linked = await this.apply(e, { type: 'request_target_created', requestId: ask.requestId, featureId: created.id })
     if (linked.error !== undefined) throw new Error(linked.error)
     // A new feature deleted before its id was recorded here declines the request, like any deleted target.
-    this.deliverRequest(e, { id: created.id, title: created.title }, { requestId: ask.requestId, taskId: ask.taskId, task, why: ask.why })
+    const nf = this.features.get(created.id)
+    if (!nf || nf.removed) void this.post(e, { type: 'request_answered', requestId: ask.requestId, accepted: false, note: `${created.title} was deleted.` })
   }
 
   /**
