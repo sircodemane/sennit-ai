@@ -25,6 +25,28 @@ Sennit prints a link such as `http://127.0.0.1:7373/?t=...` and opens it. The to
 
 Options: `--no-open` (do not open the browser), `--port <n>` (default 7373).
 
+## Use Sennit from another machine
+
+Sennit listens on 127.0.0.1 only, so to drive it from another computer, reach it through an SSH tunnel. The machine running Sennit needs an SSH server (on Windows, install the optional OpenSSH Server feature).
+
+On the machine that runs Sennit, start it on a port the other machine is not using, so both can run a Sennit at once:
+
+```
+sennit --port 7374 --no-open
+```
+
+Keep it running after you log out: start it in `tmux` or as a service rather than from an SSH session.
+
+On the machine you sit at:
+
+```
+ssh -N -L 7374:127.0.0.1:7374 you@sennit-host
+```
+
+Then read the token from the other machine's `server.json` in its Sennit folder (`ssh you@sennit-host cat ~/.sennit/server.json`, or `type %USERPROFILE%\.sennit\server.json` if it runs Windows, whose SSH server starts commands in cmd) and open `http://localhost:7374/?t=<token>`.
+
+Both ends of the tunnel must use the same port number. Sennit only accepts requests addressed to `localhost:<its own port>`, a guard against DNS rebinding, so a tunnel from local port 7375 to remote port 7374 gets "Host not allowed". A new token is made each time the remote Sennit starts, so read it again after a restart.
+
 ## Development
 
 Run these in two terminals:
