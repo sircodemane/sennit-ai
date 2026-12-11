@@ -41,3 +41,8 @@ export function cloneDir(home: string, projectId: string, slug: string): string 
 export function snapshotDir(home: string, featureId: string, commit: string): string {
   return path.join(home, 'snapshots', featureId, commit.slice(0, 12));
 }
+
+/** The empty folder Claude starts in when Sennit only reads its models and account: no project's settings load there. */
+export function claudeInfoDir(home: string): string {
+  return path.join(home, 'claude-info');
+}

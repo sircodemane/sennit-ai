@@ -1,8 +1,9 @@
 ---
 title: Models, effort levels and the account are missing until the first session starts
 type: qol
-status: open
+status: done
 found: 2026-12-10, the user's first run of Sennit on a new machine
+closed: 2026-12-11, fetchClaudeInfo (server/claude/claude-info.ts) sends a plain initialize to a throwaway `claude -p --no-session-persistence --setting-sources local --strict-mcp-config` in an empty folder, at start-up, on Re-check and on a Claude path change
 ---
 
 ## Now
@@ -39,3 +40,19 @@ Proposed by Claude:
   - Whether a start-up with no message leaves a session in Claude's own history (`~/.claude/projects/…`). If it does, pass `--no-session-persistence`, if this CLI version supports it.
   - Which folder to start it in. The person's home or Sennit's home avoids loading any one project's `.claude/settings.json`. But a project's settings can change which models are offered, so the global list may differ from what a session in that project sees.
 - Related: `2026-12-10-model-and-effort-per-workflow-step.md`, whose per-step model and effort pickers need this list as well.
+
+Checked against the real CLI (2.1.339, Windows), 2026-12-11:
+
+- `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --setting-sources local --strict-mcp-config`, started in an empty folder, sent only `{"type":"control_request","request_id":"…","request":{"subtype":"initialize"}}` and then stdin closed: the `control_response` arrives in about 0.5 s with `claude_code_version`, `account` (email, organization, subscriptionType) and the full `models` list with `supportedEffortLevels`. The process exits 0 within about 1 s. No session file appears under `~/.claude/projects` and nothing is written to the folder. No tokens are spent.
+- `--setting-sources local` from an empty folder loads no user or project settings, so the person's plugins, hooks (`SessionStart` and the rest) and `enabledPlugins` don't run. `--strict-mcp-config` with no `--mcp-config` starts no MCP server.
+- `--bare` was rejected: it skips OAuth, so `account` comes back as `{ tokenSource: 'none' }`, with no email.
+- The folder is one Sennit owns (`<sennit home>/claude-info`, made if missing), never a project folder.
+- The initialize carries no gate hooks and no `sdkMcpServers`: no tool runs, and the `hooks_applied` check is for sessions. The minimum CLI version is still enforced.
+- The list a real session reports may differ (a project's or the person's settings can change the models). `session.ready` still writes the cache, so a real session's list wins until the next fetch.
+
+How it was built:
+
+- A small function, `fetchClaudeInfo` in `server/claude/claude-info.ts`, not a mode of the connection: the connection is all session (gate hooks, decisions, events, the `hooks_applied` refusal), and a mode that turned those off would touch most of it. The function reuses the connection's pieces instead: `spawnClaude` (spawn plus the Windows job object, now shared with sessions), `childEnv`, `createLineBuffer`, `parseAccount`, `parseModels`, the start-up timeout and the version check.
+- `createSennit` runs it (not awaited) after start-up, on Re-check (`refreshHealth`, which also covers the health check finding a new CLI version, since that is the only place health is recomputed), and when `claudePath` changes in Settings. A request while one runs queues one more run. It uses the same `claudeCommand` as sessions, so tests inject the fake Claude the same way. One `saveCache` serves it and `session.ready`; it also updates the health's account and broadcasts `settings` and `health`.
+- Clean-up: stdin is closed straight after the request, so Claude exits by itself; if it hasn't within 2 s (or on timeout or shutdown) its tree is killed, by closing the job object on Windows or with `killTree`. Shutdown aborts a run under way and waits for it.
+- A failure is logged to the console only; the cache is left as it was.

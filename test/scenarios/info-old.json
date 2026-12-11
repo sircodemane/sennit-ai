@@ -1,0 +1,8 @@
+{
+  "initialize": {
+    "claude_code_version": "2.1.300",
+    "account": { "email": "test@example.invalid" },
+    "models": [{ "value": "default", "displayName": "Default" }]
+  },
+  "steps": []
+}

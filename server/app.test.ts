@@ -1,9 +1,9 @@
 import os from 'node:os'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerEvent, Snapshot } from '../shared/types.ts'
-import { tmpHome } from '../test/helpers.ts'
+import { fakeLaunch, readTranscript, tmpHome } from '../test/helpers.ts'
 import { writeLegacyHome } from '../test/legacy-fixture.ts'
 import { createSennit } from './app.ts'
 import { dbFile, openDb } from './db/db.ts'
@@ -70,11 +70,11 @@ async function snapshot(port: number): Promise<Snapshot> {
   throw new Error('no snapshot')
 }
 
-const waitFor = async <T>(get: () => T | undefined, what: string): Promise<T> => {
+const waitFor = async <T>(get: () => T | undefined | false | Promise<T | undefined | false>, what: string): Promise<T> => {
   const deadline = Date.now() + 5_000
   for (;;) {
-    const v = get()
-    if (v !== undefined) return v
+    const v = await get()
+    if (v !== undefined && v !== false) return v
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await new Promise((r) => setTimeout(r, 20))
   }
@@ -254,6 +254,142 @@ describe('createSennit', () => {
       if (Date.now() > deadline) throw new Error('server still answering')
       await new Promise((r) => setTimeout(r, 20))
     }
+  })
+
+  describe("reads Claude's models and account at start-up", () => {
+    const transcripts: string[] = []
+    afterEach(async () => {
+      vi.restoreAllMocks()
+      await Promise.all(transcripts.splice(0).map((t) => fs.rm(t, { force: true })))
+    })
+
+    /** A claudeCommand that runs the fake with `scenario`, counting its launches; `hold` delays every launch until released. */
+    function fakeCommand(scenario: string) {
+      const fake = fakeLaunch(scenario)
+      transcripts.push(fake.transcript)
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      let launches = 0
+      return {
+        fake,
+        release,
+        launches: () => launches,
+        claudeCommand: async () => {
+          launches++
+          await held
+          return { command: fake.command, prefixArgs: fake.prefixArgs, env: fake.env }
+        },
+      }
+    }
+
+    /** The `settings` events broadcast while the stream is open. */
+    async function watchSettings(port: number) {
+      const abort = new AbortController()
+      const res = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { 'x-sennit-token': TOKEN }, signal: abort.signal })
+      const seen: ServerEvent[] = []
+      const opened = new Promise<void>((resolve) => {
+        void (async () => {
+          const decoder = new TextDecoder()
+          let buf = ''
+          try {
+            for await (const chunk of res.body!) {
+              buf += decoder.decode(chunk, { stream: true })
+              let end: number
+              while ((end = buf.indexOf('\n\n')) >= 0) {
+                const block = buf.slice(0, end)
+                buf = buf.slice(end + 2)
+                const line = block.split('\n').find((l) => l.startsWith('data: '))
+                if (!line) continue
+                const e = JSON.parse(line.slice(6)) as ServerEvent
+                if (e.type === 'snapshot') resolve()
+                else seen.push(e)
+              }
+            }
+          } catch {
+            // aborted
+          }
+        })()
+      })
+      await opened
+      return { seen, close: () => abort.abort() }
+    }
+
+    const fetches = async (transcript: string) => (await readTranscript(transcript).catch(() => [])).filter((r) => Array.isArray(r.argv)).length
+
+    it('fills an empty cache without creating a session, and broadcasts settings', async () => {
+      const cmd = fakeCommand('info.json')
+      const sennit = await start({ claudeCommand: cmd.claudeCommand })
+      const before = await snapshot(sennit.port)
+      expect(before.settings.cache).toEqual({ models: null, account: null, cliVersion: null })
+      const events = await watchSettings(sennit.port)
+      cmd.release()
+      const e = await waitFor(() => events.seen.find((x) => x.type === 'settings'), 'a settings broadcast')
+      events.close()
+      expect(e.type === 'settings' && e.settings.cache).toEqual({
+        cliVersion: '2.1.339',
+        account: { email: 'test@example.invalid', organization: 'Example', subscriptionType: 'max' },
+        models: [
+          { value: 'default', displayName: 'Default (recommended)', description: 'Opus', supportedEffortLevels: ['low', 'medium', 'high'] },
+          { value: 'haiku', displayName: 'Haiku' },
+        ],
+      })
+      const after = await snapshot(sennit.port)
+      expect(after.settings.cache.cliVersion).toBe('2.1.339')
+      expect(after.health.account).toEqual({ email: 'test@example.invalid', organization: 'Example', subscriptionType: 'max' })
+      expect(after.sessions).toEqual([])
+      expect(sennit.manager.list()).toEqual([])
+      const db = openDb(dbFile(home))
+      try {
+        expect(loadSettings(db).cache.cliVersion).toBe('2.1.339')
+      } finally {
+        db.close()
+      }
+      // Run in an empty folder of Sennit's own, with only a plain initialize.
+      const t = await readTranscript(cmd.fake.transcript)
+      expect(t[0].argv).toEqual(expect.arrayContaining(['--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config']))
+      expect(path.dirname(t[0].cwd)).toBe(home)
+      expect(await fs.readdir(t[0].cwd)).toEqual([])
+      expect(t[1].request).toEqual({ subtype: 'initialize' })
+    })
+
+    it('leaves the cache as it was when Claude exits during start-up, and Sennit still starts', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const cmd = fakeCommand('startup-crash.json')
+      cmd.release()
+      const sennit = await start({ claudeCommand: cmd.claudeCommand })
+      await waitFor(() => warn.mock.calls.find((c) => String(c[0]).includes('Claude exited during start-up')), 'the failure in the console')
+      const snap = await snapshot(sennit.port)
+      expect(snap.settings.cache).toEqual({ models: null, account: null, cliVersion: null })
+      expect(snap.sessions).toEqual([])
+    })
+
+    it('leaves the cache as it was when Claude is too old', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const cmd = fakeCommand('info-old.json')
+      cmd.release()
+      const sennit = await start({ claudeCommand: cmd.claudeCommand })
+      await waitFor(() => warn.mock.calls.find((c) => String(c[0]).includes('too old')), 'the failure in the console')
+      expect((await snapshot(sennit.port)).settings.cache).toEqual({ models: null, account: null, cliVersion: null })
+    })
+
+    it('runs again on Re-check and when the Claude path changes', async () => {
+      const cmd = fakeCommand('info.json')
+      cmd.release()
+      const sennit = await start({ claudeCommand: cmd.claudeCommand })
+      await waitFor(async () => (await snapshot(sennit.port)).settings.cache.cliVersion ?? undefined, 'the first fetch')
+      await waitFor(async () => (await fetches(cmd.fake.transcript)) === 1, 'one fetch')
+
+      expect((await post(sennit.port, '/api/health/refresh', {})).status).toBe(200)
+      await waitFor(async () => (await fetches(cmd.fake.transcript)) === 2, 'a fetch on Re-check')
+
+      const settings = (await snapshot(sennit.port)).settings
+      expect((await post(sennit.port, '/api/settings', { ...settings, sleepAfterMinutes: 7 })).status).toBe(200)
+      expect((await post(sennit.port, '/api/settings', { ...settings, claudePath: path.join(home, 'claude.exe') })).status).toBe(200)
+      await waitFor(async () => (await fetches(cmd.fake.transcript)) === 3, 'a fetch after the path changed')
+      await new Promise((r) => setTimeout(r, 300))
+      expect(await fetches(cmd.fake.transcript)).toBe(3) // the unrelated change ran none
+      expect(cmd.launches()).toBe(3)
+    })
   })
 
   it('shutdown is idempotent and closes the server', async () => {

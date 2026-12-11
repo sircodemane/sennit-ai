@@ -91,7 +91,7 @@ type GateAsk = { rule?: GateRule; unclear?: true; candidates?: GateRule[] }
 const DEFAULT_DENY = 'The user denied this in Sennit.'
 const DENY_WITH_NOTE = 'The user denied this in Sennit, with this note:'
 const STDERR_TAIL_CHARS = 2048
-const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
+export const DEFAULT_STARTUP_TIMEOUT_MS = 60_000
 const DEFAULT_CONTROL_TIMEOUT_MS = 10_000
 const DEFAULT_EXIT_GRACE_MS = 2000
 const SUGGESTION_LABELS = new Map<unknown, string>([
@@ -105,7 +105,7 @@ type Obj = Record<string, any>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown): v is string => typeof v === 'string'
 const lastLine = (s: string) => s.trimEnd().split('\n').pop() ?? ''
-const exitedMessage = ({ code, stderrTail }: { code: number | null; stderrTail: string }) => {
+export const exitedMessage = ({ code, stderrTail }: { code: number | null; stderrTail: string }) => {
   const why = lastLine(stderrTail)
   return `Claude exited during start-up${code === null ? '' : ` (code ${code})`}${why ? `: ${why}` : ''}`
 }
@@ -188,6 +188,35 @@ export function createLineBuffer(onLine: (line: string) => void): { push(chunk: 
   }
 }
 
+export type SpawnedClaude = { child: ChildProcessWithoutNullStreams; pid: number; job: KillOnCloseJob | null }
+
+/**
+ * Spawn Claude in a process tree Sennit can clean up: on Windows inside a kill-on-close job object (`job`; null when
+ * none is available, and then `killTree(pid)` is the cleanup), elsewhere as the leader of a new process group.
+ */
+export function spawnClaude(
+  launch: { command: string; prefixArgs?: string[]; args: string[]; cwd: string; baseEnv?: NodeJS.ProcessEnv },
+  createJob: () => KillOnCloseJob | null = createKillOnCloseJob,
+): SpawnedClaude {
+  const child = spawn(launch.command, [...(launch.prefixArgs ?? []), ...launch.args], {
+    cwd: launch.cwd,
+    shell: false,
+    detached: process.platform !== 'win32',
+    stdio: 'pipe',
+    windowsHide: true,
+    env: childEnv(launch.baseEnv ?? process.env),
+  })
+  const pid = child.pid ?? -1
+  let job = createJob()
+  if (job && !(pid > 0 && job.assign(pid))) {
+    // Not in the job, so closing it would kill nothing: use killTree instead.
+    if (pid > 0) console.warn(`Sennit: could not put Claude (pid ${pid}) in a job object; using taskkill for cleanup.`)
+    job.close()
+    job = null
+  }
+  return { child, pid, job }
+}
+
 /** Spawn Claude, complete the `initialize` handshake (refusing CLIs that cannot guarantee the gate) and return the connection. */
 export async function startClaude(launch: ClaudeLaunch, deps: Deps): Promise<ClaudeConnection> {
   const conn = new Connection(launch, deps)
@@ -234,22 +263,10 @@ class Connection implements ClaudeConnection {
     this.launch = launch
     this.deps = deps
     this.exited = new Promise((resolve) => { this.resolveExited = resolve })
-    this.child = spawn(launch.command, [...(launch.prefixArgs ?? []), ...claudeArgs(launch)], {
-      cwd: launch.cwd,
-      shell: false,
-      detached: process.platform !== 'win32',
-      stdio: 'pipe',
-      windowsHide: true,
-      env: childEnv(launch.baseEnv ?? process.env),
-    })
-    this.pid = this.child.pid ?? -1
-    this.job = (deps.createJob ?? createKillOnCloseJob)()
-    if (this.job && !(this.pid > 0 && this.job.assign(this.pid))) {
-      // Not in the job, so closing it would kill nothing: use killTree instead.
-      if (this.pid > 0) console.warn(`Sennit: could not put Claude (pid ${this.pid}) in a job object; using taskkill for cleanup.`)
-      this.job.close()
-      this.job = null
-    }
+    const spawned = spawnClaude({ ...launch, args: claudeArgs(launch) }, deps.createJob)
+    this.child = spawned.child
+    this.pid = spawned.pid
+    this.job = spawned.job
     this.child.stdout.setEncoding('utf8')
     this.child.stderr.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.lines.push(chunk))
@@ -734,7 +751,7 @@ class Connection implements ClaudeConnection {
   }
 }
 
-function parseAccount(v: unknown): AccountInfo | null {
+export function parseAccount(v: unknown): AccountInfo | null {
   if (!isObj(v)) return null
   const account: AccountInfo = {}
   if (str(v.email)) account.email = v.email
@@ -743,7 +760,7 @@ function parseAccount(v: unknown): AccountInfo | null {
   return account
 }
 
-function parseModels(v: unknown): ModelInfo[] {
+export function parseModels(v: unknown): ModelInfo[] {
   if (!Array.isArray(v)) return []
   return v.filter((m): m is Obj => isObj(m) && str(m.value)).map((m) => {
     const model: ModelInfo = { value: m.value, displayName: str(m.displayName) ? m.displayName : m.value }

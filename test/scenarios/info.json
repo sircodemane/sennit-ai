@@ -1,0 +1,11 @@
+{
+  "initialize": {
+    "claude_code_version": "2.1.339",
+    "account": { "email": "test@example.invalid", "organization": "Example", "subscriptionType": "max" },
+    "models": [
+      { "value": "default", "displayName": "Default (recommended)", "description": "Opus", "supportedEffortLevels": ["low", "medium", "high"] },
+      { "value": "haiku", "displayName": "Haiku" }
+    ]
+  },
+  "steps": []
+}

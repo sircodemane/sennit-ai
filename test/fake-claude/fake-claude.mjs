@@ -1,6 +1,6 @@
 // Scriptable fake `claude` for protocol tests. Run as `node fake-claude.mjs <claude args>` with
 //   FAKE_CLAUDE_SCENARIO=<scenario json>  FAKE_CLAUDE_TRANSCRIPT=<file>
-// Every frame received on stdin is appended to the transcript (first line: argv, pid and env as
+// Every frame received on stdin is appended to the transcript (first line: argv, pid, cwd and env as
 // seen; unset env vars are recorded as null).
 //
 // Scenario `"noInitReply": true` records initialize but never answers it (no system/init either);
@@ -54,6 +54,7 @@ const record = (obj) => { if (transcriptPath) fs.appendFileSync(transcriptPath, 
 record({
   argv,
   pid: process.pid,
+  cwd: process.cwd(),
   env: {
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ?? null,
     CLAUDECODE: process.env.CLAUDECODE ?? null,

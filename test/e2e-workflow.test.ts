@@ -74,6 +74,7 @@ async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
       return fake
     },
     resolveClaude: async () => ({ command: 'fake-claude', version: '2.1.337' }),
+    readClaudeInfo: false, // each launch takes the next session's scenario
     assessQuietMs: 0,
   })
   cleanups.push(() => sennit.shutdown())

@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
+import { fetchClaudeInfo } from './claude/claude-info.ts'
 import { computeHealth } from './health.ts'
+import { claudeInfoDir, PRIVATE_DIR } from './paths.ts'
 import type { App } from './http/routes.ts'
 import { defaultFolderPicker } from './pick-folder.ts'
 import { startHttpServer } from './http/server.ts'
@@ -40,6 +42,11 @@ export type SennitOptions = {
   onQuit?: () => void
   /** Where the summary of the one-time import of the old files goes. Default: console.log. */
   log?: (line: string) => void
+  /**
+   * Read Claude's models, account and version without a session (at start-up, on Re-check, when the Claude path
+   * changes). Default true. Tests whose `claudeCommand` hands out one scenario per session pass false.
+   */
+  readClaudeInfo?: boolean
   /** How long a feature's messages wait for more before its assessor starts. Default: the runner's ASSESS_QUIET_MS. Tests pass 0. */
   assessQuietMs?: number
 }
@@ -94,6 +101,11 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     return value
   }
   const currentSettings = (): Settings => loaded(settings, 'Settings are')
+  const claudeCommand: SessionManagerDeps['claudeCommand'] = opts.claudeCommand ?? (async () => {
+    const found = await resolve(currentSettings().claudePath)
+    if ('error' in found) throw new Error(found.error)
+    return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
+  })
 
   const hub = new SseHub(() => ({
     projects: loaded(projects, 'Projects are').list(),
@@ -105,6 +117,50 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     features: runner?.list() ?? [],
   }))
 
+  // What Claude reports about itself (CLI version, models, account), from a session's start-up or from readClaudeInfo.
+  const saveCache = async (cache: Settings['cache']): Promise<void> => {
+    const save = loaded(writeSettings, 'Settings are')
+    const current = currentSettings()
+    current.cache = cache
+    await save()
+    health = { ...health, account: cache.account }
+    hub.broadcast({ type: 'settings', settings: current })
+    hub.broadcast({ type: 'health', health })
+  }
+
+  // Read the cache's contents from Claude without a session, in the background: at start-up, on Re-check, and when the
+  // Claude path changes. It goes around the session manager, so it never shows as a session. A call while one runs
+  // runs once more after it. A failure keeps the cache as it was: the health check already reports a missing or old
+  // Claude, so it only goes to the console.
+  const infoAbort = new AbortController()
+  let infoRun: Promise<void> | undefined
+  let infoAgain = false
+  const readInfoOnce = async (): Promise<void> => {
+    try {
+      const cmd = await claudeCommand()
+      const cwd = claudeInfoDir(home)
+      await fs.promises.mkdir(cwd, { recursive: true, mode: PRIVATE_DIR })
+      const info = await fetchClaudeInfo({ command: cmd.command, prefixArgs: cmd.prefixArgs, cwd, baseEnv: { ...process.env, ...cmd.env } }, { signal: infoAbort.signal })
+      if (infoAbort.signal.aborted) return
+      await saveCache(info)
+    } catch (err) {
+      if (!infoAbort.signal.aborted) console.warn(`Sennit could not read the models and account from Claude Code: ${(err as Error).message}`)
+    }
+  }
+  const readClaudeInfo = (): void => {
+    if (opts.readClaudeInfo === false || infoAbort.signal.aborted) return
+    if (infoRun) {
+      infoAgain = true
+      return
+    }
+    infoRun = (async () => {
+      do {
+        infoAgain = false
+        await readInfoOnce()
+      } while (infoAgain && !infoAbort.signal.aborted)
+    })().finally(() => { infoRun = undefined })
+  }
+
   const pickFolder = defaultFolderPicker()
   let server: Awaited<ReturnType<typeof startHttpServer>>
   let tick: NodeJS.Timeout | undefined
@@ -113,6 +169,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     stopping ??= (async () => {
       clearInterval(tick)
       pickFolder.close() // an open folder dialog would outlive Sennit
+      infoAbort.abort()
+      await infoRun // never rejects; Claude is gone once it settles
       try {
         await runner?.shutdown()
       } finally {
@@ -157,10 +215,13 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         if (settings === next) settings = previous // not saved: keep what is on disk, unless changed again since
         throw err
       }
+      if (next.claudePath !== previous.claudePath) readClaudeInfo()
     },
-    // The route broadcasts `health` after this resolves.
+    // The route broadcasts `health` after this resolves. Re-check reads Claude's details again too: a new CLI version
+    // or account shows there.
     refreshHealth: async () => {
       health = await computeHealth({ home, settings: currentSettings(), resolve })
+      readClaudeInfo()
       return health
     },
     quit: () => {
@@ -197,17 +258,9 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       projects: projectStore,
       settings: currentSettings,
       saveSettings: save,
-      saveCache: async (cache) => {
-        const current = currentSettings()
-        current.cache = cache
-        await save()
-        hub.broadcast({ type: 'settings', settings: current })
-      },
-      claudeCommand: opts.claudeCommand ?? (async () => {
-        const found = await resolve(currentSettings().claudePath)
-        if ('error' in found) throw new Error(found.error)
-        return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
-      }),
+      // A real session's list wins until the next read: a project's or the person's settings can change the models.
+      saveCache,
+      claudeCommand,
       inbox,
       broadcast: (e) => {
         hub.broadcast(e)
@@ -227,6 +280,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       ...(opts.assessQuietMs !== undefined ? { assessQuietMs: opts.assessQuietMs } : {}),
     })
     health = await computeHealth({ home, settings: currentSettings(), resolve })
+    readClaudeInfo() // not awaited: Sennit starts with what is cached
     tick = setInterval(() => {
       sessions.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
     }, TICK_MS)
