@@ -87,11 +87,11 @@ function Age({ createdAt }: { createdAt: string }) {
   return <span className={styles.age}>{ageLabel(createdAt, at)}</span>
 }
 
-/** Text in a `<pre>`: pretty JSON of `input`, or `text` as given. Long text collapses to its first lines. */
-function RawInput({ input, text }: { input?: unknown; text?: string }) {
+/** Text in a `<pre>`: pretty JSON of `input`, or `text` as given. Long text collapses to its first lines unless `whole`. */
+function RawInput({ input, text, whole = false }: { input?: unknown; text?: string; whole?: boolean }) {
   const [all, setAll] = useState(false)
   const lines = (text ?? JSON.stringify(input, null, 2) ?? '').split('\n')
-  const long = lines.length > RAW_COLLAPSE_LINES
+  const long = !whole && lines.length > RAW_COLLAPSE_LINES
   return (
     <>
       <pre className={styles.raw} data-testid="raw-input">
@@ -108,25 +108,62 @@ function RawInput({ input, text }: { input?: unknown; text?: string }) {
 
 /**
  * The complete tool input behind an expander, so the person sees exactly what they approve. A `command` is shown
- * verbatim, line breaks and all; anything else as pretty JSON.
+ * verbatim, line breaks and all; anything else as pretty JSON. Controlled when `shown` and `onToggle` are given.
  */
-function FullInput({ input }: { input: Record<string, unknown> }) {
-  const [shown, setShown] = useState(false)
+function FullInput({
+  input,
+  what = 'full input',
+  lines,
+  shown: shownProp,
+  onToggle,
+  omit = [],
+}: {
+  input: Record<string, unknown>
+  what?: string
+  /** A line count for the Show label. */
+  lines?: number
+  shown?: boolean
+  onToggle?: () => void
+  /** Fields already on the card, left out of the rest. */
+  omit?: string[]
+}) {
+  const [own, setOwn] = useState(false)
+  const shown = shownProp ?? own
   const { command, ...rest } = input
+  for (const k of omit) delete rest[k]
   const verbatim = typeof command === 'string'
   return (
     <div className={styles.fullInput}>
-      <Button variant="plain" className={styles.link} aria-expanded={shown} onClick={() => setShown(!shown)}>
-        {shown ? 'Hide full input' : 'Show full input'}
+      <Button variant="plain" className={styles.link} aria-expanded={shown} onClick={onToggle ?? (() => setOwn(!own))}>
+        {shown ? `Hide ${what}` : `Show ${what}${lines ? ` (${lines} lines)` : ''}`}
       </Button>
       {shown && (
         <>
-          {verbatim ? <RawInput text={command} /> : <RawInput input={input} />}
+          {verbatim ? <RawInput text={command} whole /> : <RawInput input={input} />}
           {verbatim && Object.keys(rest).length > 0 && <RawInput input={rest} />}
         </>
       )}
     </div>
   )
+}
+
+/** Lines and characters of a command the card shows before it's cut: one line inline, two in the inbox. */
+const PREVIEW = { compact: { lines: 1, chars: 80 }, stacked: { lines: 2, chars: 160 } }
+
+/**
+ * What a permission or gate card shows of the request. A string `command` is kept verbatim and cut to its first lines;
+ * it's `cut` when it has more lines than that or more characters than about fit, and CSS clamps what's left.
+ * Claude's `description` of a command is the headline. Other tools show `actionSummary`, uncut.
+ */
+function requestPreview(toolName: string, input: Record<string, unknown>, compact: boolean) {
+  const command = typeof input.command === 'string' ? input.command : undefined
+  const description = command !== undefined && typeof input.description === 'string' ? input.description.trim() : ''
+  if (command === undefined) return { text: actionSummary(toolName, input), cut: false, lines: 1, description }
+  const max = compact ? PREVIEW.compact : PREVIEW.stacked
+  const lines = command.replace(/\s+$/, '').split('\n')
+  const more = lines.length > max.lines
+  const text = lines.slice(0, max.lines).join('\n') + (more ? ' …' : '')
+  return { text, cut: more || command.length > max.chars, lines: lines.length, description }
 }
 
 /** The session's title (a link to it) and the age. The project's path is the tooltip, since the title alone can be vague. */
@@ -153,10 +190,10 @@ function Reason({ decision }: { decision: Decision }) {
 }
 
 /**
- * Allow, always allow and deny for a permission or gate request. In the one-row inline layout Deny sits with the
- * other buttons and "Add a note" opens the note field below; in the stacked layout the note field is always there.
+ * Allow, always allow and deny for a permission or gate request, on one row after `lead`; "Add a note" opens the
+ * note field below.
  */
-function PermissionActions({ decision, busy, row, lead }: { decision: Decision; busy: boolean; row: boolean; lead?: ReactNode }) {
+function PermissionActions({ decision, busy, lead }: { decision: Decision; busy: boolean; lead?: ReactNode }) {
   const id = decision.id
   const [note, setNote] = useState('')
   const [noteOpen, setNoteOpen] = useState(false)
@@ -174,43 +211,25 @@ function PermissionActions({ decision, busy, row, lead }: { decision: Decision; 
           Always allow ({decision.suggestionLabel})
         </Button>
       )}
-      {row && (
-        <>
-          <Button disabled={busy} onClick={deny}>
-            Deny
-          </Button>
-          {!noteOpen && (
-            <Button variant="plain" disabled={busy} onClick={() => setNoteOpen(true)}>
-              Add a note
-            </Button>
-          )}
-        </>
+      <Button disabled={busy} onClick={deny}>
+        Deny
+      </Button>
+      {!noteOpen && (
+        <Button variant="plain" disabled={busy} onClick={() => setNoteOpen(true)}>
+          Add a note
+        </Button>
       )}
     </div>
   )
-  const noteField = (
-    <input type="text" className={styles.field} aria-label={placeholder} placeholder={placeholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
-  )
-  if (row) {
-    return (
-      <>
-        <div className={styles.row}>
-          {lead}
-          {buttons}
-        </div>
-        {noteOpen && noteField}
-      </>
-    )
-  }
   return (
     <>
-      {buttons}
-      <div className={styles.deny}>
-        {noteField}
-        <Button disabled={busy} onClick={deny}>
-          Deny
-        </Button>
+      <div className={styles.row}>
+        {lead}
+        {buttons}
       </div>
+      {noteOpen && (
+        <input type="text" className={styles.field} aria-label={placeholder} placeholder={placeholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+      )}
     </>
   )
 }
@@ -240,62 +259,94 @@ function unclearGate(candidates: GateRule[]): { title: string; mayRun?: string }
   return { title, mayRun: `It may run something your gates ask about: ${candidates.map((r) => r.pattern || r.tool).join(', ')}` }
 }
 
+/**
+ * A permission or gate request, the same in both layouts: Claude's description of the command as the headline, the
+ * command cut short with the full text a click away (shown in place of the short one), then the buttons.
+ */
+function ToolRequest({ decision, busy, compact }: { decision: Decision; busy: boolean; compact: boolean }) {
+  const [shown, setShown] = useState(false)
+  const preview = requestPreview(decision.toolName, decision.input, compact)
+  const gateRule = decision.kind === 'gate' ? decision.gateRule : undefined
+  const unclear = decision.kind === 'gate' && decision.gateUnclear === true ? unclearGate(decision.gateCandidates ?? []) : undefined
+  const gateLine = unclear ? (
+    compact ? (
+      <div className={styles.note}>{unclear.mayRun ? `${unclear.title}. ${unclear.mayRun}` : unclear.title}</div>
+    ) : (
+      unclear.mayRun && <div className={styles.note}>{unclear.mayRun}</div>
+    )
+  ) : (
+    gateRule && (
+      <div className={styles.note}>
+        Your gate: {gateRule.tool}
+        {gateRule.pattern ? ` ${gateRule.pattern}` : ''}
+      </div>
+    )
+  )
+  // Plain text, not Markdown: the asking agent's own words about its command.
+  const description = preview.description !== '' && (
+    <div className={styles.said} data-testid="claude-description" title={preview.description}>
+      <span className={styles.saidBy}>Claude says</span> {preview.description}
+    </div>
+  )
+  const short =
+    !shown &&
+    preview.text !== '' &&
+    (compact ? (
+      <b className={styles.command} data-testid="command-preview">
+        {preview.text}
+      </b>
+    ) : (
+      <pre className={`${styles.code} ${styles.clamp}`} data-testid="command-preview">
+        {preview.text}
+      </pre>
+    ))
+  const what = (
+    <div className={compact ? styles.what : styles.whatStacked}>
+      <span className={styles.tool}>{decision.toolName}</span>
+      {short}
+    </div>
+  )
+  const full = (
+    <FullInput
+      input={decision.input}
+      what={preview.cut ? 'full command' : 'full input'}
+      lines={preview.cut && preview.lines > 1 ? preview.lines : undefined}
+      shown={shown}
+      onToggle={() => setShown(!shown)}
+      omit={preview.description !== '' ? ['description'] : []}
+    />
+  )
+  if (compact) {
+    // The tool and command share a row with the buttons.
+    return (
+      <>
+        {description}
+        <PermissionActions decision={decision} busy={busy} lead={what} />
+        <Reason decision={decision} />
+        {gateLine}
+        {full}
+      </>
+    )
+  }
+  return (
+    <>
+      {unclear && <div className={styles.kind}>{unclear.title}</div>}
+      {description}
+      {what}
+      {full}
+      <Reason decision={decision} />
+      {gateLine}
+      <PermissionActions decision={decision} busy={busy} />
+    </>
+  )
+}
+
 function Body({ decision, busy, compact }: { decision: Decision; busy: boolean; compact: boolean }) {
   const id = decision.id
   switch (decision.kind) {
     case 'permission':
-    case 'gate': {
-      const summary = actionSummary(decision.toolName, decision.input)
-      const gateRule = decision.kind === 'gate' ? decision.gateRule : undefined
-      const unclear = decision.kind === 'gate' && decision.gateUnclear === true ? unclearGate(decision.gateCandidates ?? []) : undefined
-      const gateLine = unclear ? (
-        compact ? (
-          <div className={styles.note}>{unclear.mayRun ? `${unclear.title}. ${unclear.mayRun}` : unclear.title}</div>
-        ) : (
-          unclear.mayRun && <div className={styles.note}>{unclear.mayRun}</div>
-        )
-      ) : (
-        gateRule && (
-          <div className={styles.note}>
-            Your gate: {gateRule.tool}
-            {gateRule.pattern ? ` ${gateRule.pattern}` : ''}
-          </div>
-        )
-      )
-      if (compact) {
-        // One row: the command in bold, the buttons on the right.
-        return (
-          <>
-            <PermissionActions
-              decision={decision}
-              busy={busy}
-              row
-              lead={
-                <div className={styles.what}>
-                  <span className={styles.tool}>{decision.toolName}</span>
-                  {summary !== '' && <b className={styles.command}>{summary}</b>}
-                </div>
-              }
-            />
-            <Reason decision={decision} />
-            {gateLine}
-            <FullInput input={decision.input} />
-          </>
-        )
-      }
-      return (
-        <>
-          <div className={styles.kind}>
-            {unclear ? unclear.title : gateRule ? `Ask before ${gateRule.pattern || gateRule.tool}` : `Allow ${decision.toolName}?`}
-          </div>
-          {summary !== '' && <div className={styles.code}>{summary}</div>}
-          <Reason decision={decision} />
-          {gateLine}
-          <FullInput input={decision.input} />
-          <PermissionActions decision={decision} busy={busy} row={false} />
-        </>
-      )
-    }
+    case 'gate':
+      return <ToolRequest decision={decision} busy={busy} compact={compact} />
     case 'question': {
       const questions = questionsOf(decision.input)
       if (questions.length === 0) {
