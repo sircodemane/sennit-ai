@@ -794,6 +794,10 @@ export class WorkflowRunner {
       case 'start_assessor':
         this.track(e, this.startAssessor(e, feature, tasks))
         return
+      case 'release_assessment':
+        // Pending again, with no assessment soon: the next news brings them along.
+        this.messages.release(feature.id, effect.assessmentId)
+        return
     }
   }
 

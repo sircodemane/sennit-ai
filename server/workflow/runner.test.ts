@@ -1747,6 +1747,67 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     expect(await tool(next, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' })).toEqual({ ok: true, text: ASSESSED_REPLY })
   })
 
+  it('Dismiss drops a failed assessor; its messages wait for the next assessment, which takes them along', async () => {
+    gates('auto')
+    const { down, upImpl, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await runner.act(down.id, { type: 'dismiss_assessor' })
+    expect(view(down.id).assessor).toBeUndefined()
+    expect(featureAttention(view(down.id))?.reason).not.toBe('assessor_failed')
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(await tool(upImpl, 'announce', { summary: 'It is faster too.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    await assessorOf(down.id, runner, assessor)
+    const batch = view(down.id).assessor!.messageIds
+    expect(batch).toHaveLength(ids.length + 1)
+    expect(batch.slice(0, ids.length)).toEqual(ids)
+    const prompt = createdFor(down.id, 'assessor')[1].prompt!
+    expect(prompt).toContain('The export now streams.')
+    expect(prompt).toContain('It is faster too.')
+  })
+
+  it('messages that arrive while an assessor runs get a second batch once it reports', async () => {
+    gates('auto')
+    const { down, upImpl, assessor } = await announced()
+    const first = view(down.id).assessor!.messageIds
+    expect(await tool(upImpl, 'announce', { summary: 'It is faster too.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(view(down.id).assessor!.messageIds).toEqual(first)
+    expect(await tool(assessor, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    await assessorOf(down.id, runner, assessor)
+    const second = view(down.id).assessor!.messageIds
+    expect(second).toHaveLength(1)
+    expect(first).not.toContain(second[0])
+    const prompt = createdFor(down.id, 'assessor')[1].prompt!
+    expect(prompt).toContain('It is faster too.')
+    expect(prompt).not.toContain('The export now streams.')
+  })
+
+  it('a failed assessor survives a restart with its messages still claimed; Retry assesses them once', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await runner.shutdown()
+    const again = await load()
+    expect(view(down.id, again).assessor).toMatchObject({ status: 'failed', messageIds: ids })
+    expect(featureAttention(view(down.id, again))).toEqual({ kind: 'needs_you', reason: 'assessor_failed' })
+    await again.act(down.id, { type: 'resume' })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    await again.act(down.id, { type: 'retry' })
+    const next = await assessorOf(down.id, again, assessor)
+    expect(view(down.id, again).assessor!.messageIds).toEqual(ids)
+    expect(await tool(next, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' }, again)).toEqual({ ok: true, text: ASSESSED_REPLY })
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(2)
+    expect(view(down.id, again).assessor).toBeUndefined()
+  })
+
   it('remove takes the assessor sessions with it', async () => {
     gates('auto')
     const { down, assessor } = await announced()

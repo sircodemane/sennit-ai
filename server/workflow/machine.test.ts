@@ -1573,6 +1573,41 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(b.effects).toEqual([{ kind: 'start_assessor' }])
     expect(b.state.feature.assessor).toEqual({ id: 'a1', status: 'starting', messageIds: [1], toolCalled: false })
   })
+  it('Retry on a blocked preparing feature retries the prepare first, as the attention order shows; the failed assessor waits', () => {
+    const blocked = { reason: 'setup_failed' as const, detail: 'x', retry: 'prepare' as const }
+    const s = withAssessor(state({ phase: 'preparing', blocked }), 'as1', { status: 'failed', error: 'x' })
+    const r = step(s, act({ type: 'retry' }), ctx())
+    expect(r.effects).toEqual([{ kind: 'prepare' }])
+    expect(r.state.feature.blocked).toBeUndefined()
+    expect(r.state.feature.assessor).toEqual(s.feature.assessor)
+    const setup = withAssessor(
+      state({ phase: 'preparing', blocked: { ...blocked, retry: 'setup' }, setup: { status: 'failed', command: 'npm i', output: 'x' } }), 'as1', { status: 'failed' },
+    )
+    expect(step(setup, act({ type: 'retry' }), ctx()).effects).toEqual([{ kind: 'run_setup' }])
+    expect(step(r.state, act({ type: 'retry' }), ctx()).effects).toEqual([{ kind: 'start_assessor' }])
+  })
+  it('Retry on a blocked planning feature restarts the planner before a failed assessor', () => {
+    const blocked = { reason: 'stopped_without_finishing' as const, detail: 'x', retry: 'planning' as const }
+    const s = withAssessor(state({ phase: 'planning', blocked }), 'as1', { status: 'failed', error: 'x' })
+    const r = step(s, act({ type: 'retry' }), ctx())
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'planning' }])
+    expect(r.state.feature.assessor).toEqual(s.feature.assessor)
+  })
+  it('dismissing a failed assessor drops it and releases its messages; nothing else changes', () => {
+    const s = withAssessor(running('s1'), 'as1', { status: 'failed', error: 'x' })
+    const r = step(s, act({ type: 'dismiss_assessor' }), ctx())
+    expect(r.error).toBeUndefined()
+    expect(r.state.feature.assessor).toBeUndefined()
+    expect(r.state.feature.assessorSessionIds).toEqual(['as1'])
+    expect(r.effects).toEqual([{ kind: 'release_assessment', assessmentId: 'a1' }])
+    expect(r.state.tasks).toEqual(s.tasks)
+    expect(r.state.feature.live).toEqual(s.feature.live)
+  })
+  it('dismiss_assessor is refused unless the assessor failed', () => {
+    const s = withAssessor(running('s1'), 'as1')
+    expect(step(s, act({ type: 'dismiss_assessor' }), ctx())).toMatchObject({ state: s, effects: [], error: 'No failed assessment to dismiss.' })
+    expect(step(running('s1'), act({ type: 'dismiss_assessor' }), ctx()).error).toBe('No failed assessment to dismiss.')
+  })
   it('a restart clears a running assessor but keeps a failed one (Review Focus 3)', () => {
     expect(step(withAssessor(state({ phase: 'done' }), 'as1'), { type: 'restarted' }, ctx()).state.feature.assessor).toBeUndefined()
     expect(step(withAssessor(state({ phase: 'done' }), 'as1', { status: 'starting', sessionId: undefined }), { type: 'restarted' }, ctx()).state.feature.assessor).toBeUndefined()

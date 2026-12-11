@@ -55,6 +55,7 @@ export type Effect =
   /** `mode`: unset means `next`. */
   | { kind: 'send'; sessionId: string; text: string; mode?: 'next' | 'later' }
   | { kind: 'start_assessor' } // start a session for feature.assessor, then answer with assessor_started or assessor_failed
+  | { kind: 'release_assessment'; assessmentId: string } // put a dismissed assessment's messages back, for the next one
   | { kind: 'interrupt'; sessionId: string }
   | { kind: 'prepare' } // create the clone (or reuse feature.clone), copy includes, then setup
   | { kind: 'run_setup' }
@@ -153,6 +154,7 @@ function onAction(st: Step, a: MachineAction): string | undefined {
     case 'pause': return pause(st)
     case 'resume': return resume(st)
     case 'retry': return retry(st, a.taskId)
+    case 'dismiss_assessor': return dismissAssessor(st)
     case 'continue_anyway': return continueAnyway(st)
     case 'nudge': return nudge(st)
     case 'approve': return approveAction(st, a.taskId)
@@ -767,12 +769,7 @@ function retry(st: Step, taskId: string | undefined): string | undefined {
   const f = st.s.feature
   if (startedInWorktree(st)) return WORKTREE_DETAIL
   if (taskId !== undefined) return retryTask(st, taskId)
-  const a = f.assessor
-  if (a?.status === 'failed') {
-    f.assessor = { id: a.id, status: 'starting', messageIds: a.messageIds, toolCalled: false }
-    st.effects.push({ kind: 'start_assessor' })
-    return
-  }
+  // In featureAttention's order: the feature's own block first, then a failed assessor.
   const blocked = f.blocked
   if (f.phase === 'preparing' && blocked) {
     f.blocked = undefined
@@ -789,7 +786,22 @@ function retry(st: Step, taskId: string | undefined): string | undefined {
     begin(st, 'planning')
     return
   }
+  const a = f.assessor
+  if (a?.status === 'failed') {
+    f.assessor = { id: a.id, status: 'starting', messageIds: a.messageIds, toolCalled: false }
+    st.effects.push({ kind: 'start_assessor' })
+    return
+  }
   return wrongPhase(st, 'retry')
+}
+
+/** Drops a failed assessor; the runner puts its messages back, for the next assessment. */
+function dismissAssessor(st: Step): string | undefined {
+  const f = st.s.feature
+  const a = f.assessor
+  if (a?.status !== 'failed') return 'No failed assessment to dismiss.'
+  f.assessor = undefined
+  st.effects.push({ kind: 'release_assessment', assessmentId: a.id })
 }
 
 function continueAnyway(st: Step): string | undefined {

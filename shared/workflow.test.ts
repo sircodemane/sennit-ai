@@ -129,4 +129,9 @@ describe('message gates and asks', () => {
     const blockedReady = task({ id: 't2', order: 2, status: 'blocked', ready: true })
     expect(featureAttention(view({ asks: [ask] }, [blockedReady]))).toEqual({ kind: 'ask', askId: 'a1' })
   })
+  it('a blocked feature comes before a failed assessor', () => {
+    const failed = { id: 'x', status: 'failed' as const, messageIds: [], toolCalled: false }
+    const blocked = { reason: 'setup_failed' as const, detail: 'x', retry: 'prepare' as const }
+    expect(featureAttention(view({ phase: 'preparing', blocked, assessor: failed }, []))).toEqual({ kind: 'needs_you', reason: 'setup_failed' })
+  })
 })

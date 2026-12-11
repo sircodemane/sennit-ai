@@ -149,6 +149,8 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
     if (await act({ type: 'replan', confirmReplace: true })) setConfirmReplan(false)
   }
 
+  const retryBlocked = blocked !== undefined && blocked.reason !== 'started_in_worktree' && (phase === 'preparing' || phase === 'planning')
+  const assessorFailed = assessor?.status === 'failed' && blocked?.reason !== 'started_in_worktree'
   const buttons = [
     phase === 'requirements' && (
       <Button key="plan" variant="primary" disabled={busy || feature.specVersion === 0} onClick={() => void act({ type: 'plan_it' })}>
@@ -163,14 +165,18 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
       <Button key="pause" disabled={busy} onClick={() => void act({ type: 'pause' })}>Pause</Button>
     ),
     paused && <Button key="resume" variant="primary" disabled={busy} onClick={() => void act({ type: 'resume' })}>Resume</Button>,
-    blocked && blocked.reason !== 'started_in_worktree' && (phase === 'preparing' || phase === 'planning') && (
+    retryBlocked && (
       <Button key="retry" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry</Button>
     ),
     blocked && blocked.reason !== 'started_in_worktree' && phase === 'preparing' && blocked.retry === 'setup' && (
       <Button key="continue" disabled={busy} onClick={() => void act({ type: 'continue_anyway' })}>Continue anyway</Button>
     ),
-    assessor?.status === 'failed' && blocked?.reason !== 'started_in_worktree' && (
+    // Retry goes to the feature's own block first, so the assessment's Retry waits until that is cleared.
+    assessorFailed && !retryBlocked && (
       <Button key="retry-assessment" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry assessment</Button>
+    ),
+    assessorFailed && (
+      <Button key="dismiss-assessment" disabled={busy} onClick={() => void act({ type: 'dismiss_assessor' })}>Dismiss</Button>
     ),
     blocked?.reason === 'stopped_without_finishing' && (
       <Button key="nudge" disabled={busy} onClick={() => void act({ type: 'nudge' })}>Nudge</Button>

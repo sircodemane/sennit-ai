@@ -17,6 +17,7 @@ describe('parseFeatureAction', () => {
     expect(parseFeatureAction({ type: 'replan' })).toEqual({ type: 'replan' })
     expect(parseFeatureAction({ type: 'retry' })).toEqual({ type: 'retry' })
     expect(parseFeatureAction({ type: 'retry', taskId: 't2' })).toEqual({ type: 'retry', taskId: 't2' })
+    expect(parseFeatureAction({ type: 'dismiss_assessor' })).toEqual({ type: 'dismiss_assessor' })
     expect(parseFeatureAction({ type: 'request_changes', taskId: 't1', note: 'fix' })).toEqual({ type: 'request_changes', taskId: 't1', note: 'fix' })
     expect(() => parseFeatureAction({ type: 'skip' })).toThrow('taskId must be text.')
     expect(() => parseFeatureAction({ type: 'replan', confirmReplace: 'yes' })).toThrow('confirmReplace must be true or false.')
