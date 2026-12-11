@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Repo: `sircodemane/sennit-ai`. Default branch `main`.
-- Type labels: `bug`, `qol`, `feature`, `check`. Status label: `in progress` (not `doing`).
+- Type labels: `bug`, `enhancement`, `qa`. Status labels: `triage` (added by every form), `in progress` (not `doing`). Ticket type mapping: bug→bug, qol/feature→enhancement, check→qa. Migrated tickets get no `triage` (already investigated).
 - Form fields: title; **What happens** (Bug) or **Now** (the others), required; **Want**, required; **Evidence**, optional. No Why, no Test first.
 - Blank issues off.
 - Migrated ticket files keep their name and body; header gets `status: moved` and `issue: <url>`.
@@ -39,12 +39,12 @@
 ### Task 1: Labels and issue forms
 
 **Files:**
-- Create: `.github/ISSUE_TEMPLATE/bug.yml`, `qol.yml`, `feature.yml`, `check.yml`, `config.yml`
+- Create: `.github/ISSUE_TEMPLATE/bug.yml`, `enhancement.yml`, `qa.yml`, `config.yml`
 
-- [ ] **Step 1: Labels.** `gh label create <name> --force --color <hex> --description <text>` for `bug`, `qol` ("Quality of life"), `feature`, `check` ("A check still to run"), `in progress` ("Someone is working on this"). Verify: `gh label list` shows all five.
-- [ ] **Step 2: Forms.** Each form: `name`, `description`, `labels: [<type>]`, `body` with a `textarea` per field (ids `now` or `what_happens`, `want`, `evidence`), `validations.required: true` on the first two. Bug's first field is labelled "What happens" ("What you see, step by step"); the others "Now" ("How things are today"). Check's "Want" explains what the check should prove. Leave `title` to the issue's own title field (optional `title:` prefix is the builder's call).
+- [ ] **Step 1: Labels.** `gh label create <name> --force --color <hex> --description <text>` for `bug` (keep), `enhancement` ("New feature or quality-of-life change"), `qa` ("A manual test still to run"), `triage` ("Not looked at yet"), `in progress` ("Someone is working on this"). Verify: `gh label list` shows all five.
+- [ ] **Step 2: Forms.** Each form: `name`, `description`, `labels: [<type>, triage]`, `body` with a `textarea` per field (ids `now` or `what_happens`, `want`, `evidence`), `validations.required: true` on the first two. Bug's first field is labelled "What happens" ("What you see, step by step"); the others "Now" ("How things are today"). QA's "Want" says what the test should show. Leave `title` to the issue's own title field (optional `title:` prefix is the builder's call).
 - [ ] **Step 3: `config.yml`** with `blank_issues_enabled: false`.
-- [ ] **Step 4: Verify the YAML parses:** `npx --yes yaml@2 valid < <file>` for each of the five. Expected: no error. (GitHub's own form check happens in Task 4, step 5.)
+- [ ] **Step 4: Verify the YAML parses:** `npx --yes yaml@2 valid < <file>` for each of the four. Expected: no error. (GitHub's own form check happens in Task 4, step 5.)
 - [ ] **Step 5: Commit** `feat(github): issue forms for bugs, quality-of-life changes, features and checks`.
 
 ### Task 2: Retire the ticket script, archive the folder, add CONTRIBUTING
@@ -56,7 +56,7 @@
 
 - [ ] **Step 1:** Delete the files and the `tickets` npm script. Check whether `tsconfig.json` still needs `"scripts"` in `include` (`copy-prompts.ts` lives there, so it likely stays).
 - [ ] **Step 2: Rewrite `docs/tickets/README.md`:** this folder is the archive of Sennit's work tickets up to 2026-12-11. New work is filed as GitHub issues (link to the repo's Issues). A ticket with `status: moved` continues in the issue its `issue:` line names. Files are kept so existing references to them still resolve. Don't add new tickets here.
-- [ ] **Step 3: Write `CONTRIBUTING.md`**, short, for colleagues: file work through New issue and pick a form; what the four types mean; `in progress` label; work decided against is closed as "not planned" with the reason in a comment; Claude adds the investigation (cause, test) as a comment when it picks an issue up; how work lands (branch, PR saying `Fixes #N`, CI on Linux, macOS and Windows must pass, then it merges; PRs from people other than the maintainer wait for review); `npm ci`, `npm run typecheck`, `npm test` to check locally.
+- [ ] **Step 3: Write `CONTRIBUTING.md`**, short, for colleagues: file work through New issue and pick a form; what the three types mean, and `triage`; `in progress` label; work decided against is closed as "not planned" with the reason in a comment; Claude adds the investigation (cause, test) as a comment when it picks an issue up; how work lands (branch, PR saying `Fixes #N`, CI on Linux, macOS and Windows must pass, then it merges; PRs from people other than the maintainer wait for review); `npm ci`, `npm run typecheck`, `npm test` to check locally.
 - [ ] **Step 4: Verify:** `npm run typecheck` and `npm test` pass (from `D:/projects/sennit`, upper-case drive). `git grep -n "npm run tickets" -- ':!docs/superpowers' ':!docs/tickets'` prints nothing.
 - [ ] **Step 5: Commit** `chore: retire docs/tickets for GitHub issues; add CONTRIBUTING`.
 
@@ -81,7 +81,7 @@
 - [ ] **Step 2: Open the PR.** `git push -u origin chore/github-issues-and-prs`; `gh pr create --base main` with a body summarising the change and linking the spec. Wait for CI (`gh pr checks --watch`). Record the three check names exactly as shown (expected `test (ubuntu-latest, 24.x)`, `test (macos-latest, 24.x)`, `test (windows-latest, 24.x)`). If CI fails, fix on the branch first.
 - [ ] **Step 3: Branch protection.** `gh api -X PUT repos/sircodemane/sennit-ai/branches/main/protection` with JSON (`--input`): `required_status_checks: { strict: false, contexts: [<the three names>] }`, `enforce_admins: true`, `required_pull_request_reviews: null`, `restrictions: null`. No required approving review: the maintainer can't approve their own PR. Verify: `gh api repos/sircodemane/sennit-ai/branches/main/protection` shows the three contexts and `enforce_admins.enabled: true`.
 - [ ] **Step 4: Land it.** `gh pr merge --auto --merge`. Verify: the PR shows merged after checks pass, `git switch main && git pull` brings in the merge commit.
-- [ ] **Step 5: Browser check.** Open `https://github.com/sircodemane/sennit-ai/issues/new/choose` in headless Edge (screenshot): four forms listed, no blank-issue option, and opening one form shows the fields with no YAML error banner.
+- [ ] **Step 5: Browser check.** Open `https://github.com/sircodemane/sennit-ai/issues/new/choose` in headless Edge (screenshot): three forms listed, no blank-issue option, and opening one form shows the fields with no YAML error banner.
 
 ### Task 5: Update Claude's memory
 

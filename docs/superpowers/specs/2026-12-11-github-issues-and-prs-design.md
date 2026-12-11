@@ -10,7 +10,7 @@ This is how we build Sennit, not a Sennit feature. The product side, a gated Fin
 
 ## Goals
 
-- Anyone can file a bug, quality-of-life change, feature or check through a form on GitHub, without `gh` or any other tool.
+- Anyone can file a bug, an enhancement (feature or quality-of-life change) or a QA item (a manual test still to run) through a form on GitHub, without `gh` or any other tool.
 - GitHub issues are the one list of open work.
 - Work lands on `main` only through a PR whose CI passes on Linux, macOS and Windows.
 - Claude merges its own PRs once CI is green (the user's choice for Sennit development). PRs from colleagues wait for the user's review.
@@ -32,7 +32,7 @@ Merging: the user picked "Claude merges once CI is green" over "the user merges 
 
 ## Design
 
-**Issue forms** in `.github/ISSUE_TEMPLATE/`: Bug, Quality of life, Feature, Check, each a `.yml` form adding its own label (`bug`, `qol`, `feature`, `check`). Fields: title, **What happens** (bug) or **Now** (others), required; **Want**, required; **Evidence**, optional. **Why** (the cause with `file:line`) and **Test first** are not on the forms: Claude adds them as a comment when it picks the issue up. `config.yml` turns off blank issues.
+**Issue forms** in `.github/ISSUE_TEMPLATE/`: Bug, Enhancement, QA, each a `.yml` form adding its own label (`bug`, `enhancement` (GitHub's default label, covering features and quality-of-life changes), `qa`) plus `triage` (not looked at yet; Claude removes it when it adds the investigation). Labels revised by the user during build, 2026-12-11: `qol` and `feature` folded into `enhancement`, `check` renamed `qa`, `triage` added. Fields: title, **What happens** (bug) or **Now** (others), required; **Want**, required; **Evidence**, optional. **Why** (the cause with `file:line`) and **Test first** are not on the forms: Claude adds them as a comment when it picks the issue up. `config.yml` turns off blank issues.
 
 **Status**: open/closed replaces `open`/`done`/`dropped`. An `in progress` label (the user's choice) replaces `doing`. A dropped issue is closed as "not planned" with the reason in a comment.
 

@@ -1,0 +1,25 @@
+name: QA
+description: A manual test someone still has to run, for something the automated tests can't cover.
+labels: [qa, triage]
+body:
+  - type: textarea
+    id: now
+    attributes:
+      label: Now
+      description: What hasn't been tested yet, and why the automated tests don't cover it (a platform, a real Claude CLI behaviour, a timing).
+    validations:
+      required: true
+  - type: textarea
+    id: want
+    attributes:
+      label: Want
+      description: The steps to run, and what the test should show if all is well.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Optional. Results so far, logs, or related issues.
+    validations:
+      required: false

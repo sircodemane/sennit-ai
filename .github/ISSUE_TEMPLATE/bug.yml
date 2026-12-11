@@ -1,0 +1,29 @@
+name: Bug
+description: Something in Sennit doesn't work the way it should.
+labels: [bug, triage]
+body:
+  - type: textarea
+    id: what_happens
+    attributes:
+      label: What happens
+      description: What you see, step by step. Include what you expected to see instead.
+      placeholder: |
+        1. Open a session and send a message
+        2. Press Stop while Claude is running a command
+        3. The command keeps running and the session shows "Turn failed"
+    validations:
+      required: true
+  - type: textarea
+    id: want
+    attributes:
+      label: Want
+      description: What should be true when this is fixed.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Optional. Screenshots, session ids, log lines and times, your OS and browser.
+    validations:
+      required: false
