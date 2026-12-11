@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Feature, Task } from '../../shared/workflow.ts'
-import { checkExternal, depState, depStatesFor, dependentsOf, type World } from './deps.ts'
+import { checkExternal, depState, depStatesFor, dependentsOf, normalizeRemote, sameRepo, type World } from './deps.ts'
 
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', order: 1, title: 'Task', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: [],
@@ -82,5 +82,19 @@ describe('checkExternal', () => {
   it('ignores order edges to approved tasks', () => {
     const w = world(feat('A', [task({ id: 't1' }), task({ id: 't2', order: 2 })]), feat('B', [task({ id: 't1', dependsOn: ['A/t2'] }), task({ id: 't2', order: 2 })]))
     expect(checkExternal(w, 'A', [task({ id: 't1', status: 'approved', dependsOn: ['B/t2'] }), task({ id: 't2', order: 2 })])).toEqual([])
+  })
+})
+
+describe('sameRepo', () => {
+  it('treats separate checkouts with the same origin as one repo', () => {
+    expect(sameRepo({ gitRoot: 'D:/a', url: 'git@github.com:o/r.git' }, { gitRoot: 'D:/b', url: 'https://github.com/o/r' })).toBe(true)
+    expect(sameRepo({ gitRoot: 'D:/A', url: undefined }, { gitRoot: 'd:\\a', url: undefined }, 'win32')).toBe(true)
+    expect(sameRepo({ gitRoot: 'D:/a', url: undefined }, { gitRoot: 'D:/b', url: undefined })).toBe(false)
+    expect(sameRepo({ gitRoot: '/a', url: 'https://github.com/o/r' }, { gitRoot: '/b', url: 'https://github.com/o/other' }, 'linux')).toBe(false)
+  })
+  it('normalises remotes', () => {
+    expect(normalizeRemote('git@GitHub.com:Org/Lib.git')).toBe('github.com/Org/Lib')
+    expect(normalizeRemote('https://GitHub.com/Org/Lib/')).toBe('github.com/Org/Lib')
+    expect(normalizeRemote('ssh://git@github.com/Org/Lib.git')).toBe('github.com/Org/Lib')
   })
 })

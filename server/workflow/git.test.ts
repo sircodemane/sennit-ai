@@ -426,4 +426,91 @@ describe('git', () => {
     expect(cancelled.ok).toBe(false)
     expect(cancelled.output.trimEnd().split('\n').pop()).toMatch(/cancel/)
   }, 20_000)
+
+  describe('linking', () => {
+    const ident = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+    async function cloneOf(dir: string, branch: string) {
+      await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: dir, branch })
+      await run('git', ['config', 'user.name', 't'], { cwd: dir })
+      await run('git', ['config', 'user.email', 't@example.invalid'], { cwd: dir })
+    }
+    async function commitIn(dir: string, rel: string, text: string) {
+      await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+      await fs.writeFile(path.join(dir, rel), text)
+      await run('git', ['add', '.'], { cwd: dir })
+      await run('git', [...ident, 'commit', '-q', '-m', 'c'], { cwd: dir })
+      return git.head(dir)
+    }
+
+    it('snapshots a commit read-only, and reuses it', async () => {
+      const commit = await git.head(repo)
+      const dir = path.join(outside, 'snap')
+      expect(await git.snapshot({ source: repo, commit, dir })).toBe(dir)
+      expect((await fs.readFile(path.join(dir, 'pkg', 'b.txt'), 'utf8')).trim()).toBe('b') // autocrlf may add a CR
+      await expect(fs.access(path.join(dir, 'a.txt'), fs.constants.W_OK)).rejects.toBeDefined()
+      const before = (await fs.stat(path.join(dir, '.git'))).mtimeMs
+      await git.snapshot({ source: repo, commit, dir })
+      expect((await fs.stat(path.join(dir, '.git'))).mtimeMs).toBe(before)
+      await git.removeSnapshot(dir)
+      expect(await exists(dir)).toBe(false)
+    })
+
+    it('stack-merges an upstream commit, and reports conflicts without leaving a merge', async () => {
+      await cloneOf(clone, 'up')
+      await cloneOf(clone2, 'dep')
+      const upCommit = await commitIn(clone, 'a2.txt', 'up\n')
+      await commitIn(clone2, 'own.txt', 'own\n')
+      expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).toEqual({ ok: true })
+      expect(await fs.readFile(path.join(clone2, 'a2.txt'), 'utf8')).toBe('up\n')
+      const parents = (await run('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { cwd: clone2 })).stdout.trim().split(' ')
+      expect(parents).toHaveLength(3) // a merge commit
+      const head = await git.head(clone2)
+      expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).toEqual({ ok: true })
+      expect(await git.head(clone2)).toBe(head) // already merged: no new commit
+
+      const up2 = await commitIn(clone, 'b.txt', 'one\n')
+      await commitIn(clone2, 'b.txt', 'two\n')
+      expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: up2, message: 'Merge up 2' })).toEqual({ ok: false, files: ['b.txt'] })
+      expect(await git.isClean(clone2)).toBe(true)
+    })
+
+    it('finds a committed local path in either slash style', async () => {
+      const base = await git.head(repo)
+      await commitIn(repo, 'go.work', 'use C:\\Users\\x\\.sennit\\snapshots\\f\\abc\n')
+      const hit = await git.findPaths(repo, base, 'HEAD', ['C:/Users/x/.sennit', 'C:\\Users\\x\\.sennit'])
+      expect(hit).toBeDefined()
+      expect(await git.findPaths(repo, base, 'HEAD', ['C:/Nope/x'])).toBeUndefined()
+      const lower = ['c:/users/x/.sennit', 'c:\\users\\x\\.sennit']
+      if (process.platform === 'win32') expect(await git.findPaths(repo, base, 'HEAD', lower)).toBeDefined()
+      else expect(await git.findPaths(repo, base, 'HEAD', lower)).toBeUndefined()
+    })
+
+    it('lists changed files', async () => {
+      const base = await git.head(repo)
+      await commitIn(repo, 'new.txt', 'n\n')
+      expect(await git.changedFiles(repo, base, 'HEAD')).toEqual(['new.txt'])
+    })
+
+    it('excludes untracked link files and refuses tracked ones', async () => {
+      await cloneOf(clone, 'ex')
+      await git.excludeLocal(clone, ['go.work'])
+      await git.excludeLocal(clone, ['go.work'])
+      await fs.writeFile(path.join(clone, 'go.work'), 'use ../x\n')
+      expect(await git.isClean(clone)).toBe(true)
+      const exclude = await fs.readFile(path.join(clone, '.git', 'info', 'exclude'), 'utf8')
+      expect(exclude.split(/\r?\n/).filter((l) => l === '/go.work')).toHaveLength(1)
+      await expect(git.excludeLocal(clone, ['a.txt'])).rejects.toThrow('a.txt is tracked by git')
+      await expect(git.excludeLocal(clone, ['../x'])).rejects.toThrow('../x is outside the clone.')
+    })
+
+    it('finds a submodule by its URL, and reads the remote', async () => {
+      await cloneOf(clone, 'sm')
+      await fs.writeFile(path.join(clone, '.gitmodules'), '[submodule "lib"]\n\tpath = vendor/lib\n\turl = git@github.com:org/lib.git\n')
+      expect(await git.submodulePathFor(clone, 'https://github.com/org/lib')).toBe('vendor/lib')
+      expect(await git.submodulePathFor(clone, 'https://github.com/org/other')).toBeUndefined()
+      expect(await git.submodulePathFor(repo, 'https://github.com/org/lib')).toBeUndefined() // no .gitmodules
+      expect(await git.remoteUrl(clone)).toBeDefined()
+      expect(await git.remoteUrl(repo)).toBeUndefined()
+    })
+  })
 })

@@ -1,4 +1,5 @@
 import { isExternalRef, parseRef, type Feature, type Task } from '../../shared/workflow.ts'
+import { samePath } from '../paths.ts'
 
 export type WorldFeature = { feature: Feature; tasks: Task[]; projectTitle: string }
 /** Every live feature by id; deleted features are absent. */
@@ -122,4 +123,25 @@ function findCycle(world: World, featureId: string, tasks: Task[]): string[] | u
     if (c) return c.map((x) => label.get(x) ?? x)
   }
   return undefined
+}
+
+/** A git remote as `host/path`: no scheme, user or `.git`, host lower-cased; `git@host:a/b` equals `https://host/a/b`. */
+export function normalizeRemote(url: string): string {
+  let rest = url.trim()
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(rest)
+  if (scheme) rest = rest.slice(scheme[0].length)
+  else rest = rest.replace(/^([^@/]*@)?([^:/]+):(?!\/\/)/, '$1$2/') // scp-like `user@host:path`
+  rest = rest.replace(/^[^@/]*@/, '').replace(/\/+$/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  const slash = rest.indexOf('/')
+  return slash < 0 ? rest.toLowerCase() : rest.slice(0, slash).toLowerCase() + rest.slice(slash)
+}
+
+/** Two checkouts are one repo when they are the same folder, or have the same origin. */
+export function sameRepo(
+  a: { gitRoot: string; url?: string },
+  b: { gitRoot: string; url?: string },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (samePath(a.gitRoot, b.gitRoot, platform)) return true
+  return a.url !== undefined && b.url !== undefined && normalizeRemote(a.url) === normalizeRemote(b.url)
 }

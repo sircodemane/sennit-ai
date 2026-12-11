@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import type { CloneInfo } from '../../shared/workflow.ts'
 import { killTree } from '../claude/kill-tree.ts'
+import { normalizeRemote } from './deps.ts'
 import { parseIncludes } from './worktree-include.ts'
 
 const execFileP = promisify(execFile)
@@ -49,6 +50,20 @@ export type GitOps = {
   countCommits(dir: string, from: string, to: string): Promise<number>
   /** `refs/heads/<branch>` exists in the repo at `gitRoot`. */
   branchExists(gitRoot: string, branch: string): Promise<boolean>
+  /** A read-only checkout of `commit` from `source` at `dir`; reused when already there. Returns `dir`. */
+  snapshot(o: { source: string; commit: string; dir: string }): Promise<string>
+  removeSnapshot(dir: string): Promise<void>
+  /** Merge `commit` (fetched from `source`) into the clone's branch; a conflict is undone and its files named. */
+  stackMerge(o: { clonePath: string; source: string; commit: string; message: string }): Promise<{ ok: true } | { ok: false; files: string[] }>
+  /** `remote.origin.url`, when there is one. */
+  remoteUrl(gitRoot: string): Promise<string | undefined>
+  /** The path of the submodule in the clone whose URL is `url`. */
+  submodulePathFor(cloneRoot: string, url: string): Promise<string | undefined>
+  /** The first needle found in what `from..to` committed; case-insensitive on Windows. */
+  findPaths(dir: string, from: string, to: string, needles: string[], platform?: NodeJS.Platform): Promise<string | undefined>
+  /** Keeps untracked `paths` out of `git status` through the clone's own exclude file. */
+  excludeLocal(clonePath: string, paths: string[]): Promise<void>
+  changedFiles(dir: string, from: string, to: string): Promise<string[]>
 }
 
 type GitError = Error & { code?: number | string; stderr?: string }
@@ -70,6 +85,7 @@ async function runGit(cwd: string, args: string[], o: { timeout?: number; env?: 
 }
 
 const splitZ = (out: string) => out.split('\0').filter((s) => s !== '')
+const splitLines = (out: string) => out.split(/\r?\n/).filter((s) => s !== '')
 /** A git path (always `/`) as a filesystem path under `root`. */
 const under = (root: string, rel: string) => path.join(root, ...rel.split('/').filter((s) => s !== ''))
 
@@ -311,4 +327,99 @@ export const git: GitOps = {
   },
 
   branchExists,
+
+  async snapshot({ source, commit, dir }) {
+    if (await pathExists(dir)) {
+      const at = await runGit(dir, ['rev-parse', 'HEAD']).then((s) => s.trim(), () => undefined)
+      if (at === commit) return dir
+      await removeClone(dir) // a half-made or stale folder
+    }
+    await fs.mkdir(path.dirname(dir), { recursive: true })
+    try {
+      await runGit(source, ['clone', '--no-checkout', '--', source, dir], { timeout: CLONE_TIMEOUT_MS })
+      await runGit(dir, ['checkout', '-q', '--detach', commit], { timeout: CLONE_TIMEOUT_MS })
+      for (const rel of splitZ(await runGit(dir, ['ls-files', '-z']))) {
+        const file = under(dir, rel)
+        if (!(await fs.lstat(file)).isSymbolicLink()) await fs.chmod(file, 0o444)
+      }
+    } catch (err) {
+      await removeClone(dir).catch(() => {})
+      throw err
+    }
+    return dir
+  },
+
+  removeSnapshot: removeClone,
+
+  async stackMerge({ clonePath, source, commit, message }) {
+    await runGit(clonePath, ['fetch', '-q', source, commit], { timeout: CLONE_TIMEOUT_MS })
+    const merged = await runGit(clonePath, ['merge-base', '--is-ancestor', commit, 'HEAD']).then(() => true, (err) => {
+      if ((err as GitError).code === 1) return false
+      throw err
+    })
+    if (merged) return { ok: true }
+    try {
+      await runGit(clonePath, ['merge', '--no-ff', '--no-edit', '-m', message, commit])
+      return { ok: true }
+    } catch (err) {
+      const files = splitLines(await runGit(clonePath, ['diff', '--name-only', '--diff-filter=U']).catch(() => ''))
+      await runGit(clonePath, ['merge', '--abort']).catch(() => {})
+      if (files.length === 0) throw err // not a conflict
+      return { ok: false, files }
+    }
+  },
+
+  async remoteUrl(gitRoot) {
+    return configValue(gitRoot, 'remote.origin.url')
+  },
+
+  async submodulePathFor(cloneRoot, url) {
+    let out: string
+    try {
+      out = await runGit(cloneRoot, ['config', '-f', '.gitmodules', '--get-regexp', '^submodule\..*\.url$'])
+    } catch (err) {
+      if ((err as GitError).code === 1) return undefined // no .gitmodules, or no submodule entries
+      throw err
+    }
+    const want = normalizeRemote(url)
+    for (const line of splitLines(out)) {
+      const m = /^submodule\.(.*)\.url (.*)$/.exec(line)
+      if (!m || normalizeRemote(m[2]) !== want) continue
+      const named = await runGit(cloneRoot, ['config', '-f', '.gitmodules', '--get', `submodule.${m[1]}.path`]).then((s) => s.trim(), () => '')
+      if (named) return named
+    }
+    return undefined
+  },
+
+  async findPaths(dir, from, to, needles, platform = process.platform) {
+    const log = await runGit(dir, ['-c', 'core.quotepath=false', 'log', '-p', '--no-color', '--no-ext-diff', `${from}..${to}`])
+    const windows = platform === 'win32'
+    const text = windows ? log.toLowerCase() : log
+    return needles.find((n) => n !== '' && text.includes(windows ? n.toLowerCase() : n))
+  },
+
+  async excludeLocal(clonePath, paths) {
+    const rels: string[] = []
+    for (const p of paths) {
+      const rel = path.relative(clonePath, path.resolve(clonePath, p))
+      if (rel === '' || path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)) throw new Error(`${p} is outside the clone.`)
+      const tracked = await runGit(clonePath, ['ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')]).then(() => true, (err) => {
+        if ((err as GitError).code === 1) return false
+        throw err
+      })
+      if (tracked) throw new Error(`${p} is tracked by git; a link must live in a file git doesn't track.`)
+      rels.push(rel.split(path.sep).join('/'))
+    }
+    const file = path.resolve(clonePath, (await runGit(clonePath, ['rev-parse', '--git-path', 'info/exclude'])).trim())
+    const have = new Set(splitLines(await fs.readFile(file, 'utf8').catch(() => '')))
+    const add = [...new Set(rels.map((r) => `/${r}`))].filter((l) => !have.has(l))
+    if (add.length === 0) return
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    const existing = await fs.readFile(file, 'utf8').catch(() => '')
+    await fs.writeFile(file, `${existing}${existing === '' || existing.endsWith('\n') ? '' : '\n'}${add.join('\n')}\n`)
+  },
+
+  async changedFiles(dir, from, to) {
+    return splitLines(await runGit(dir, ['-c', 'core.quotepath=false', 'diff', '--name-only', from, to]))
+  },
 }

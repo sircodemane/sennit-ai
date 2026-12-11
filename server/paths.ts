@@ -36,3 +36,8 @@ export function featureDir(home: string, projectId: string, featureId: string): 
 export function cloneDir(home: string, projectId: string, slug: string): string {
   return path.join(home, 'clones', projectId, slug);
 }
+
+/** Where a read-only snapshot of an upstream feature's commit is kept. */
+export function snapshotDir(home: string, featureId: string, commit: string): string {
+  return path.join(home, 'snapshots', featureId, commit.slice(0, 12));
+}
