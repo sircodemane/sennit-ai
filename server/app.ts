@@ -40,6 +40,8 @@ export type SennitOptions = {
   onQuit?: () => void
   /** Where the summary of the one-time import of the old files goes. Default: console.log. */
   log?: (line: string) => void
+  /** How long a feature's messages wait for more before its assessor starts. Default: the runner's ASSESS_QUIET_MS. Tests pass 0. */
+  assessQuietMs?: number
 }
 
 export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
@@ -222,6 +224,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       settings: currentSettings,
       sessions,
       broadcast: (e) => hub.broadcast(e),
+      ...(opts.assessQuietMs !== undefined ? { assessQuietMs: opts.assessQuietMs } : {}),
     })
     health = await computeHealth({ home, settings: currentSettings(), resolve })
     tick = setInterval(() => {

@@ -29,6 +29,9 @@
 //   { sh: command }                    run `command` in a shell (cmd.exe on Windows, sh on POSIX) in the fake's cwd,
 //        stdio ignored, and record { sh, ok } in the transcript; a failing command records ok: false and the steps carry on.
 //        Keep the quoting portable to both shells: double quotes outside, single quotes inside (e.g. node -e "...").
+// Before a step runs, every string value in it that is exactly "$ENV:NAME" is replaced with process.env.NAME (an
+// all-digit value becomes a number, since JSON ids can't come from the environment otherwise); an unset NAME fails the
+// scenario (exit 3). A string that only contains "$ENV:" is left as it is.
 // Scenario `"controlReplies": { "<subtype>": {...response} }`: a control request with a listed subtype gets that
 // response instead of `{}`. The key `"<subtype>!error"` answers { subtype: 'error', error: <value> }.
 //
@@ -167,8 +170,23 @@ const requestId = (name) => {
   return id
 }
 
+/** The step with each "$ENV:NAME" string value replaced; throws on an unset NAME. */
+const withEnv = (v) => {
+  if (typeof v === 'string') {
+    const m = /^\$ENV:([A-Za-z_][A-Za-z0-9_]*)$/.exec(v)
+    if (!m) return v
+    const value = process.env[m[1]]
+    if (value === undefined) throw new Error(`$ENV:${m[1]} is not set`)
+    return /^\d+$/.test(value) ? Number(value) : value
+  }
+  if (Array.isArray(v)) return v.map(withEnv)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withEnv(x)]))
+  return v
+}
+
 async function runSteps() {
-  for (const step of scenario.steps) {
+  for (const raw of scenario.steps) {
+    const step = withEnv(raw)
     if (step.expect === 'user') {
       // Taking a message is where the real CLI starts it.
       const frame = await nextFrame('user')

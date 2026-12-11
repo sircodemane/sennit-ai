@@ -268,6 +268,29 @@ describe('fake claude', () => {
     } finally { await work.cleanup(); }
   });
 
+  it('substitutes $ENV: values in steps, an all-digit value as a number', async () => {
+    await withScenario([
+      { mcp: { method: 'tools/call', params: { name: 'request_task', arguments: { featureId: '$ENV:FAKE_X', n: '$ENV:FAKE_N', list: [{ id: '$ENV:FAKE_N' }], kept: 'x $ENV:FAKE_X' } } }, as: 'm' },
+    ], async (file) => {
+      const p = run(fakeLaunch(file, { FAKE_X: 'f-123', FAKE_N: '42' }));
+      p.init();
+      await p.until((f) => f.some((x) => x.request?.subtype === 'mcp_message'));
+      const args = p.frames.find((f) => f.request?.subtype === 'mcp_message').request.message.params.arguments;
+      expect(args).toEqual({ featureId: 'f-123', n: 42, list: [{ id: 42 }], kept: 'x $ENV:FAKE_X' });
+      p.child.stdin.end();
+      expect(await p.exited).toBe(0);
+    });
+  });
+
+  it('exits 3 when a $ENV: value names an unset variable', async () => {
+    await withScenario([{ emit: { type: 'system', subtype: 'x', value: '$ENV:FAKE_UNSET_FOR_TEST' } }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      expect(await p.exited).toBe(3);
+      expect(p.stderr()).toContain('FAKE_UNSET_FOR_TEST');
+    });
+  });
+
   it('exits 3 on a malformed scenario', async () => {
     const home = await tmpHome();
     try {

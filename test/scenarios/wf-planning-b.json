@@ -1,0 +1,14 @@
+{
+  "initialize": { "hook_on_failure_supported": true, "hooks_applied": true, "claude_code_version": "2.1.337", "account": { "email": "test@example.invalid" }, "models": [{ "value": "haiku", "displayName": "Haiku" }] },
+  "sessionId": "fake-session-wf-planning-b",
+  "steps": [
+    { "expect": "user" },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "running" } },
+    { "mcp": { "method": "tools/call", "params": { "name": "save_tasks", "arguments": { "tasks": [
+      { "key": "b", "title": "Add b.txt", "now": "There is no b.txt.", "want": "b.txt exists and says b.", "doneWhen": "b.txt is committed." }
+    ] } } } },
+    { "emit": { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Tasks saved." }] }, "parent_tool_use_id": null } },
+    { "emit": { "type": "result", "subtype": "success", "is_error": false, "result": "Tasks saved." } },
+    { "emit": { "type": "system", "subtype": "session_state_changed", "state": "idle" } }
+  ]
+}
