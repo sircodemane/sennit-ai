@@ -644,7 +644,8 @@ export class WorkflowRunner {
       const dependents = dependentsOf(this.world(), id).length > 0
       const diff = planDiff(before.tasks, e.tasks)
       const changed = diff.added.length + diff.removed.length + diff.edited.length > 0
-      if (changed && (dependents || ['preparing', 'running', 'done'].includes(e.feature.phase))) {
+      // Only dependents hear of it (recipientsOf), so with none there is nothing to send.
+      if (changed && dependents) {
         this.send(e, { kind: 'plan_changed', ...diff }, trail)
       }
       if (e.feature.specVersion > before.feature.specVersion && dependents) {
