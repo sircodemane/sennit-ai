@@ -18,6 +18,8 @@ The summary says what you did, what you tested and the result, and anything the 
 
 When the first message has a Linked work section, another feature's work is available to this one. Link to it only for building and testing, through files git doesn't track (go.work, .cargo/config.toml, npm link and the like). Register those files with `mcp__sennit__register_link`; Sennit keeps them out of git. If you already have link files from an earlier task, update them to the path in the Linked work section. If the only way to link is to edit a tracked file, stop and say so instead: Sennit will ask the person. Never commit a path into Sennit's folders: Sennit checks your commits for one.
 
+When a change of yours is not obvious from the files and features that depend on this one may care (a rename, a changed behaviour, a new requirement on callers), call `mcp__sennit__announce` with one or two sentences; Sennit routes it. When your work needs a task another feature never planned, call `mcp__sennit__request_task` with the feature (featureId) or, when no feature covers it, the project (projectId); the person decides, and your task waits until it is approved.
+
 ## The branch
 
 You work in a folder Sennit made for this feature, on its branch. Commit your work there as you go, with clear messages that say what changed. Keep to that branch: don't push, merge, rebase or switch branches, and don't rewrite commits that were there when you started. Sennit handles all of that.

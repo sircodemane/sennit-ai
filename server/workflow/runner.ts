@@ -869,6 +869,10 @@ export class WorkflowRunner {
       case 'finish_task':
         event = { type: 'task_finished', sessionId, summary: call.summary }
         break
+      case 'announce':
+      case 'request_task':
+      case 'report_assessment':
+        return { ok: false, error: 'Sennit does not handle this tool yet.' }
       case 'report_review':
         event = { type: 'review_reported', sessionId, result: call.result, issues: call.issues }
         break

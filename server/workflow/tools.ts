@@ -1,22 +1,40 @@
 import type { SennitTool } from '../claude/connection.ts'
-import type { ReviewIssue, WorkflowRole } from '../../shared/workflow.ts'
+import type { ProposedTask, ReviewIssue, TaskPatch, WorkflowRole } from '../../shared/workflow.ts'
 
 export const MAX_SPEC_CHARS = 200_000
 export const MAX_SUMMARY_CHARS = 4_000
 export const MAX_LINK_PATHS = 20
 export const MAX_LINK_PATH_CHARS = 500
 const MAX_ID_CHARS = 200
+const MAX_TITLE_CHARS = 200
+const MAX_TASK_TEXT_CHARS = 4_000
+const MAX_CALL_CHARS = 300
 
 export const ROLE_TOOLS: Record<WorkflowRole, readonly string[]> = {
   requirements: ['save_spec', 'list_features', 'read_feature'],
   planning: ['save_tasks', 'list_features', 'read_feature'],
-  implementer: ['finish_task', 'register_link'],
+  implementer: ['finish_task', 'register_link', 'announce', 'request_task'],
   reviewer: ['report_review'],
-  assessor: [],
+  assessor: ['report_assessment', 'list_features', 'read_feature', 'request_task'],
 }
 
 const str = (description: string) => ({ type: 'string', description })
 const strList = (description: string) => ({ type: 'array', items: { type: 'string' }, description })
+
+const proposedTaskSchema = {
+  type: 'object',
+  description: 'The task you want, written the way a planner would write it.',
+  properties: {
+    title: str('The task title, one line.'),
+    now: str('The current state the task starts from.'),
+    want: str('What should be true when the task is done.'),
+    doneWhen: str('How to tell it is done: checks the reviewer can verify.'),
+    testFirst: str('The failing test to write first, when there is one. Leave out when there is none.'),
+    areas: strList('Files or code areas the task adds or changes.'),
+  },
+  required: ['title', 'now', 'want', 'doneWhen'],
+  additionalProperties: false,
+}
 
 const TOOLS: Record<string, SennitTool> = {
   save_spec: {
@@ -103,6 +121,96 @@ const TOOLS: Record<string, SennitTool> = {
       additionalProperties: false,
     },
   },
+  announce: {
+    name: 'announce',
+    description:
+      "Tell the features that depend on this one about a change they may care about that isn't obvious from the files " +
+      '(a rename, a changed behaviour, a new requirement on callers). Sennit routes it. One or two sentences.',
+    inputSchema: {
+      type: 'object',
+      properties: { summary: str('The change, in one or two sentences.') },
+      required: ['summary'],
+      additionalProperties: false,
+    },
+  },
+  request_task: {
+    name: 'request_task',
+    description:
+      'Ask another feature for a task it never planned that your work needs. Name the feature (featureId, from your first message or list_features) ' +
+      'or, when no feature covers it, the project (projectId). The person decides; your task waits until the requested task is approved.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        featureId: str('The feature that should do the task. Leave out when you name a project.'),
+        projectId: str('The project, when no feature covers this work. Leave out when you name a feature.'),
+        task: proposedTaskSchema,
+        why: str('Why your work needs this task.'),
+        forTaskId: str('The id of the task that waits for it. Leave out unless Sennit told you to name one.'),
+      },
+      required: ['task', 'why'],
+      additionalProperties: false,
+    },
+  },
+  report_assessment: {
+    name: 'report_assessment',
+    description:
+      'Report how this feature should handle the messages. absorbed: small calls you made, with any edits to waiting tasks. ' +
+      'escalate: the person decides, with your reasoning and suggestion. Size each task request. Call once, last.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        result: { type: 'string', enum: ['absorbed', 'escalate'], description: '"absorbed" when you handled it with small calls; "escalate" when the person must decide.' },
+        calls: {
+          type: 'array',
+          description: 'The small calls you made, one line each.',
+          items: {
+            type: 'object',
+            properties: { text: str('The call, one line.'), taskId: str('The task the call is about, when there is one.') },
+            required: ['text'],
+            additionalProperties: false,
+          },
+        },
+        taskEdits: {
+          type: 'array',
+          description: 'Edits to waiting tasks. Each names the task by id and gives only the fields that change.',
+          items: {
+            type: 'object',
+            properties: {
+              id: str('The id of the task to edit.'),
+              title: str('The new title.'),
+              now: str('The new current state.'),
+              want: str('The new goal.'),
+              doneWhen: str('The new checks.'),
+              testFirst: str('The new first test.'),
+              areas: strList('The new areas.'),
+              dependsOn: strList('The new dependencies.'),
+            },
+            required: ['id'],
+            additionalProperties: false,
+          },
+        },
+        reasoning: str('Why the person must decide. Needed for "escalate".'),
+        suggestion: str('What you would do. Needed for "escalate".'),
+        tellRunning: str('A note for the running implementer, when it needs to know something now.'),
+        requests: {
+          type: 'array',
+          description: 'A size for each task request among the messages.',
+          items: {
+            type: 'object',
+            properties: {
+              messageId: { type: 'integer', description: 'The id of the task request message.' },
+              size: { type: 'string', enum: ['small', 'changes_plan'], description: '"small" fits this feature as planned; "changes_plan" changes its plan.' },
+              note: str('Why you sized it so.'),
+            },
+            required: ['messageId', 'size', 'note'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['result'],
+      additionalProperties: false,
+    },
+  },
   report_review: {
     name: 'report_review',
     description:
@@ -145,6 +253,16 @@ export function allowedToolsFor(role: WorkflowRole): string[] {
   return ROLE_TOOLS[role].map((n) => `mcp__sennit__${n}`)
 }
 
+export type AssessmentReport = {
+  result: 'absorbed' | 'escalate'
+  calls: { text: string; taskId?: string }[]
+  taskEdits: TaskPatch[]
+  reasoning: string
+  suggestion?: string
+  tellRunning?: string
+  requests: { messageId: number; size: 'small' | 'changes_plan'; note: string }[]
+}
+
 export type ToolCall =
   | { tool: 'save_spec'; markdown: string }
   | { tool: 'save_tasks'; tasks: unknown }
@@ -152,6 +270,9 @@ export type ToolCall =
   | { tool: 'list_features' }
   | { tool: 'read_feature'; featureId: string }
   | { tool: 'register_link'; paths: string[] }
+  | { tool: 'announce'; summary: string }
+  | { tool: 'request_task'; featureId?: string; projectId?: string; task: ProposedTask; why: string; forTaskId?: string }
+  | { tool: 'report_assessment'; report: AssessmentReport }
   | { tool: 'report_review'; result: 'clean' | 'issues'; issues: ReviewIssue[] }
 
 type Parsed = { ok: true; call: ToolCall } | { ok: false; error: string }
@@ -163,6 +284,102 @@ function text(a: Record<string, unknown>, field: string, max: number): string | 
   if (typeof v !== 'string' || !v.trim()) return { error: `${field} must be a non-blank string.` }
   if (v.length > max) return { error: `${field} is too long (${v.length} characters; the limit is ${max}).` }
   return v
+}
+
+/** Checks a task someone proposes (request_task, answer_ask); returns it trimmed to the known fields. */
+export function proposedTask(raw: unknown): ProposedTask | { error: string } {
+  if (!isObj(raw)) return { error: 'task must be an object.' }
+  const known = ['title', 'now', 'want', 'doneWhen', 'testFirst', 'areas']
+  const extra = Object.keys(raw).find((k) => !known.includes(k))
+  if (extra) return { error: `task has no field named ${extra}.` }
+  const out: ProposedTask = { title: '', now: '', want: '', doneWhen: '', areas: [] }
+  for (const f of ['title', 'now', 'want', 'doneWhen'] as const) {
+    const v = text(raw, f, f === 'title' ? MAX_TITLE_CHARS : MAX_TASK_TEXT_CHARS)
+    if (typeof v !== 'string') return { error: `task ${v.error}` }
+    out[f] = v
+  }
+  if (raw.testFirst !== undefined) {
+    if (typeof raw.testFirst !== 'string' || raw.testFirst.length > MAX_TASK_TEXT_CHARS) return { error: 'task testFirst must be a string.' }
+    if (raw.testFirst.trim()) out.testFirst = raw.testFirst
+  }
+  if (raw.areas !== undefined) {
+    if (!Array.isArray(raw.areas) || raw.areas.some((a) => typeof a !== 'string')) return { error: 'task areas must be a list of strings.' }
+    out.areas = raw.areas as string[]
+  }
+  return out
+}
+
+const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
+
+function taskPatch(raw: unknown, n: number): TaskPatch | { error: string } {
+  const at = `taskEdits ${n}`
+  if (!isObj(raw)) return { error: `${at} must be an object.` }
+  const id = text(raw, 'id', MAX_ID_CHARS)
+  if (typeof id !== 'string') return { error: `${at}: ${id.error}` }
+  const patch: TaskPatch = { id: id.trim() }
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'id' || v === undefined) continue
+    switch (k) {
+      case 'title': case 'now': case 'want': case 'doneWhen': case 'testFirst':
+        if (typeof v !== 'string' || v.length > (k === 'title' ? MAX_TITLE_CHARS : MAX_TASK_TEXT_CHARS)) return { error: `${at}: ${k} must be a string within the length limit.` }
+        patch[k] = v
+        break
+      case 'areas': case 'dependsOn':
+        if (!stringList(v)) return { error: `${at}: ${k} must be a list of strings.` }
+        patch[k] = v
+        break
+      default:
+        return { error: `${at}: ${k} is not a task field.` }
+    }
+  }
+  return patch
+}
+
+function assessment(args: Record<string, unknown>): Parsed {
+  const { result } = args
+  if (result !== 'absorbed' && result !== 'escalate') return fail('result must be "absorbed" or "escalate".')
+  const list = (field: string): unknown[] | undefined => (args[field] === undefined ? [] : Array.isArray(args[field]) ? (args[field] as unknown[]) : undefined)
+  const rawCalls = list('calls'), rawEdits = list('taskEdits'), rawRequests = list('requests')
+  if (!rawCalls) return fail('calls must be a list.')
+  if (!rawEdits) return fail('taskEdits must be a list.')
+  if (!rawRequests) return fail('requests must be a list.')
+  const calls: AssessmentReport['calls'] = []
+  for (const [i, c] of rawCalls.entries()) {
+    if (!isObj(c)) return fail(`Call ${i + 1} must be an object.`)
+    const t = text(c, 'text', MAX_CALL_CHARS)
+    if (typeof t !== 'string') return fail(`Call ${i + 1}: ${t.error}`)
+    if (/[\r\n]/.test(t)) return fail(`Call ${i + 1}: text must be one line.`)
+    if (c.taskId !== undefined && typeof c.taskId !== 'string') return fail(`Call ${i + 1}: taskId must be a string.`)
+    calls.push(c.taskId ? { text: t, taskId: c.taskId } : { text: t })
+  }
+  const taskEdits: TaskPatch[] = []
+  for (const [i, e] of rawEdits.entries()) {
+    const p = taskPatch(e, i + 1)
+    if ('error' in p) return fail(p.error)
+    taskEdits.push(p)
+  }
+  const requests: AssessmentReport['requests'] = []
+  for (const [i, r] of rawRequests.entries()) {
+    if (!isObj(r)) return fail(`Request ${i + 1} must be an object.`)
+    if (!Number.isInteger(r.messageId)) return fail(`Request ${i + 1}: messageId must be an integer.`)
+    if (r.size !== 'small' && r.size !== 'changes_plan') return fail(`Request ${i + 1}: size must be "small" or "changes_plan".`)
+    if (typeof r.note !== 'string' || !r.note.trim()) return fail(`Request ${i + 1}: note must be a non-blank string.`)
+    requests.push({ messageId: r.messageId as number, size: r.size, note: r.note })
+  }
+  for (const f of ['reasoning', 'suggestion', 'tellRunning'] as const)
+    if (args[f] !== undefined && typeof args[f] !== 'string') return fail(`${f} must be a string.`)
+  const reasoning = (args.reasoning as string | undefined) ?? ''
+  const suggestion = args.suggestion as string | undefined
+  const tellRunning = args.tellRunning as string | undefined
+  if (result === 'absorbed' && taskEdits.length > 0 && calls.length === 0) return fail('Say in calls what each edit changes and why it is small.')
+  if (result === 'escalate') {
+    if (!reasoning.trim()) return fail('An escalation needs reasoning.')
+    if (!suggestion?.trim()) return fail('An escalation needs a suggestion.')
+  }
+  const report: AssessmentReport = { result, calls, taskEdits, reasoning, requests }
+  if (suggestion?.trim()) report.suggestion = suggestion
+  if (tellRunning?.trim()) report.tellRunning = tellRunning
+  return { ok: true, call: { tool: 'report_assessment', report } }
 }
 
 export function parseToolCall(role: WorkflowRole, name: string, args: unknown): Parsed {
@@ -193,6 +410,29 @@ export function parseToolCall(role: WorkflowRole, name: string, args: unknown): 
       }
       return { ok: true, call: { tool: 'register_link', paths: paths as string[] } }
     }
+    case 'announce': {
+      const summary = text(args, 'summary', MAX_SUMMARY_CHARS)
+      return typeof summary === 'string' ? { ok: true, call: { tool: 'announce', summary } } : fail(summary.error)
+    }
+    case 'request_task': {
+      const { featureId, projectId } = args
+      for (const [k, v] of [['featureId', featureId], ['projectId', projectId], ['forTaskId', args.forTaskId]] as const)
+        if (v !== undefined && (typeof v !== 'string' || v.length > MAX_ID_CHARS)) return fail(`${k} must be a string.`)
+      const hasFeature = typeof featureId === 'string' && featureId.trim() !== ''
+      const hasProject = typeof projectId === 'string' && projectId.trim() !== ''
+      if (hasFeature === hasProject) return fail('Name the feature with featureId, or a project with no feature for this work with projectId; not both.')
+      const task = proposedTask(args.task)
+      if ('error' in task) return fail(task.error)
+      const why = text(args, 'why', MAX_SUMMARY_CHARS)
+      if (typeof why !== 'string') return fail(why.error)
+      const call: ToolCall = { tool: 'request_task', task, why }
+      if (hasFeature) call.featureId = (featureId as string).trim()
+      else call.projectId = (projectId as string).trim()
+      if (typeof args.forTaskId === 'string' && args.forTaskId.trim()) call.forTaskId = args.forTaskId.trim()
+      return { ok: true, call }
+    }
+    case 'report_assessment':
+      return assessment(args)
     case 'save_tasks':
       if (!Array.isArray(args.tasks)) return fail('tasks must be a list of tasks.')
       return { ok: true, call: { tool: 'save_tasks', tasks: args.tasks } }
