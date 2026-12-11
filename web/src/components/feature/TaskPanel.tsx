@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { pushPending } from '../../../../shared/workflow.ts'
 import type { FeatureView, SetupRecord } from '../../../../shared/workflow.ts'
-import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
-import { REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
+import { connections } from '../../connections.ts'
+import { openFromPanel, showFeature, useFeatureAct } from '../../featureActions.ts'
+import { inboundLine, REASON_LABEL, STAGES, stageIndex, TASK_REVIEW_LABEL } from '../../featureLabels.ts'
 import { displayPath } from '../../format.ts'
 import { useSennit } from '../../store.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -11,7 +12,7 @@ import screenStyles from './FeatureScreen.module.css'
 import styles from './TaskPanel.module.css'
 import { DeleteFeature } from './DeleteFeature.tsx'
 import { TaskEditor } from './TaskEditor.tsx'
-import { TaskRow } from './TaskRow.tsx'
+import { CallLine, TaskRow } from './TaskRow.tsx'
 
 /** The stages that exist today; the rest are shown greyed. */
 const BUILT_STAGES = 3
@@ -37,6 +38,29 @@ function Stages({ feature }: { feature: FeatureView }) {
         )
       })}
     </ol>
+  )
+}
+
+/** The features this one waits on, uses or holds up; each opens that feature. */
+function Strip({ feature }: { feature: FeatureView }) {
+  const features = useSennit((s) => s.features)
+  const projects = useSennit((s) => s.projects)
+  const { up, down } = connections(feature, features, projects)
+  if (up.length === 0 && down.length === 0) return null
+  return (
+    <nav className={styles.strip} aria-label="Connections">
+      {[...up, ...down].map((c) => (
+        <button
+          key={c.label}
+          type="button"
+          className={styles.connection}
+          data-waiting={c.waiting || undefined}
+          onClick={() => { showFeature(c.featureId); useSennit.setState({ panelOpen: true }) }}
+        >
+          {c.label}
+        </button>
+      ))}
+    </nav>
   )
 }
 
@@ -110,7 +134,7 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
   const { act, busy, error } = useFeatureAct(feature.id)
   const homeDir = useSennit((s) => s.homeDir)
   const [confirmReplan, setConfirmReplan] = useState(false)
-  const { phase, blocked, paused } = feature
+  const { phase, blocked, paused, assessor } = feature
   const planningOrReview = phase === 'planning' || phase === 'plan_review'
   // The question belongs to the phase it was asked in: once the phase moves on, Replace would only be refused.
   useEffect(() => setConfirmReplan(false), [phase])
@@ -144,6 +168,9 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
     blocked && blocked.reason !== 'started_in_worktree' && phase === 'preparing' && blocked.retry === 'setup' && (
       <Button key="continue" disabled={busy} onClick={() => void act({ type: 'continue_anyway' })}>Continue anyway</Button>
     ),
+    assessor?.status === 'failed' && (
+      <Button key="retry-assessment" variant="primary" disabled={busy} onClick={() => void act({ type: 'retry' })}>Retry</Button>
+    ),
     blocked?.reason === 'stopped_without_finishing' && (
       <Button key="nudge" disabled={busy} onClick={() => void act({ type: 'nudge' })}>Nudge</Button>
     ),
@@ -160,6 +187,20 @@ function FeatureActions({ feature }: { feature: FeatureView }) {
         <div className={styles.need}>
           <p className={styles.line}>{`Needs you: ${REASON_LABEL[blocked.reason]}`}</p>
           {blocked.detail && <p className={styles.detail}>{blocked.detail}</p>}
+        </div>
+      )}
+      {(assessor?.status === 'starting' || assessor?.status === 'running') && (
+        <p className={styles.muted}>
+          {'Checking changes from other features… '}
+          {assessor.sessionId && (
+            <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'session', sessionId: assessor.sessionId! })}>Assessment</button>
+          )}
+        </p>
+      )}
+      {assessor?.status === 'failed' && (
+        <div className={styles.need}>
+          <p className={styles.line}>{`Needs you: ${REASON_LABEL.assessor_failed}`}</p>
+          {assessor.error && <p className={styles.detail}>{assessor.error}</p>}
         </div>
       )}
       {feature.setup && <Setup setup={feature.setup} />}
@@ -216,9 +257,48 @@ function TaskList({ feature }: { feature: FeatureView }) {
   )
 }
 
+/** Calls Claude made that no task row shows: not about a task, or about one that is gone. */
+function Calls({ feature }: { feature: FeatureView }) {
+  const ids = new Set(feature.tasks.map((t) => t.id))
+  const calls = (feature.calls ?? []).filter((c) => c.taskId === undefined || !ids.has(c.taskId))
+  if (calls.length === 0) return null
+  return (
+    <div className={styles.section}>
+      <h3 className={styles.heading}>Calls made</h3>
+      {calls.map((c) => <CallLine key={c.id} feature={feature} call={c} />)}
+    </div>
+  )
+}
+
+/** Messages from other features that the next session will get. */
+function Inbound({ feature }: { feature: FeatureView }) {
+  const { phase, inbound } = feature
+  if (inbound.length === 0 || (phase !== 'requirements' && phase !== 'planning' && phase !== 'plan_review')) return null
+  return (
+    <div className={styles.section}>
+      <h3 className={styles.heading}>From other features</h3>
+      {inbound.map((m, i) => <p key={i} className={styles.muted}>{inboundLine(m)}</p>)}
+      {phase === 'plan_review' && <p className={styles.muted}>Re-plan if these change the plan.</p>}
+    </div>
+  )
+}
+
+function Landing({ feature }: { feature: FeatureView }) {
+  if (feature.landing.length === 0) return null
+  return (
+    <div className={styles.section}>
+      <h3 className={styles.heading}>Before you land</h3>
+      <div className={styles.landing}>
+        {feature.landing.map((note, i) => <p key={i} className={styles.landingNote}>{note}</p>)}
+      </div>
+    </div>
+  )
+}
+
 function ChatLinks({ feature }: { feature: FeatureView }) {
   const planner = feature.planningSessionIds[feature.planningSessionIds.length - 1]
-  if (!feature.requirementsSessionId && !planner) return null
+  const assessments = feature.assessorSessionIds ?? []
+  if (!feature.requirementsSessionId && !planner && assessments.length === 0) return null
   const open = (sessionId: string) => openFromPanel(feature.id, { kind: 'session', sessionId })
   return (
     <div className={styles.links}>
@@ -226,6 +306,9 @@ function ChatLinks({ feature }: { feature: FeatureView }) {
         <button type="button" className={styles.link} onClick={() => open(feature.requirementsSessionId!)}>Requirements chat</button>
       )}
       {planner && <button type="button" className={styles.link} onClick={() => open(planner)}>Planning chat</button>}
+      {assessments.map((id, i) => (
+        <button key={id} type="button" className={styles.link} onClick={() => open(id)}>{assessments.length > 1 ? `Assessment ${i + 1}` : 'Assessment'}</button>
+      ))}
     </div>
   )
 }
@@ -238,10 +321,14 @@ export function TaskPanel({ feature }: { feature: FeatureView }) {
       <div className={styles.body}>
         <h2 className={screenStyles.panelTitle}>{feature.title}</h2>
         <Stages feature={feature} />
+        <Strip feature={feature} />
         <TopLinks feature={feature} />
         <PushStatus feature={feature} />
         <FeatureActions feature={feature} />
         <TaskList feature={feature} />
+        <Calls feature={feature} />
+        <Inbound feature={feature} />
+        <Landing feature={feature} />
         <ChatLinks feature={feature} />
         <DeleteFeature feature={feature} />
       </div>

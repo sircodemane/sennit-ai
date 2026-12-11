@@ -1,8 +1,8 @@
 import { useId, useState } from 'react'
-import { isExternalRef, type FeatureView, type NeedsYouReason, type Task, type TaskStatus } from '../../../../shared/workflow.ts'
+import { isExternalRef, type CallMade, type FeatureView, type NeedsYouReason, type Task, type TaskStatus } from '../../../../shared/workflow.ts'
 import type { SessionState } from '../../../../shared/types.ts'
-import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
-import { refInfo } from '../../connections.ts'
+import { openFromPanel, showFeature, useFeatureAct } from '../../featureActions.ts'
+import { otherName, refInfo, requestLines, waitedOnBy, waitLine } from '../../connections.ts'
 import { useSennit } from '../../store.ts'
 import { currentTask, REASON_LABEL, reviewLine, sessionLinkLabel, TASK_STATUS_LABEL } from '../../featureLabels.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -35,6 +35,16 @@ function ChangesNote({ busy, onSend, onCancel }: { busy: boolean; onSend: (note:
   )
 }
 
+/** A call Claude made on its own, with a link to the session that explains it. */
+export function CallLine({ feature, call }: { feature: FeatureView; call: CallMade }) {
+  return (
+    <p className={styles.call}>
+      {`Call made: ${call.text} `}
+      <button type="button" className={styles.link} onClick={() => openFromPanel(feature.id, { kind: 'session', sessionId: call.sessionId })}>why</button>
+    </p>
+  )
+}
+
 /** One task in the panel: its status, its sessions, and what you can do with it now. `index` is its 1-based number. */
 export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView; task: Task; index: number; onEdit?: (taskId: string) => void }) {
   const { act, busy, error } = useFeatureAct(feature.id)
@@ -48,20 +58,29 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
   const canRetry = needs?.retry === 'implementer' || needs?.retry === 'fixer' || needs?.retry === 'reviewer' || needs?.retry === 'link'
   const liveId = feature.live?.sessionId
   const features = useSennit((s) => s.features)
+  const projects = useSennit((s) => s.projects)
   const blocked = running && task.status === 'blocked'
   const externalRefs = task.dependsOn.filter(isExternalRef)
   const canRemove = blocked || (actionable && needs !== undefined && LINK_REASONS.includes(needs.reason))
-  const waitingOn = blocked
+  const waits = task.status === 'blocked'
     ? externalRefs.flatMap((ref) => {
-      const { feature: up, task: upTask, n } = refInfo(features, ref)
-      if (upTask?.status === 'approved') return []
-      return [up && n !== undefined ? `${up.title} · task ${n}` : ref]
+      if (refInfo(features, ref).task?.status === 'approved') return []
+      return [{ ref, ...waitLine(feature, ref, features, projects) }]
     })
     : []
+  const requester = task.requestedBy ? refInfo(features, `${task.requestedBy.featureId}/${task.requestedBy.taskId}`) : undefined
+  const requestedBy = task.requestedBy && (requester?.feature && requester.n !== undefined
+    ? `Requested by ${otherName(feature, requester.feature, projects)} · task ${requester.n}`
+    : `Requested by ${task.requestedBy.title}`)
+  const calls = (feature.calls ?? []).filter((c) => c.taskId === task.id)
+  const otherFeature = (ref: string) => {
+    const other = refInfo(features, ref).feature
+    return other ? otherName(feature, other, projects) : ref
+  }
   const removeButtons = canRemove
     ? externalRefs.map((ref) => (
       <Button key={ref} disabled={busy} onClick={() => void act({ type: 'remove_dependency', taskId: task.id, ref })}>
-        {`Remove dependency on ${refInfo(features, ref).feature?.title ?? ref}`}
+        {`Remove dependency on ${otherFeature(ref)}`}
       </Button>
     ))
     : []
@@ -93,7 +112,18 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
       )}
       {review !== undefined && <p className={styles.line}>{review}</p>}
       {actionable && needs && <p className={styles.need}>{`${REASON_LABEL[needs.reason]}: ${needs.detail}`}</p>}
-      {waitingOn.map((line) => <p key={line} className={styles.muted}>{`Waiting on ${line}`}</p>)}
+      {waits.map((w) => (
+        <p key={w.ref} className={styles.muted}>
+          {'Waiting on '}
+          {w.featureId !== undefined
+            ? <button type="button" className={`${styles.link} ${styles.wait}`} data-wait onClick={() => { showFeature(w.featureId!); useSennit.setState({ panelOpen: true }) }}>{w.text}</button>
+            : <span className={styles.wait} data-wait>{w.text}</span>}
+        </p>
+      ))}
+      {requestLines(task).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
+      {requestedBy && <p className={styles.muted}>{requestedBy}</p>}
+      {waitedOnBy(feature, task.id, features, projects).map((line) => <p key={line} className={styles.muted}>{line}</p>)}
+      {calls.map((c) => <CallLine key={c.id} feature={feature} call={c} />)}
       {blocked && (task.ready || removeButtons.length > 0) && (
         <div className={styles.actions}>
           {task.ready && <Button variant="primary" disabled={busy} onClick={() => void act({ type: 'start_task', taskId: task.id })}>Start</Button>}

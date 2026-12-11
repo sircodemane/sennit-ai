@@ -205,3 +205,64 @@
   align-items: center;
   gap: var(--space-1);
 }
+
+/* Connections to other features: chips that open the feature; amber while this one waits on it. */
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.connection {
+  font: inherit;
+  font-size: 12px;
+  max-width: 100%;
+  padding: 1px var(--space-2);
+  border: 0;
+  border-radius: var(--r-chip);
+  background: var(--chip);
+  color: var(--text-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.connection[data-waiting] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.wait {
+  color: var(--warn);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.call {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.landing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 7px 9px;
+  border-radius: var(--r-row);
+  background: var(--rail);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.landingNote {
+  margin: 0;
+}

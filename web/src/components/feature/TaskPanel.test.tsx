@@ -3,7 +3,8 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKFLOW_GATES } from '../../../../shared/workflow.ts'
-import type { FeatureView } from '../../../../shared/workflow.ts'
+import type { ProjectInfo } from '../../../../shared/types.ts'
+import type { FeatureView, StreamMessage } from '../../../../shared/workflow.ts'
 import * as api from '../../api.ts'
 import { initialState, useSennit } from '../../store.ts'
 import { featureView, task } from '../../test/features.ts'
@@ -311,5 +312,88 @@ describe('TaskPanel', () => {
       await userEvent.click(screen.getByRole('button', { name }))
       expect(useSennit.getState().panelOpen).toBe(false)
     }
+  })
+
+  describe('connected features', () => {
+    const projects = [{ id: 'pd', name: 'DAWGS' }, { id: 'pc', name: 'BloodHound CE' }] as ProjectInfo[]
+    const dawgs = featureView({
+      id: 'fd', projectId: 'pd', title: 'Add the query option',
+      tasks: [task({ id: 't3', order: 1, status: 'agent_review', title: 'Add the query option' })],
+    })
+    const showWith = (f: FeatureView) => {
+      useSennit.setState({ features: { fd: dawgs, [f.id]: f }, projects, selectedFeatureId: f.id })
+      render(<TaskPanel feature={f} />)
+    }
+    const msg: StreamMessage = {
+      id: 1, at: '2026-01-01T00:00:00Z', from: { featureId: 'fd', title: 'DAWGS' }, trail: [],
+      body: { kind: 'announce', summary: 'Heads up' },
+    }
+
+    it('shows the connection strip, amber while waiting', async () => {
+      showWith(featureView({ id: 'fc', projectId: 'pc', title: 'Use the query option', tasks: [task({ id: 't2', status: 'blocked', dependsOn: ['fd/t3'] })] }))
+      const nav = screen.getByRole('navigation', { name: 'Connections' })
+      const chip = within(nav).getByRole('button', { name: '← waits on DAWGS · Add the query option' })
+      expect(chip.hasAttribute('data-waiting')).toBe(true)
+      await userEvent.click(chip)
+      expect(useSennit.getState().selectedFeatureId).toBe('fd')
+      expect(useSennit.getState().panelOpen).toBe(true)
+    })
+
+    it('has no strip without connections', () => {
+      show(featureView())
+      expect(screen.queryByRole('navigation', { name: 'Connections' })).toBeNull()
+    })
+
+    it('shows landing notes under Before you land', () => {
+      show(featureView({ landing: ['Contains sennit/x; land after it.'] }))
+      expect(screen.getByRole('heading', { name: 'Before you land' })).toBeTruthy()
+      expect(screen.getByText('Contains sennit/x; land after it.')).toBeTruthy()
+    })
+
+    it('lists calls that belong to no task under Calls made', () => {
+      show(featureView({ tasks: [task({ id: 't1' })], calls: [
+        { id: 'c1', text: 'on a task', taskId: 't1', sessionId: 's', messageIds: [], at: '' },
+        { id: 'c2', text: 'on nothing', sessionId: 's', messageIds: [], at: '' },
+        { id: 'c3', text: 'on a gone task', taskId: 'gone', sessionId: 's', messageIds: [], at: '' },
+      ] }))
+      expect(screen.getByRole('heading', { name: 'Calls made' })).toBeTruthy()
+      expect(screen.getAllByText(/Call made:/).map((e) => e.textContent)).toEqual(['Call made: on a task why', 'Call made: on nothing why', 'Call made: on a gone task why'])
+    })
+
+    it('lists inbound messages at plan review, not while running', () => {
+      show(featureView({ phase: 'plan_review', inbound: [msg] }))
+      expect(screen.getByRole('heading', { name: 'From other features' })).toBeTruthy()
+      expect(screen.getByText('DAWGS: Heads up')).toBeTruthy()
+      expect(screen.getByText('Re-plan if these change the plan.')).toBeTruthy()
+      cleanup()
+      show(featureView({ phase: 'running', inbound: [msg] }))
+      expect(screen.queryByText('DAWGS: Heads up')).toBeNull()
+    })
+
+    it('says the assessment is running and links it', async () => {
+      vi.spyOn(api, 'get').mockResolvedValue([])
+      show(featureView({ assessor: { id: 'a', status: 'running', sessionId: 'as1', messageIds: [], toolCalled: false } }))
+      expect(screen.getByText(/Checking changes from other features/)).toBeTruthy()
+      await userEvent.click(screen.getByRole('button', { name: 'Assessment' }))
+      expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'as1' })
+    })
+
+    it('a failed assessment needs you and offers Retry', async () => {
+      const post = posted()
+      show(featureView({ assessor: { id: 'a', status: 'failed', messageIds: [], toolCalled: false, error: 'It stopped.' } }))
+      expect(screen.getByText('Needs you: assessment failed')).toBeTruthy()
+      expect(screen.getByText('It stopped.')).toBeTruthy()
+      await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(post).toHaveBeenCalledWith('/api/features/f1/act', { type: 'retry' })
+    })
+
+    it('links each assessment session', () => {
+      show(featureView({ assessorSessionIds: ['a1'] }))
+      expect(screen.getByRole('button', { name: 'Assessment' })).toBeTruthy()
+      cleanup()
+      show(featureView({ assessorSessionIds: ['a1', 'a2'] }))
+      expect(screen.getByRole('button', { name: 'Assessment 1' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Assessment 2' })).toBeTruthy()
+    })
   })
 })

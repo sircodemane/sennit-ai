@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../api.ts'
 import { initialState, useSennit } from '../../store.ts'
 import { featureView, task } from '../../test/features.ts'
+import type { ProjectInfo } from '../../../../shared/types.ts'
 import type { FeatureView, Task, TaskSession } from '../../../../shared/workflow.ts'
 import { TaskRow } from './TaskRow.tsx'
 
@@ -160,9 +161,9 @@ describe('TaskRow', () => {
     const f = featureView({ tasks: [t] })
     useSennit.setState({ features: { f1: f, up }, selectedFeatureId: 'f1' })
     render(<ul><TaskRow feature={f} task={t} index={1} /></ul>)
-    expect(screen.getByText('Waiting on Upstream · task 2')).toBeTruthy()
-    expect(screen.getByText('Waiting on gone/t9')).toBeTruthy()
-    expect(screen.queryByText('Waiting on Upstream · task 1')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Upstream · task 2: Add the button, which is being built' })).toBeTruthy()
+    expect(screen.getByText('a deleted feature')).toBeTruthy()
+    expect(screen.queryByText(/task 1:/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
   })
 
@@ -193,5 +194,63 @@ describe('TaskRow', () => {
   it('offers no task actions outside the running phase', () => {
     show(task({ status: 'your_review' }), { phase: 'done' })
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  describe('across features', () => {
+    const projects = [{ id: 'pd', name: 'DAWGS' }, { id: 'pc', name: 'BloodHound CE' }] as ProjectInfo[]
+    const dawgs = () => featureView({
+      id: 'fd', projectId: 'pd', title: 'Add the query option',
+      tasks: [task({ id: 't1', order: 1, status: 'approved' }), task({ id: 't2', order: 2 }), task({ id: 't3', order: 3, status: 'agent_review', title: 'Add the query option' })],
+    })
+    const bhceT2 = () => task({ id: 't2', order: 2, status: 'blocked', dependsOn: ['fd/t3'] })
+    const bhce = (over: Partial<FeatureView> = {}) => featureView({
+      id: 'fc', projectId: 'pc', title: 'Use the query option', tasks: [task({ id: 't1', order: 1, status: 'approved' }), bhceT2()], ...over,
+    })
+    const showIn = (f: FeatureView, t: Task) => {
+      useSennit.setState({ features: { fd: dawgs(), fc: bhce(), [f.id]: f }, projects, selectedFeatureId: f.id })
+      render(<ul><TaskRow feature={f} task={t} index={f.tasks.indexOf(t) + 1} /></ul>)
+    }
+
+    it('links a blocked task to what it waits on, in any phase', async () => {
+      const f = bhce({ phase: 'plan_review' })
+      showIn(f, f.tasks[1]!)
+      await userEvent.click(screen.getByRole('button', { name: 'DAWGS · task 3: Add the query option, which is in agent review' }))
+      expect(useSennit.getState().selectedFeatureId).toBe('fd')
+      expect(useSennit.getState().panelOpen).toBe(true)
+    })
+
+    it('says which tasks elsewhere wait on this one', () => {
+      const f = dawgs()
+      showIn(f, f.tasks[2]!)
+      expect(screen.getByText('BloodHound CE · task 2 waits on this')).toBeTruthy()
+    })
+
+    it('shows calls made on the task with a why link to the assessment', async () => {
+      const f = bhce({ calls: [{ id: 'c1', text: 'used Query.Execute', taskId: 't1', sessionId: 'as1', messageIds: [1], at: '2026-01-01T00:00:00Z' }] })
+      vi.spyOn(api, 'get').mockResolvedValue([])
+      showIn(f, f.tasks[0]!)
+      expect(screen.getByText(/Call made: used Query.Execute/)).toBeTruthy()
+      await userEvent.click(screen.getByRole('button', { name: 'why' }))
+      expect(useSennit.getState().featurePane).toEqual({ kind: 'session', sessionId: 'as1' })
+    })
+
+    it('shows a pending request, a parked task and who requested a task', () => {
+      const t = task({
+        id: 't2', order: 2, status: 'waiting', parked: true,
+        requested: [{ id: 'r1', projectId: 'pd', featureId: 'fd', targetTitle: 'DAWGS', title: 'A limit', state: 'pending' }],
+        requestedBy: { featureId: 'fc', taskId: 't2', title: 'Use the query option' },
+      })
+      const f = featureView({ id: 'fd', projectId: 'pd', title: 'Add the query option', tasks: [task({ id: 't1', order: 1 }), t] })
+      showIn(f, t)
+      expect(screen.getByText('Asked DAWGS for "A limit"; waiting for an answer')).toBeTruthy()
+      expect(screen.getByText('Finished for now; carries on when its request is done')).toBeTruthy()
+      expect(screen.getByText('Requested by BloodHound CE · task 2')).toBeTruthy()
+    })
+
+    it('names a requester that is not in the store by the title it left', () => {
+      const t = task({ requestedBy: { featureId: 'gone', taskId: 't1', title: 'Old feature' } })
+      show(t)
+      expect(screen.getByText('Requested by Old feature')).toBeTruthy()
+    })
   })
 })
