@@ -480,11 +480,23 @@ function finishParked(st: Step, t: Task): undefined {
     }
     return
   }
-  t.status = 'blocked'
   endLive(st)
+  const requested = t.requested ?? []
+  const declined = requested.filter((r) => r.state === 'declined').at(-1)
+  if (declined && !requested.some((r) => r.state === 'pending')) {
+    // Declined while the session still worked: the person decides, as when it is declined later.
+    t.status = 'needs_you'
+    t.needsYou = declinedNeed(declined)
+    st.reply = { ok: true, text: HANDED_TO_PERSON }
+    return
+  }
+  t.status = 'blocked'
   st.reply = { ok: true, text: PARKED_REPLY }
   next(st)
 }
+
+const declinedNeed = (r: PendingRequest): NeedsYou =>
+  ({ reason: 'request_declined', detail: `${r.targetTitle} declined "${r.title}": ${r.note ?? ''}`, retry: 'link' })
 
 function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues', issues: ReviewIssue[]): undefined {
   const t = liveTaskFor(st, sessionId, ['reviewer'])
@@ -1047,7 +1059,7 @@ function onRequestDeclined(st: Step, requestId: string, note: string): undefined
   if ((t.status !== 'blocked' && t.status !== 'waiting') || st.s.feature.live?.taskId === t.id) return
   t.status = 'needs_you'
   t.ready = undefined
-  t.needsYou = { reason: 'request_declined', detail: `${r.targetTitle} declined "${r.title}": ${note}`, retry: 'link' }
+  t.needsYou = declinedNeed(r)
 }
 
 function onRequestTargetCreated(st: Step, requestId: string, featureId: string): undefined {

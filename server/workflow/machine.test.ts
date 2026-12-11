@@ -1519,6 +1519,18 @@ describe('assessor runs, asks, calls and requests', () => {
     expect(r.state.tasks[0].status).toBe('implementing')
     expect(r.state.tasks[0].requested?.[0]).toMatchObject({ state: 'declined', note: 'no' })
   })
+  it('a request declined while its task is live sends the task to needs you when it finishes', () => {
+    const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', startCommit: 'h0' })])
+    const a = step(s, { type: 'task_requested', sessionId: 's1', taskId: 't1', request: pending() }, ctx())
+    const b = step(a.state, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx())
+    const c = step(b.state, { type: 'task_finished', sessionId: 's1', summary: 'half done' }, ctx({ head: 'h0', clean: true }))
+    expect(c.reply).toEqual({ ok: true, text: HANDED_TO_PERSON })
+    expect(c.state.tasks[0]).toMatchObject({
+      status: 'needs_you', needsYou: { reason: 'request_declined', detail: 'DAWGS declined "Add option": out of scope', retry: 'link' },
+    })
+    expect(c.state.feature.live).toBeUndefined()
+    expect(c.effects).toEqual([])
+  })
   it('an answer for an unknown request is ignored', () => {
     const s = running('s1')
     expect(step(s, { type: 'request_answered', requestId: 'nope', accepted: true, ref: 'D/t9' }, ctx())).toMatchObject({ state: s, effects: [] })
