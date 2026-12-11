@@ -189,11 +189,22 @@ Three new workflow gates, set per person with per-project overrides, like the ot
 
 ### UI
 
-The words and placement need a mockup round with the user before the UI plan (the user prefers layout choices shown visually). What has to be there:
+Settled in a mockup round with the user on 2026-12-10. The mockups are in `.superpowers/brainstorm/16968-1796953236/content/` (`panel-connections.html`, option A; `inbox-cards.html`, option A; `sidebar-line.html`, option A).
 
-- **Sidebar line:** a waiting feature says so ("waiting on DAWGS · task 3").
-- **Task panel:** a blocked task shows what it waits on, linked; each task shows what waits on it in other features. A **Connections** part: depends on / depended on by, linking to those features (across projects). **Calls made**: the absorbed calls, newest first, each with the message that caused it and the assessor's session. **Landing notes.** **Messages**: what the feature sent and received.
-- **Inbox cards** (new kinds): a task request, an escalation, a dependency met (with `dependencyStart` on ask), an assessment (with `absorbChanges` on ask). They name both features. Priority: below needs-you, above push.
+- **Task panel (the 380px panel): inline on tasks, plus a strip.** No tabs, no folds.
+  - Under the stages, a strip of chips shows the connections in both directions: "← waits on DAWGS · query option" (amber), "→ BHE · enterprise query UI waits on this" (neutral). Each chip opens that feature.
+  - A blocked task's row says what it waits on, linked, with that task's status: "Waiting on DAWGS · task 3: add the query option, which is in agent review".
+  - A task that another feature waits on says so: "BHE · task 1 waits on this".
+  - **Calls made** sit on the task they changed, one line each ("Call made: DAWGS renamed `Query.Run` to `Query.Execute`; used the new name"), with a **why** link to the message and the assessor's session.
+  - **Before you land** (landing notes) is a small box below the task list.
+  - A full message log (everything sent and received) isn't in the panel for now (my call); the calls, the waits and the cards cover what the person acts on. It can come later.
+- **Inbox cards: answered in the card**, unlike today's feature cards (which only offer Open). They sit in the Needs you column (316px), name the feature they're about and, where it matters, the other feature. Each carries enough to decide, plus **Open**:
+  - **Task requested by BHCE** (on DAWGS): the proposed task's title, the why, and the assessor's sizing ("small, in scope" in green, "changes the plan" in amber). **Accept**, **Edit…** (opens the task editor in the panel), **Decline…** (asks for a note), Open.
+  - **An escalation** ("DAWGS changed something BHE relies on"): the assessor's summary and suggestion. **Apply suggested edits** (when it proposed some), Open, **Dismiss**.
+  - **Ready to start task 2** (`dependencyStart` on ask): "DAWGS task 3 → approved". **Start**, Open.
+  - **N small changes to apply** (`absorbChanges` on ask): the calls, one line each. **Apply**, Open, **Dismiss**.
+  - Priority: below needs-you and review cards, above push. Plan review and task review cards stay Open-only, since they need the task list or the diff in view.
+- **Sidebar: the waiting side only.** A feature whose current task is blocked gets a new dot state, **waiting** (amber ◐), and the line "task 2/3 · waiting on DAWGS" (in amber). Upstream features look as today; "N waiting" on the upstream side was considered and left for later (the user: "A is plenty for now").
 - The assessor's sessions open in the chat area like other roles' sessions.
 
 ### Designed for lanes
