@@ -1,6 +1,6 @@
-import { REASON_LABEL, TASK_STATUS_LABEL, currentTask, featureAttention, featureProgress, taskNumber } from '../../shared/workflow.ts'
+import { REASON_LABEL, TASK_STATUS_LABEL, currentTask, featureAttention, taskNumber } from '../../shared/workflow.ts'
 import type {
-  Ask, AbsorbChangesGate, TaskRequestsGate, Attention, FeaturePhase, FeatureView, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession,
+  Ask, AbsorbChangesGate, TaskRequestsGate, Attention, FeaturePhase, FeatureView, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, StreamMessage, Task, TaskReviewGate, TaskSession,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
 
@@ -32,12 +32,11 @@ const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b
 
 export { TASK_STATUS_LABEL, REASON_LABEL, taskNumber, currentTask }
 
-/** The sidebar line; the words are shared with the server (featureProgress). */
-export const featureLine = featureProgress
-
-export function featureDot(f: FeatureView, sessions: Record<string, SessionSummary>): SessionState {
+export function featureDot(f: FeatureView, sessions: Record<string, SessionSummary>): SessionState | 'waiting' {
   if (featureAttention(f)) return 'needs_you'
   if (f.paused || f.phase === 'done') return 'idle'
+  const t = currentTask(f)
+  if (f.phase === 'running' && !f.live && t && ((t.status === 'blocked' && !t.ready) || t.parked)) return 'waiting'
   const state = f.live?.sessionId ? sessions[f.live.sessionId]?.state : undefined
   return state === 'working' || state === 'starting' ? state : 'idle'
 }
@@ -69,6 +68,7 @@ export function sessionHeading(f: FeatureView, tag: SessionWorkflowTag | undefin
   if (!tag) text = f.title
   else if (tag.kind === 'requirements') text = 'Requirements chat'
   else if (tag.kind === 'planning') text = 'Planning'
+  else if (tag.kind === 'assessor') text = 'Assessment'
   else {
     const t = f.tasks.find((x) => x.id === tag.taskId)
     text = `Task ${taskNumber(f, tag.taskId)} · ${t?.title ?? ''} · ${tag.kind}`
@@ -76,18 +76,46 @@ export function sessionHeading(f: FeatureView, tag: SessionWorkflowTag | undefin
   return live ? `${text} (live)` : text
 }
 
-/** The features waiting on you, oldest first (like decisions). */
-export function featureCards(features: Record<string, FeatureView>): { feature: FeatureView; attention: Attention }[] {
-  const cards: { feature: FeatureView; attention: Attention }[] = []
+export type InboxCard = { feature: FeatureView; attention: Attention }
+
+const CARD_RANK: Record<Attention['kind'], number> = { needs_you: 0, plan_review: 0, task_review: 0, ask: 1, start_ready: 2, push: 3 }
+
+/** The cards waiting on you: one per feature's attention (asks aside) and one per ask; by rank, then oldest first. */
+export function featureCards(features: Record<string, FeatureView>): InboxCard[] {
+  const cards: { card: InboxCard; at: number }[] = []
   for (const feature of Object.values(features)) {
     const attention = featureAttention(feature)
-    if (attention) cards.push({ feature, attention })
+    if (attention && attention.kind !== 'ask') cards.push({ card: { feature, attention }, at: Date.parse(feature.updatedAt) })
+    for (const ask of feature.asks ?? []) cards.push({ card: { feature, attention: { kind: 'ask', askId: ask.id } }, at: Date.parse(ask.at) })
   }
-  return cards.sort((a, b) => Date.parse(a.feature.updatedAt) - Date.parse(b.feature.updatedAt))
+  return cards.sort((a, b) => CARD_RANK[a.card.attention.kind] - CARD_RANK[b.card.attention.kind] || a.at - b.at).map((c) => c.card)
+}
+
+/** An inbound message, for the person (no ids). */
+export function inboundLine(m: StreamMessage): string {
+  const from = m.from.title
+  const b = m.body
+  const quoted = (xs: string[]): string => xs.map((x) => `"${x}"`).join(', ')
+  switch (b.kind) {
+    case 'approved': return `${from} approved "${b.taskTitle}"`
+    case 'plan_changed': {
+      const parts = [
+        b.added.length ? `added ${quoted(b.added)}` : '',
+        b.removed.length ? `removed ${quoted(b.removed)}` : '',
+        b.edited.length ? `edited ${quoted(b.edited)}` : '',
+      ].filter(Boolean)
+      if (parts.length) return `${from} changed its plan: ${parts.join('; ')}`
+      return b.specVersion !== undefined ? `${from} saved a new spec` : `${from} changed its plan`
+    }
+    case 'announce': return `${from}: ${b.summary}`
+    case 'task_request': return `${from} asks for "${b.task.title}"`
+    case 'overlap': return `${from} changed files this plan touches: ${b.files.join(', ')}`
+  }
 }
 
 export function originLine(origin: SessionWorkflowTag, f: FeatureView | undefined): string {
   if (!f) return 'A deleted feature'
+  if (origin.kind === 'assessor') return `${f.title} · assessment`
   if (origin.kind === 'requirements' || origin.kind === 'planning') return `${f.title} · ${origin.kind}`
   return `${f.title} · task ${taskNumber(f, origin.taskId)} · ${origin.kind}`
 }

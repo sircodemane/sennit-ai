@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   TASK_STATUS_LABEL, REASON_LABEL, TASK_REVIEW_LABEL, PLAN_REVIEW_LABEL, STAGES,
-  currentTask, featureLine, featureDot, stageIndex, reviewLine, sessionLinkLabel, sessionHeading, originLine, planMarkdown, askTitle,
+  currentTask, featureDot, stageIndex, reviewLine, sessionLinkLabel, sessionHeading, originLine, planMarkdown, askTitle, featureCards, inboundLine,
 } from './featureLabels.ts'
 import { featureView, task } from './test/features.ts'
-import type { ReviewSummary } from '../../shared/workflow.ts'
+import type { ReviewSummary, StreamMessage, MessageBody, Ask } from '../../shared/workflow.ts'
 import type { SessionSummary } from '../../shared/types.ts'
 
 const review = (over: Partial<ReviewSummary>): ReviewSummary => ({ pass: 1, round: 1, result: 'clean', important: 0, minor: 0, file: 'r.json', ...over })
@@ -38,36 +38,6 @@ describe('currentTask', () => {
   })
 })
 
-describe('featureLine', () => {
-  const four = (status2: Parameters<typeof task>[0] = {}) => featureView({ tasks: [
-    task({ id: 'a', order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'agent_review', ...status2 }),
-    task({ id: 'c', order: 3 }), task({ id: 'd', order: 4 }),
-  ] })
-  it('names each phase', () => {
-    expect(featureLine(featureView({ phase: 'requirements' }))).toBe('requirements')
-    expect(featureLine(featureView({ phase: 'planning' }))).toBe('planning')
-    expect(featureLine(featureView({ phase: 'plan_review' }))).toBe('plan review')
-    expect(featureLine(featureView({ phase: 'preparing' }))).toBe('preparing clone')
-    expect(featureLine(featureView({ phase: 'preparing', setup: { status: 'running', command: 'x', output: '' } }))).toBe('running setup')
-  })
-  it('shows the current task while running', () => {
-    expect(featureLine(four())).toBe('task 2/4 · agent review')
-  })
-  it('prefixes paused', () => {
-    expect(featureLine({ ...four(), paused: { resume: { kind: 'none' } } })).toBe('paused · task 2/4 · agent review')
-  })
-  it('blocked beats paused', () => {
-    const f = featureView({ phase: 'preparing', blocked: { reason: 'setup_failed', detail: 'd', retry: 'setup' }, paused: { resume: { kind: 'none' } } })
-    expect(featureLine(f)).toBe('needs you: setup failed')
-  })
-  it('done counts tasks, or says all done when some were skipped', () => {
-    const done = featureView({ phase: 'done', tasks: [task({ order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'approved' })] })
-    expect(featureLine(done)).toBe('all 2 tasks approved')
-    const skipped = featureView({ phase: 'done', tasks: [task({ order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'skipped' })] })
-    expect(featureLine(skipped)).toBe('all tasks done')
-  })
-})
-
 describe('featureDot', () => {
   const live = (over = {}) => featureView({ live: { kind: 'implementer', sessionId: 's1', toolCalled: false, followUpSent: false }, ...over })
   it('is needs_you when something needs you', () => {
@@ -83,6 +53,15 @@ describe('featureDot', () => {
     expect(featureDot(live(), { s1: sess('done_unread') })).toBe('idle')
     expect(featureDot(live(), {})).toBe('idle')
     expect(featureDot(featureView(), { s1: sess('working') })).toBe('idle')
+  })
+
+  it('is waiting for a blocked or parked task with nothing live', () => {
+    const blocked = (over = {}) => featureView({ tasks: [task({ status: 'blocked', ...over })] })
+    expect(featureDot(blocked(), {})).toBe('waiting')
+    expect(featureDot(blocked({ status: 'waiting', parked: true }), {})).toBe('waiting')
+    expect(featureDot({ ...blocked(), paused: { resume: { kind: 'none' } } }, {})).toBe('idle')
+    expect(featureDot(blocked({ ready: true }), {})).toBe('needs_you')
+    expect(featureDot(featureView({ ...blocked(), live: { kind: 'implementer', sessionId: 's1', toolCalled: false, followUpSent: false } }), { s1: sess('working') })).toBe('working')
   })
 })
 
@@ -180,5 +159,44 @@ describe('askTitle', () => {
     expect(askTitle(f, { id: 'a', at: '', kind: 'apply_calls', messageIds: [1], sessionId: 's', calls: [{ text: 'x' }], edits: [] })).toBe('1 small change to apply')
     expect(askTitle(f, { id: 'a', at: '', kind: 'escalation', messageIds: [1], senders: ['A', 'B'], sessionId: 's', reasoning: '', suggestion: '', edits: [] })).toBe('A, B changed something this relies on')
     expect(askTitle(f, { id: 'a', at: '', kind: 'new_feature', requestId: 'r', taskId: 't', projectId: 'p', projectName: 'Web', task: t, why: '' })).toBe('No feature in Web for a request')
+  })
+})
+
+describe('featureCards', () => {
+  const t = { title: 'T', now: '', want: '', doneWhen: '', areas: [] }
+  const ask = (id: string, at: string): Ask => ({ id, at, kind: 'new_feature', requestId: 'r', taskId: 't', projectId: 'p', projectName: 'Web', task: t, why: '' })
+  it('makes one card per ask, ranked below needs-you and reviews and above push', () => {
+    const a = featureView({ id: 'a', updatedAt: '2026-01-05T00:00:00Z', tasks: [task({ status: 'your_review' })], asks: [ask('a1', '2026-01-02T00:00:00Z'), ask('a2', '2026-01-03T00:00:00Z')] })
+    const b = featureView({ id: 'b', updatedAt: '2026-01-01T00:00:00Z', push: { target: 'x' }, gates: { ...featureView().gates, pushBack: 'ask' } })
+    const c = featureView({ id: 'c', updatedAt: '2026-01-04T00:00:00Z', asks: [ask('a3', '2026-01-01T12:00:00Z')] })
+    const cards = featureCards({ a, b, c })
+    expect(cards.map((x) => x.attention.askId ?? x.attention.kind)).toEqual(['task_review', 'a3', 'a1', 'a2', 'push'])
+    expect(cards.map((x) => x.feature.id)).toEqual(['a', 'c', 'a', 'a', 'b'])
+  })
+  it('puts start_ready between asks and push, after needs-you', () => {
+    const ready = featureView({ id: 'r', tasks: [task({ status: 'blocked', ready: true })] })
+    const stuck = featureView({ id: 's', updatedAt: '2027-01-01T00:00:00Z', tasks: [task({ status: 'needs_you' })] })
+    expect(featureCards({ ready, stuck }).map((x) => x.attention.kind)).toEqual(['needs_you', 'start_ready'])
+  })
+})
+
+describe('inboundLine', () => {
+  const msg = (body: MessageBody): StreamMessage => ({ id: 1, at: '', from: { featureId: 'fd', title: 'DAWGS' }, trail: ['fd'], body })
+  it('words inbound messages for the person', () => {
+    expect(inboundLine(msg({ kind: 'plan_changed', added: ['A'], removed: [], edited: ['B'] }))).toBe('DAWGS changed its plan: added "A"; edited "B"')
+    expect(inboundLine(msg({ kind: 'plan_changed', added: [], removed: ['X'], edited: [] }))).toBe('DAWGS changed its plan: removed "X"')
+    expect(inboundLine(msg({ kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: 2 }))).toBe('DAWGS saved a new spec')
+    expect(inboundLine(msg({ kind: 'approved', taskId: 't1', taskTitle: 'Add it', summary: '', files: [] }))).toBe('DAWGS approved "Add it"')
+    expect(inboundLine(msg({ kind: 'announce', summary: 'Heads up' }))).toBe('DAWGS: Heads up')
+    expect(inboundLine(msg({ kind: 'task_request', requestId: 'r', fromTaskId: 't', task: { title: 'A limit', now: '', want: '', doneWhen: '', areas: [] }, why: '' }))).toBe('DAWGS asks for "A limit"')
+    expect(inboundLine(msg({ kind: 'overlap', taskId: 't', taskTitle: 'x', files: ['a.ts', 'b.ts'], matches: [] }))).toBe('DAWGS changed files this plan touches: a.ts, b.ts')
+  })
+})
+
+describe('assessor sessions', () => {
+  const f = featureView()
+  it('heads and names them', () => {
+    expect(sessionHeading(f, { featureId: 'f1', role: 'assessor', kind: 'assessor' }, false)).toBe('Assessment')
+    expect(originLine({ featureId: 'f1', role: 'assessor', kind: 'assessor' }, f)).toBe('Export CSV · assessment')
   })
 })

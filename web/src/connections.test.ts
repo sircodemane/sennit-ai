@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest'
+import { connections, featureLine, otherName, refInfo, requestLines, waitLine, waitedOnBy, waitingOn } from './connections.ts'
+import { featureView, task } from './test/features.ts'
+import type { ProjectInfo } from '../../shared/types.ts'
+
+const projects = [{ id: 'pd', name: 'DAWGS' }, { id: 'pc', name: 'BloodHound CE' }] as ProjectInfo[]
+
+const build = (over: { dawgs?: Parameters<typeof featureView>[0]; t3?: Parameters<typeof task>[0]; t2?: Parameters<typeof task>[0] } = {}) => {
+  const dawgs = featureView({
+    id: 'fd', projectId: 'pd', title: 'Add the query option',
+    tasks: [
+      task({ id: 't1', order: 1, status: 'approved' }), task({ id: 't2', order: 2 }),
+      task({ id: 't3', order: 3, status: 'agent_review', title: 'Add the query option', ...over.t3 }),
+    ],
+    ...over.dawgs,
+  })
+  const bhce = featureView({
+    id: 'fc', projectId: 'pc', title: 'Use the query option',
+    tasks: [
+      task({ id: 't1', order: 1, status: 'approved' }),
+      task({ id: 't2', order: 2, status: 'blocked', dependsOn: ['fd/t3'], ...over.t2 }),
+    ],
+  })
+  return { dawgs, bhce, features: { fd: dawgs, fc: bhce } }
+}
+
+describe('otherName', () => {
+  it('names another project by its name and the same project by the title', () => {
+    const { dawgs, bhce } = build()
+    expect(otherName(bhce, dawgs, projects)).toBe('DAWGS')
+    expect(otherName(bhce, featureView({ id: 'fx', projectId: 'pc', title: 'Fix ingest' }), projects)).toBe('Fix ingest')
+    expect(otherName(bhce, featureView({ id: 'fy', projectId: 'unknown', title: 'Lost' }), projects)).toBe('Lost')
+  })
+})
+
+describe('refInfo', () => {
+  it('finds the feature, task and its number', () => {
+    const { dawgs, features } = build()
+    expect(refInfo(features, 'fd/t3')).toEqual({ feature: dawgs, task: dawgs.tasks[2], n: 3 })
+    expect(refInfo(features, 'fd/t9')).toEqual({ feature: dawgs })
+    expect(refInfo(features, 'gone/t1')).toEqual({})
+    expect(refInfo(features, 't1')).toEqual({})
+  })
+})
+
+describe('waitLine', () => {
+  it('says what a blocked task waits on, and how that task is doing', () => {
+    const { bhce, features } = build()
+    expect(waitLine(bhce, 'fd/t3', features, projects)).toEqual({ text: 'DAWGS · task 3: Add the query option, which is in agent review', featureId: 'fd' })
+  })
+  it('words each state', () => {
+    const states = {
+      waiting: "hasn't started", blocked: "hasn't started", implementing: 'is being built', fixing: 'is being built',
+      agent_review: 'is in agent review', your_review: 'is in review', needs_you: 'needs you', skipped: 'was skipped',
+    } as const
+    for (const [status, words] of Object.entries(states)) {
+      const { bhce, features } = build({ t3: { status: status as keyof typeof states } })
+      expect(waitLine(bhce, 'fd/t3', features, projects).text).toBe(`DAWGS · task 3: Add the query option, which ${words}`)
+    }
+  })
+  it('says paused whatever the status', () => {
+    const { bhce, features } = build({ dawgs: { paused: { resume: { kind: 'none' } } } })
+    expect(waitLine(bhce, 'fd/t3', features, projects).text).toBe('DAWGS · task 3: Add the query option, which is paused')
+  })
+  it('falls back to words for a feature or task the store does not have', () => {
+    const { bhce, features } = build()
+    expect(waitLine(bhce, 'gone/t1', features, projects)).toEqual({ text: 'a deleted feature' })
+    expect(waitLine(bhce, 'fd/t9', features, projects)).toEqual({ text: 'DAWGS · a removed task', featureId: 'fd' })
+  })
+})
+
+describe('waitedOnBy', () => {
+  it('lists who waits on a task', () => {
+    const { dawgs, features } = build()
+    expect(waitedOnBy(dawgs, 't3', features, projects)).toEqual(['BloodHound CE · task 2 waits on this'])
+    expect(waitedOnBy(dawgs, 't2', features, projects)).toEqual([])
+  })
+  it('drops dependents that are approved or skipped', () => {
+    for (const status of ['approved', 'skipped'] as const) {
+      const { dawgs, features } = build({ t2: { status } })
+      expect(waitedOnBy(dawgs, 't3', features, projects)).toEqual([])
+    }
+  })
+  it('orders by feature title then task number', () => {
+    const { dawgs, features } = build()
+    const z = featureView({ id: 'fz', projectId: 'pd', title: 'Zed', tasks: [task({ id: 't1', dependsOn: ['fd/t3'] })] })
+    const a = featureView({ id: 'fa', projectId: 'pd', title: 'Aye', tasks: [task({ id: 't1', order: 2, dependsOn: ['fd/t3'] }), task({ id: 't2', order: 1, dependsOn: ['fd/t3'] })] })
+    expect(waitedOnBy(dawgs, 't3', { ...features, fz: z, fa: a }, projects)).toEqual([
+      'Aye · task 1 waits on this', 'Aye · task 2 waits on this', 'BloodHound CE · task 2 waits on this', 'Zed · task 1 waits on this',
+    ])
+  })
+})
+
+describe('connections', () => {
+  it('builds the strip both ways, one chip per feature', () => {
+    const { dawgs, bhce, features } = build()
+    expect(connections(bhce, features, projects).up).toEqual([{ featureId: 'fd', label: '← waits on DAWGS · Add the query option', waiting: true }])
+    expect(connections(dawgs, features, projects).down).toEqual([{ featureId: 'fc', label: `→ BloodHound CE · ${bhce.title} waits on this`, waiting: false }])
+    expect(connections(dawgs, features, projects).up).toEqual([])
+  })
+  it('says uses once the task is approved, and drops the dependent when it is done', () => {
+    const { dawgs, bhce, features } = build({ t3: { status: 'approved' } })
+    expect(connections(bhce, features, projects).up).toEqual([{ featureId: 'fd', label: '← uses DAWGS · Add the query option', waiting: false }])
+    const done = build({ t2: { status: 'approved' } })
+    expect(connections(done.dawgs, done.features, projects).down).toEqual([])
+    expect(dawgs.id).toBe('fd')
+  })
+  it('leaves out a feature the store does not have, and dedupes', () => {
+    const { bhce, features } = build()
+    const f = { ...bhce, tasks: [...bhce.tasks, task({ id: 't3', order: 3, dependsOn: ['gone/t1', 'fd/t1', 'fd/t3'] })] }
+    expect(connections(f, features, projects).up).toEqual([{ featureId: 'fd', label: '← waits on DAWGS · Add the query option', waiting: true }])
+  })
+  it('uses the short label inside one project', () => {
+    const { bhce } = build()
+    const other = featureView({ id: 'fx', projectId: 'pc', title: 'Fix ingest', tasks: [task({ id: 't1', status: 'implementing' })] })
+    const f = { ...bhce, tasks: [task({ id: 't1', status: 'blocked', dependsOn: ['fx/t1'] })] }
+    const features = { fc: f, fx: other }
+    expect(connections(f, features, projects).up[0].label).toBe('← waits on Fix ingest')
+    const dep = featureView({ id: 'fy', projectId: 'pc', title: 'Later', tasks: [task({ id: 't1', status: 'blocked', dependsOn: ['fx/t1'] })] })
+    expect(connections(other, { ...features, fy: dep }, projects).down[0].label).toBe('→ Later waits on this')
+  })
+})
+
+describe('requestLines', () => {
+  const asked = { id: 'r', projectId: 'pd', featureId: 'fd', targetTitle: 'Add the query option', title: 'Support a limit', state: 'pending' as const }
+  it('words pending requests and a parked task', () => {
+    expect(requestLines(task({ parked: true, requested: [asked] })))
+      .toEqual(['Asked Add the query option for "Support a limit"; waiting for an answer', 'Finished for now; carries on when its request is done'])
+  })
+  it('skips a declined request and says nothing for a plain task', () => {
+    expect(requestLines(task({ requested: [{ ...asked, state: 'declined' }] }))).toEqual([])
+    expect(requestLines(task())).toEqual([])
+  })
+})
+
+describe('waitingOn and featureLine', () => {
+  it('says what the sidebar line waits on, only while running and not paused', () => {
+    const { bhce, features } = build()
+    expect(waitingOn(bhce, features, projects)).toEqual(['DAWGS'])
+    expect(featureLine(bhce, features, projects)).toBe('task 2/2 · waiting on DAWGS')
+    expect(featureLine({ ...bhce, paused: { resume: { kind: 'none' } } }, features, projects)).toBe('paused · task 2/2 · blocked')
+    expect(featureLine({ ...bhce, blocked: { reason: 'setup_failed', detail: 'd', retry: 'setup' } }, features, projects)).toBe('needs you: setup failed')
+  })
+  it('names a parked task by its pending requests', () => {
+    const f = featureView({ tasks: [task({ parked: true, requested: [
+      { id: 'r', projectId: 'pd', targetTitle: 'a new feature in DAWGS', title: 'Q', state: 'pending' },
+      { id: 'r2', projectId: 'pd', targetTitle: 'a new feature in DAWGS', title: 'R', state: 'pending' },
+    ] })] })
+    expect(featureLine(f, {}, projects)).toBe('task 1/1 · waiting on a new feature in DAWGS')
+  })
+  it('is empty when the task is not blocked or parked, or the dependency is met', () => {
+    const met = build({ t3: { status: 'approved' } })
+    expect(waitingOn(met.bhce, met.features, projects)).toEqual([])
+    expect(featureLine(met.bhce, met.features, projects)).toBe('task 2/2 · blocked')
+  })
+})
+
+describe('featureLine, phase by phase', () => {
+  const four = (status2: Parameters<typeof task>[0] = {}) => featureView({ tasks: [
+    task({ id: 'a', order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'agent_review', ...status2 }),
+    task({ id: 'c', order: 3 }), task({ id: 'd', order: 4 }),
+  ] })
+  it('names each phase', () => {
+    expect(featureLine(featureView({ phase: 'requirements' }), {}, projects)).toBe('requirements')
+    expect(featureLine(featureView({ phase: 'planning' }), {}, projects)).toBe('planning')
+    expect(featureLine(featureView({ phase: 'plan_review' }), {}, projects)).toBe('plan review')
+    expect(featureLine(featureView({ phase: 'preparing' }), {}, projects)).toBe('preparing clone')
+    expect(featureLine(featureView({ phase: 'preparing', setup: { status: 'running', command: 'x', output: '' } }), {}, projects)).toBe('running setup')
+  })
+  it('shows the current task while running', () => {
+    expect(featureLine(four(), {}, projects)).toBe('task 2/4 · agent review')
+  })
+  it('prefixes paused', () => {
+    expect(featureLine({ ...four(), paused: { resume: { kind: 'none' } } }, {}, projects)).toBe('paused · task 2/4 · agent review')
+  })
+  it('blocked beats paused', () => {
+    const f = featureView({ phase: 'preparing', blocked: { reason: 'setup_failed', detail: 'd', retry: 'setup' }, paused: { resume: { kind: 'none' } } })
+    expect(featureLine(f, {}, projects)).toBe('needs you: setup failed')
+  })
+  it('done counts tasks, or says all done when some were skipped', () => {
+    const done = featureView({ phase: 'done', tasks: [task({ order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'approved' })] })
+    expect(featureLine(done, {}, projects)).toBe('all 2 tasks approved')
+    const skipped = featureView({ phase: 'done', tasks: [task({ order: 1, status: 'approved' }), task({ id: 'b', order: 2, status: 'skipped' })] })
+    expect(featureLine(skipped, {}, projects)).toBe('all tasks done')
+  })
+})

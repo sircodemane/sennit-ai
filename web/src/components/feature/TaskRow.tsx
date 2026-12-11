@@ -1,7 +1,8 @@
 import { useId, useState } from 'react'
-import { isExternalRef, parseRef, type FeatureView, type NeedsYouReason, type Task, type TaskStatus } from '../../../../shared/workflow.ts'
+import { isExternalRef, type FeatureView, type NeedsYouReason, type Task, type TaskStatus } from '../../../../shared/workflow.ts'
 import type { SessionState } from '../../../../shared/types.ts'
 import { openFromPanel, useFeatureAct } from '../../featureActions.ts'
+import { refInfo } from '../../connections.ts'
 import { useSennit } from '../../store.ts'
 import { currentTask, REASON_LABEL, reviewLine, sessionLinkLabel, TASK_STATUS_LABEL } from '../../featureLabels.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -17,16 +18,6 @@ function dotFor(status: TaskStatus): SessionState {
 
 /** Why a task that was never linked needs you: its dependencies can be removed. */
 const LINK_REASONS: NeedsYouReason[] = ['dependency_lost', 'stack_conflict', 'link_failed']
-
-/** The feature a ref names, as the store has it; and its task's 1-based number there. */
-function refTarget(features: Record<string, FeatureView>, ref: string): { feature?: FeatureView; task?: Task; n?: number } {
-  const p = parseRef(ref)
-  const feature = p ? features[p.featureId] : undefined
-  if (!p || !feature) return {}
-  const ordered = [...feature.tasks].sort((a, b) => a.order - b.order)
-  const i = ordered.findIndex((t) => t.id === p.taskId)
-  return i < 0 ? { feature } : { feature, task: ordered[i], n: i + 1 }
-}
 
 /** The note box Request changes… opens: Send posts the trimmed note. */
 function ChangesNote({ busy, onSend, onCancel }: { busy: boolean; onSend: (note: string) => void; onCancel: () => void }) {
@@ -62,7 +53,7 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
   const canRemove = blocked || (actionable && needs !== undefined && LINK_REASONS.includes(needs.reason))
   const waitingOn = blocked
     ? externalRefs.flatMap((ref) => {
-      const { feature: up, task: upTask, n } = refTarget(features, ref)
+      const { feature: up, task: upTask, n } = refInfo(features, ref)
       if (upTask?.status === 'approved') return []
       return [up && n !== undefined ? `${up.title} · task ${n}` : ref]
     })
@@ -70,7 +61,7 @@ export function TaskRow({ feature, task, index, onEdit }: { feature: FeatureView
   const removeButtons = canRemove
     ? externalRefs.map((ref) => (
       <Button key={ref} disabled={busy} onClick={() => void act({ type: 'remove_dependency', taskId: task.id, ref })}>
-        {`Remove dependency on ${refTarget(features, ref).feature?.title ?? ref}`}
+        {`Remove dependency on ${refInfo(features, ref).feature?.title ?? ref}`}
       </Button>
     ))
     : []
