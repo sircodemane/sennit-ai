@@ -1,10 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import type { ToolResult } from '../claude/connection.ts'
 import { isExternalRef, pushPending, ROLE_OF } from '../../shared/workflow.ts'
 import type {
-  CloneInfo, Feature, FeatureAction, NeedsYou, NeedsYouReason, ReviewIssue, ReviewRecord, ReviewSummary, SessionKind, Task,
-  TaskLink, WorkflowGates, WorkflowRole,
+  Ask, CloneInfo, Feature, FeatureAction, NeedsYou, NeedsYouReason, NewFeatureAsk, PendingRequest, ReviewIssue, ReviewRecord, ReviewSummary,
+  SessionKind, Task, TaskLink, TaskRequestAsk, WorkflowGates, WorkflowRole,
 } from '../../shared/workflow.ts'
 import type { DepState } from './deps.ts'
+import type { AssessmentReport } from './tools.ts'
 
 export type MachineState = { feature: Feature; tasks: Task[] }
 /**
@@ -35,10 +37,24 @@ export type MachineEvent =
   | { type: 'dependencies_changed' } // an upstream task in another feature changed: a blocked task may go now
   | { type: 'upstream_linked'; taskId: string; ok: true; links: TaskLink[] }
   | { type: 'upstream_linked'; taskId: string; ok: false; reason: 'stack_conflict' | 'link_failed'; detail: string }
+  | { type: 'assess_due'; assessmentId: string; messageIds: number[] }
+  | { type: 'assessor_started'; assessmentId: string; sessionId: string }
+  | { type: 'assessor_failed'; assessmentId: string; error: string } // the create failed
+  /** `tasks`: the runner's validated result of the report's edits. */
+  | { type: 'assessment_reported'; sessionId: string; report: AssessmentReport; senders: string[]; tasks?: Task[]; seq?: number }
+  | { type: 'task_requested'; sessionId: string; taskId: string; request: PendingRequest; ask?: NewFeatureAsk }
+  | { type: 'request_received'; ask: TaskRequestAsk }
+  | { type: 'request_answered'; requestId: string; accepted: true; ref: string }
+  | { type: 'request_answered'; requestId: string; accepted: false; note: string }
+  | { type: 'request_target_created'; requestId: string; featureId: string }
+  | { type: 'ask_answered'; askId: string; accept: boolean; tasks?: Task[]; seq?: number }
+  | { type: 'asks_withdrawn'; askIds: string[] }
 export type Effect =
   /** `review`: the review a fixer answers, carried here so the runner never reads it back before it is written. */
   | { kind: 'start_session'; session: SessionKind; taskId?: string; review?: ReviewRecord }
-  | { kind: 'send'; sessionId: string; text: string }
+  /** `mode`: unset means `next`. */
+  | { kind: 'send'; sessionId: string; text: string; mode?: 'next' | 'later' }
+  | { kind: 'start_assessor' } // start a session for feature.assessor, then answer with assessor_started or assessor_failed
   | { kind: 'interrupt'; sessionId: string }
   | { kind: 'prepare' } // create the clone (or reuse feature.clone), copy includes, then setup
   | { kind: 'run_setup' }
@@ -61,6 +77,14 @@ export const REVIEW_REPLY = 'Review recorded. Stop here.'
 export const LINK_LEAK = (path: string): string =>
   `Your commits contain a local path into Sennit's folders (${path}). Take it out of the commits (amend or add a commit that removes it), keep the link only in files registered with mcp__sennit__register_link, then call mcp__sennit__finish_task again.`
 export const REPLAN_DEPENDENTS = (lines: string[]): string => `${lines.join('; ')}. Confirm to replace the tasks.`
+export const REQUESTED_REPLY = (target: string): string =>
+  `Sennit sent the request to ${target}. Commit what you have, then call mcp__sennit__finish_task with a summary of what is done and that the task waits on the request. Sennit resumes this task in a new session once the requested task is approved.`
+export const PARKED_REPLY = 'Sennit has your work so far. This task resumes in a new session once the requested task is approved. Stop here.'
+export const ASSESSED_REPLY = 'Assessment recorded. Stop here.'
+export const ASSESSOR_STOPPED = 'Claude stopped without reporting its assessment'
+export const TELL_RUNNING = (text: string): string => `News from other features, from Sennit: ${text}`
+export const CARD_GONE = 'That card is no longer open.'
+export const NO_NEW_FEATURE = 'No new feature was started for it.'
 const SETUP_TAIL_LINES = 20
 
 const TOOL_OF: Record<WorkflowRole, string> = {
@@ -107,6 +131,16 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     // A waiting first task with nothing live: the edit that removed the blocked task before it.
     case 'dependencies_changed': return recheck(st, ['blocked', 'waiting'])
     case 'upstream_linked': return e.ok ? onLinked(st, e.taskId, e.links) : onLinkFailed(st, e.taskId, e.reason, e.detail)
+    case 'assess_due': return assessDue(st, e.assessmentId, e.messageIds)
+    case 'assessor_started': return onAssessorStarted(st, e.assessmentId, e.sessionId)
+    case 'assessor_failed': return onAssessorFailed(st, e.assessmentId, e.error)
+    case 'assessment_reported': return onAssessmentReported(st, e)
+    case 'task_requested': return onTaskRequested(st, e.sessionId, e.taskId, e.request, e.ask)
+    case 'request_received': return addAsk(st, e.ask)
+    case 'request_answered': return e.accepted ? onRequestAccepted(st, e.requestId, e.ref) : onRequestDeclined(st, e.requestId, e.note)
+    case 'request_target_created': return onRequestTargetCreated(st, e.requestId, e.featureId)
+    case 'ask_answered': return onAskAnswered(st, e.askId, e.accept, e.tasks, e.seq)
+    case 'asks_withdrawn': return withdrawAsks(st, e.askIds)
   }
 }
 
@@ -180,11 +214,16 @@ const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b
 /** The first task by order that is neither approved nor skipped. */
 const firstOpen = (st: Step): Task | undefined => byOrder(st.s.tasks).find((t) => t.status !== 'approved' && t.status !== 'skipped')
 
-/** The combined state of the task's dependencies in other features; undefined when it has none. A ref missing from `ctx.deps` waits. */
+/**
+ * The combined state of the task's dependencies in other features; undefined when it has none. A ref missing from
+ * `ctx.deps` waits, and so does a pending request to another feature (a declined one counts for nothing).
+ */
 function externalState(st: Step, t: Task): DepState | undefined {
   const refs = t.dependsOn.filter(isExternalRef)
-  if (refs.length === 0) return undefined
+  const requests = (t.requested ?? []).filter((r) => r.state === 'pending')
+  if (refs.length === 0 && requests.length === 0) return undefined
   const states = refs.map((ref): DepState => st.ctx.deps?.[ref] ?? { state: 'waiting' })
+  if (requests.length > 0) states.push({ state: 'waiting' })
   const lost = states.flatMap((d) => (d.state === 'lost' ? [d.detail] : []))
   if (lost.length > 0) return { state: 'lost', detail: lost.join('; ') }
   return states.some((d) => d.state === 'waiting') ? { state: 'waiting' } : { state: 'met' }
@@ -224,6 +263,7 @@ function next(st: Step): void {
   }
   t.status = 'implementing'
   t.ready = undefined
+  t.parked = undefined // a parked task resumes here
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head
   begin(st, 'implementer', t.id)
 }
@@ -406,6 +446,7 @@ function onTaskFinished(st: Step, sessionId: string, summary: string): undefined
     }
     return
   }
+  if (t.parked) return finishParked(st, t)
   const committed = st.ctx.head !== live.startHead
   if (committed && st.ctx.clean) {
     st.reply = { ok: true, text: FINISHED_REPLY }
@@ -419,6 +460,30 @@ function onTaskFinished(st: Step, sessionId: string, summary: string): undefined
     needYou(st, 'nothing_committed', committed ? 'Uncommitted changes were left' : 'Nothing was committed', live.kind)
     st.reply = { ok: true, text: HANDED_TO_PERSON }
   }
+}
+
+/**
+ * A task that requested work from another feature finishes for now: no review (nothing being committed is fine), it
+ * waits blocked on the request and resumes in a new session. A dirty tree still gets one follow-up.
+ */
+function finishParked(st: Step, t: Task): undefined {
+  const live = st.s.feature.live!
+  if (!st.ctx.clean) {
+    if (!live.followUpSent) {
+      live.followUpSent = true
+      live.toolCalled = false // the session carries on
+      t.status = WORKING[live.kind as TaskKind]
+      st.reply = { ok: false, error: DIRTY }
+    } else {
+      needYou(st, 'nothing_committed', 'Uncommitted changes were left', live.kind)
+      st.reply = { ok: true, text: HANDED_TO_PERSON }
+    }
+    return
+  }
+  t.status = 'blocked'
+  endLive(st)
+  st.reply = { ok: true, text: PARKED_REPLY }
+  next(st)
 }
 
 function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues', issues: ReviewIssue[]): undefined {
@@ -455,6 +520,7 @@ function onLinked(st: Step, taskId: string, links: TaskLink[]): undefined {
   if (f.linking !== taskId || !t) return // a stale result
   f.linking = undefined
   t.links = structuredClone(links)
+  t.parked = undefined
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head // after a stacked merge
   begin(st, 'implementer', t.id)
 }
@@ -479,15 +545,25 @@ function onSessionStarted(st: Step, sessionId: string): undefined {
     f.requirementsSessionId = sessionId
   } else if (live.kind === 'planning') {
     f.planningSessionIds.push(sessionId)
-  } else if (live.kind === 'assessor') {
-    // Task 6 records assessor sessions.
-  } else {
+  } else if (live.kind !== 'assessor') { // never live: an assessor runs beside the live session (assessor_started)
     const t = liveTask(st)
     t?.sessions.push({ sessionId, kind: live.kind, pass: t.pass, round: t.round, startHead: live.startHead!, at: st.ctx.now })
   }
 }
 
+/** True when `sessionId` is the assessor's session; one that has not reported fails with `error`. */
+function assessorEnded(st: Step, sessionId: string | undefined, error: string): boolean {
+  const a = st.s.feature.assessor
+  if (sessionId === undefined || a?.sessionId !== sessionId) return false
+  if (!a.toolCalled && a.status !== 'failed') {
+    a.status = 'failed'
+    a.error = error
+  }
+  return true
+}
+
 function onSessionFailed(st: Step, sessionId: string | undefined, error: string): undefined {
+  if (assessorEnded(st, sessionId, error)) return
   const f = st.s.feature
   const live = f.live
   if (!live) return
@@ -499,6 +575,7 @@ function onSessionFailed(st: Step, sessionId: string | undefined, error: string)
 }
 
 function onTurnEnded(st: Step, sessionId: string): undefined {
+  if (assessorEnded(st, sessionId, ASSESSOR_STOPPED)) return
   const f = st.s.feature
   const live = f.live
   if (!live || live.sessionId !== sessionId || live.toolCalled || f.paused || live.kind === 'requirements' || liveNeed(st)) return
@@ -569,6 +646,8 @@ function gatesChanged(st: Step): undefined {
 
 function onRestarted(st: Step): undefined {
   const f = st.s.feature
+  // Its session is gone: the runner releases its messages for the next batch. A failed one waits for Retry.
+  if (f.assessor && f.assessor.status !== 'failed') f.assessor = undefined
   if (f.worktree && !f.clone && (f.phase === 'preparing' || f.phase === 'running')) {
     f.blocked = { reason: 'started_in_worktree', detail: WORKTREE_DETAIL, retry: 'prepare' }
     return
@@ -676,6 +755,12 @@ function retry(st: Step, taskId: string | undefined): string | undefined {
   const f = st.s.feature
   if (startedInWorktree(st)) return WORKTREE_DETAIL
   if (taskId !== undefined) return retryTask(st, taskId)
+  const a = f.assessor
+  if (a?.status === 'failed') {
+    f.assessor = { id: a.id, status: 'starting', messageIds: a.messageIds, toolCalled: false }
+    st.effects.push({ kind: 'start_assessor' })
+    return
+  }
   const blocked = f.blocked
   if (f.phase === 'preparing' && blocked) {
     f.blocked = undefined
@@ -772,6 +857,7 @@ function retryTask(st: Step, taskId: string): string | undefined {
   if (kind === 'link') {
     t.status = 'waiting'
     t.needsYou = undefined
+    t.parked = undefined // a declined request: the task runs again, its declined entries kept for the message
     next(st)
     return
   }
@@ -808,4 +894,195 @@ function removeDependency(st: Step, taskId: string, ref: string): string | undef
     t.needsYou = undefined
   }
   recheck(st, ['blocked', 'waiting'])
+}
+
+// ---- the assessor, asks and task requests ----
+
+/** Starts an assessor for the batch, whatever the phase; at most one runs at a time. */
+function assessDue(st: Step, id: string, messageIds: number[]): undefined {
+  const f = st.s.feature
+  if (f.assessor || messageIds.length === 0) return
+  f.assessor = { id, status: 'starting', messageIds: [...messageIds], toolCalled: false }
+  st.effects.push({ kind: 'start_assessor' })
+}
+
+function onAssessorStarted(st: Step, id: string, sessionId: string): undefined {
+  const f = st.s.feature
+  const a = f.assessor
+  if (a?.id !== id || a.status !== 'starting') return // a stale start
+  a.sessionId = sessionId
+  a.status = 'running'
+  ;(f.assessorSessionIds ??= []).push(sessionId)
+}
+
+function onAssessorFailed(st: Step, id: string, error: string): undefined {
+  const a = st.s.feature.assessor
+  if (a?.id !== id || a.status !== 'starting') return
+  a.status = 'failed'
+  a.error = error
+}
+
+function onAssessmentReported(st: Step, e: Extract<MachineEvent, { type: 'assessment_reported' }>): undefined {
+  const f = st.s.feature
+  const a = f.assessor
+  if (!a?.sessionId || a.sessionId !== e.sessionId) {
+    st.reply = { ok: false, error: NOT_LIVE }
+    return
+  }
+  const { report, sessionId } = e
+  f.assessor = undefined
+  st.reply = { ok: true, text: ASSESSED_REPLY }
+  for (const r of report.requests) {
+    const ask = f.asks?.find((k): k is TaskRequestAsk => k.kind === 'task_request' && k.messageId === r.messageId)
+    if (ask) {
+      ask.size = r.size
+      ask.sizeNote = r.note
+    }
+  }
+  const at = st.ctx.now
+  let changed = false
+  if (report.result === 'escalate') {
+    addAsk(st, {
+      id: randomUUID(), at, kind: 'escalation', messageIds: a.messageIds, senders: e.senders, sessionId, reasoning: report.reasoning,
+      suggestion: report.suggestion ?? '', edits: report.taskEdits,
+    })
+  } else if (st.ctx.gates.absorbChanges === 'auto') {
+    changed = applyTasks(st, e.tasks, e.seq)
+    recordCalls(st, report.calls, a.messageIds, sessionId)
+    tellLive(st, report.tellRunning)
+  } else if (report.calls.length > 0 || report.taskEdits.length > 0) {
+    addAsk(st, {
+      id: randomUUID(), at, kind: 'apply_calls', messageIds: a.messageIds, sessionId, calls: report.calls, edits: report.taskEdits,
+      ...(report.tellRunning !== undefined ? { tellRunning: report.tellRunning } : {}),
+    })
+  }
+  if (changed) recheck(st, ['blocked', 'waiting'])
+}
+
+/** Replaces the tasks with the runner's validated result, when it gave one. True when it did. */
+function applyTasks(st: Step, tasks: Task[] | undefined, seq: number | undefined): boolean {
+  if (tasks === undefined) return false
+  st.s.tasks = structuredClone(tasks)
+  if (seq !== undefined) st.s.feature.taskSeq = seq
+  return true
+}
+
+function recordCalls(st: Step, calls: { text: string; taskId?: string }[], messageIds: number[], sessionId: string): void {
+  if (calls.length === 0) return
+  const f = st.s.feature
+  for (const c of calls) {
+    (f.calls ??= []).push({
+      id: randomUUID(), text: c.text, ...(c.taskId !== undefined ? { taskId: c.taskId } : {}), messageIds: [...messageIds], sessionId, at: st.ctx.now,
+    })
+  }
+}
+
+/** Queues `text` for the live implementer or fixer, at the end of its turn, when it is still working. */
+function tellLive(st: Step, text: string | undefined): void {
+  const live = st.s.feature.live
+  if (!text || !live?.sessionId || live.toolCalled || (live.kind !== 'implementer' && live.kind !== 'fixer')) return
+  st.effects.push({ kind: 'send', sessionId: live.sessionId, text: TELL_RUNNING(text), mode: 'later' })
+}
+
+function addAsk(st: Step, ask: Ask): undefined {
+  (st.s.feature.asks ??= []).push(structuredClone(ask))
+}
+
+/**
+ * A task request from the live implementer or fixer parks its task; one from the assessor is for a task that has not
+ * started, which only waits on it.
+ */
+function onTaskRequested(st: Step, sessionId: string, taskId: string, request: PendingRequest, ask: NewFeatureAsk | undefined): undefined {
+  const f = st.s.feature
+  if (f.live?.sessionId === sessionId) {
+    const t = liveTaskFor(st, sessionId, ['implementer', 'fixer'])
+    if (!t) return
+    ;(t.requested ??= []).push(structuredClone(request))
+    t.parked = true
+    st.reply = { ok: true, text: REQUESTED_REPLY(request.targetTitle) }
+  } else if (f.assessor?.sessionId === sessionId) {
+    const t = st.s.tasks.find((x) => x.id === taskId)
+    if (!t) {
+      st.reply = { ok: false, error: `Unknown task ${taskId}.` }
+      return
+    }
+    if (t.status !== 'waiting' && t.status !== 'blocked') {
+      st.reply = { ok: false, error: `Task ${taskId} has started; request only for a waiting task.` }
+      return
+    }
+    ;(t.requested ??= []).push(structuredClone(request))
+    st.reply = { ok: true, text: `Sennit sent the request to ${request.targetTitle}.` }
+  } else {
+    st.reply = { ok: false, error: NOT_LIVE }
+    return
+  }
+  if (ask) addAsk(st, ask)
+}
+
+/** The task holding request `requestId`, and the request. */
+function findRequest(st: Step, requestId: string): { t: Task; r: PendingRequest } | undefined {
+  for (const t of st.s.tasks) {
+    const r = t.requested?.find((x) => x.id === requestId)
+    if (r) return { t, r }
+  }
+}
+
+function onRequestAccepted(st: Step, requestId: string, ref: string): undefined {
+  const found = findRequest(st, requestId)
+  if (!found) return // stale
+  const { t } = found
+  const rest = t.requested!.filter((x) => x.id !== requestId)
+  t.requested = rest.length > 0 ? rest : undefined
+  if (!t.dependsOn.includes(ref)) t.dependsOn.push(ref)
+  recheck(st, ['blocked', 'waiting'])
+}
+
+/** The request is marked declined; a task waiting on it (not live) needs you, and Retry runs it again. */
+function onRequestDeclined(st: Step, requestId: string, note: string): undefined {
+  const found = findRequest(st, requestId)
+  if (!found) return // stale
+  const { t, r } = found
+  r.state = 'declined'
+  r.note = note
+  if ((t.status !== 'blocked' && t.status !== 'waiting') || st.s.feature.live?.taskId === t.id) return
+  t.status = 'needs_you'
+  t.ready = undefined
+  t.needsYou = { reason: 'request_declined', detail: `${r.targetTitle} declined "${r.title}": ${note}`, retry: 'link' }
+}
+
+function onRequestTargetCreated(st: Step, requestId: string, featureId: string): undefined {
+  const found = findRequest(st, requestId)
+  if (found?.r.state === 'pending') found.r.featureId = featureId
+}
+
+/**
+ * The person answered a card (the runner has done its part: `tasks` is the validated result of what was accepted).
+ * A done feature that gained tasks reopens.
+ */
+function onAskAnswered(st: Step, askId: string, accept: boolean, tasks: Task[] | undefined, seq: number | undefined): string | undefined {
+  const f = st.s.feature
+  const ask = f.asks?.find((k) => k.id === askId)
+  if (!ask) return CARD_GONE
+  f.asks = f.asks!.filter((k) => k.id !== askId)
+  if (!accept) {
+    if (ask.kind === 'new_feature') onRequestDeclined(st, ask.requestId, NO_NEW_FEATURE)
+    return
+  }
+  const before = st.s.tasks.length
+  applyTasks(st, tasks, seq)
+  if (ask.kind === 'apply_calls') {
+    recordCalls(st, ask.calls, ask.messageIds, ask.sessionId)
+    tellLive(st, ask.tellRunning)
+  }
+  if (f.phase === 'done' && st.s.tasks.length > before) {
+    f.phase = 'running'
+    if (!f.paused) next(st)
+  } else {
+    recheck(st, ['blocked', 'waiting'])
+  }
+}
+
+function withdrawAsks(st: Step, askIds: string[]): undefined {
+  const f = st.s.feature
+  if (f.asks) f.asks = f.asks.filter((k) => !askIds.includes(k.id))
 }

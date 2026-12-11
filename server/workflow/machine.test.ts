@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { Feature, LiveSession, Task, TaskLink } from '../../shared/workflow.ts'
+import type {
+  ApplyCallsAsk, AssessorRun, Feature, LiveSession, NewFeatureAsk, PendingRequest, Task, TaskLink, TaskRequestAsk,
+} from '../../shared/workflow.ts'
 import type { DepState } from './deps.ts'
+import type { AssessmentReport } from './tools.ts'
 import {
-  DIRTY, FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, NO_COMMITS, REPLAN_DEPENDENTS, RESUME_TEXT, REVIEW_REPLY,
+  ASSESSED_REPLY, ASSESSOR_STOPPED, DIRTY, FINISHED_REPLY, PARKED_REPLY, REQUESTED_REPLY, TELL_RUNNING, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, NO_COMMITS, REPLAN_DEPENDENTS, RESUME_TEXT, REVIEW_REPLY,
   REVIEW_ROUND_LIMIT, STOPPED_DETAIL, WORKTREE_DETAIL, nudgeText, step, type Ctx, type MachineState,
 } from './machine.ts'
 
@@ -1337,5 +1340,255 @@ describe('cross-feature dependencies', () => {
     const r = step(s, act({ type: 'approve', taskId: 't1' }), ctx({ head: 'h1' }))
     expect(r.state.feature.linking).toBeUndefined()
     expect(r.effects).toContainEqual({ kind: 'start_session', session: 'implementer', taskId: 't2' })
+  })
+})
+
+describe('assessor runs, asks, calls and requests', () => {
+  const assessor = (sessionId: string, over: Partial<AssessorRun> = {}): AssessorRun => ({ id: 'a1', status: 'running', sessionId, messageIds: [1], toolCalled: false, ...over })
+  const withAssessor = (s: MachineState, sessionId: string, over: Partial<AssessorRun> = {}): MachineState =>
+    ({ ...s, feature: { ...s.feature, assessor: assessor(sessionId, over), assessorSessionIds: [sessionId] } })
+  const twoTasks = (sessionId: string): MachineState => ({ ...running(sessionId), tasks: [task({ status: 'implementing' }), task({ id: 't2', order: 2 })] })
+  const report = (over: Partial<AssessmentReport> = {}): AssessmentReport => ({ result: 'absorbed', calls: [], taskEdits: [], reasoning: '', requests: [], ...over })
+  const gates = (over: Partial<Ctx['gates']>): Ctx['gates'] => ({ ...ctx().gates, ...over })
+  const reqAsk = (id: string, over: Partial<TaskRequestAsk> = {}): TaskRequestAsk => ({
+    id, at: T0, kind: 'task_request', messageId: 7, requestId: 'r1', from: { featureId: 'f9', taskId: 't4', title: 'BHE' },
+    task: { title: 'Add option', now: 'n', want: 'w', doneWhen: 'd', areas: [] }, why: 'needed', ...over,
+  })
+  const pending = (over: Partial<PendingRequest> = {}): PendingRequest => ({ id: 'r1', projectId: 'p2', featureId: 'D', targetTitle: 'DAWGS', title: 'Add option', state: 'pending', ...over })
+  const newFeatureAsk = (id: string): NewFeatureAsk => ({
+    id, at: T0, kind: 'new_feature', requestId: 'r1', taskId: 't1', projectId: 'p2', projectName: 'DAWGS',
+    task: { title: 'Add option', now: 'n', want: 'w', doneWhen: 'd', areas: [] }, why: 'needed',
+  })
+
+  it('starts one assessor at a time, beside the live session', () => {
+    const s = running('s1')
+    const a = step(s, { type: 'assess_due', assessmentId: 'a1', messageIds: [1, 2] }, ctx())
+    expect(a.effects).toEqual([{ kind: 'start_assessor' }])
+    expect(a.state.feature.assessor).toEqual({ id: 'a1', status: 'starting', messageIds: [1, 2], toolCalled: false })
+    expect(a.state.feature.live?.sessionId).toBe('s1')
+    expect(step(a.state, { type: 'assess_due', assessmentId: 'a2', messageIds: [3] }, ctx()).state.feature.assessor?.id).toBe('a1')
+  })
+  it('assess_due with no messages is ignored; a paused feature still gets an assessor', () => {
+    expect(step(running('s1'), { type: 'assess_due', assessmentId: 'a1', messageIds: [] }, ctx())).toMatchObject({ effects: [], state: running('s1') })
+    const paused = state({ phase: 'running', paused: { resume: { kind: 'none' } } }, [task({ status: 'blocked' })])
+    expect(step(paused, { type: 'assess_due', assessmentId: 'a1', messageIds: [1] }, ctx()).effects).toEqual([{ kind: 'start_assessor' }])
+    expect(step(state({ phase: 'done' }), { type: 'assess_due', assessmentId: 'a1', messageIds: [1] }, ctx()).effects).toEqual([{ kind: 'start_assessor' }])
+  })
+  it('assessor_started records its session; assessor_failed fails it; the live session is untouched', () => {
+    const a = step(running('s1'), { type: 'assess_due', assessmentId: 'a1', messageIds: [1] }, ctx()).state
+    const b = step(a, { type: 'assessor_started', assessmentId: 'a1', sessionId: 'as1' }, ctx())
+    expect(b.state.feature.assessor).toMatchObject({ status: 'running', sessionId: 'as1' })
+    expect(b.state.feature.assessorSessionIds).toEqual(['as1'])
+    expect(b.state.feature.live).toEqual(a.feature.live)
+    expect(step(a, { type: 'assessor_started', assessmentId: 'old', sessionId: 'x' }, ctx()).state).toEqual(a)
+    const c = step(a, { type: 'assessor_failed', assessmentId: 'a1', error: 'boom' }, ctx())
+    expect(c.state.feature.assessor).toMatchObject({ status: 'failed', error: 'boom' })
+    expect(c.state.feature.live).toEqual(a.feature.live)
+  })
+  it('a failed assessor session fails the run, not the live task', () => {
+    const s = withAssessor(running('s1'), 'as1')
+    const r = step(s, { type: 'session_failed', sessionId: 'as1', error: 'crashed' }, ctx())
+    expect(r.state.feature.assessor).toMatchObject({ status: 'failed', error: 'crashed' })
+    expect(r.state.tasks[0].status).toBe('implementing')
+    expect(r.state.feature.live).toEqual(s.feature.live)
+  })
+  it('applies an absorbed report under auto, records calls and tells the running session at its turn end', () => {
+    const s = withAssessor(twoTasks('s1'), 'as1')
+    const edited = [...s.tasks.map((t) => (t.id === 't2' ? { ...t, now: 'uses Execute' } : t))]
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], tasks: edited, seq: 2,
+      report: { result: 'absorbed', calls: [{ text: 'DAWGS renamed Query.Run; used Execute', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'uses Execute' }], reasoning: '', tellRunning: 'Query.Run is now Query.Execute', requests: [] } }, ctx())
+    expect(r.reply).toEqual({ ok: true, text: ASSESSED_REPLY })
+    expect(r.state.feature.assessor).toBeUndefined()
+    expect(r.state.feature.taskSeq).toBe(2)
+    expect(r.state.tasks.find((t) => t.id === 't2')?.now).toBe('uses Execute')
+    expect(r.state.feature.calls).toEqual([{ id: expect.any(String), text: 'DAWGS renamed Query.Run; used Execute', taskId: 't2', messageIds: [1], sessionId: 'as1', at: NOW }])
+    expect(r.effects).toEqual([{ kind: 'send', sessionId: 's1', text: TELL_RUNNING('Query.Run is now Query.Execute'), mode: 'later' }])
+  })
+  it('an assessment from any other session is refused', () => {
+    const s = withAssessor(running('s1'), 'as1')
+    const r = step(s, { type: 'assessment_reported', sessionId: 's1', senders: [], report: report() }, ctx())
+    expect(r.reply).toEqual({ ok: false, error: NOT_LIVE })
+    expect(r.state).toEqual(s)
+  })
+  it('tellRunning is not sent when the live session has called its tool', () => {
+    const s = withAssessor(running('s1', { toolCalled: true }), 'as1')
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report({ tellRunning: 'x' }) }, ctx())
+    expect(r.effects).toEqual([])
+  })
+  it('sizes the task_request cards the report names', () => {
+    const s = withAssessor(state({ phase: 'running', asks: [reqAsk('k1'), reqAsk('k2', { messageId: 8 })] }), 'as1')
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report({ requests: [{ messageId: 8, size: 'changes_plan', note: 'adds a phase' }] }) }, ctx())
+    expect(r.state.feature.asks?.[0]).toEqual(reqAsk('k1'))
+    expect(r.state.feature.asks?.[1]).toMatchObject({ size: 'changes_plan', sizeNote: 'adds a phase' })
+  })
+  it('under absorbChanges ask, an absorbed report becomes a card', () => {
+    const s = withAssessor(twoTasks('s1'), 'as1')
+    const edited = s.tasks.map((t) => (t.id === 't2' ? { ...t, now: 'uses Execute' } : t))
+    const rep = report({ calls: [{ text: 'call', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'uses Execute' }], tellRunning: 'heads up' })
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], tasks: edited, seq: 2, report: rep }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
+    expect(r.state.feature.asks).toEqual([{
+      id: expect.any(String), at: NOW, kind: 'apply_calls', messageIds: [1], sessionId: 'as1', calls: [{ text: 'call', taskId: 't2' }],
+      edits: [{ id: 't2', now: 'uses Execute' }], tellRunning: 'heads up',
+    }])
+    expect(r.state.tasks).toEqual(s.tasks)
+    expect(r.state.feature.calls).toBeUndefined()
+    expect(r.effects).toEqual([])
+    const empty = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report() }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
+    expect(empty.state.feature.asks).toBeUndefined()
+  })
+  it('an escalation is always a card', () => {
+    const s = withAssessor(running('s1'), 'as1')
+    const rep = report({ result: 'escalate', reasoning: 'it breaks t1', suggestion: 'replan', taskEdits: [{ id: 't1', want: 'x' }] })
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: ['DAWGS'], report: rep }, ctx())
+    expect(r.state.feature.asks).toEqual([{
+      id: expect.any(String), at: NOW, kind: 'escalation', messageIds: [1], senders: ['DAWGS'], sessionId: 'as1', reasoning: 'it breaks t1', suggestion: 'replan',
+      edits: [{ id: 't1', want: 'x' }],
+    }])
+    expect(r.state.feature.calls).toBeUndefined()
+  })
+  it('absorbed edits on a running feature recheck a blocked first task', () => {
+    const s = withAssessor(state({ phase: 'running' }, [task({ id: 't1', status: 'blocked', dependsOn: ['up/t3'] })]), 'as1')
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], tasks: [task({ id: 't1', status: 'blocked' })], seq: 1, report: report({ taskEdits: [{ id: 't1', now: 'x' }] }) }, ctx({ head: 'h1' }))
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+  })
+  it('a session that requests a task parks on finish and resumes once the request is accepted and approved', () => {
+    const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', startCommit: 'h0' })])
+    const a = step(s, { type: 'task_requested', sessionId: 's1', taskId: 't1', request: pending() }, ctx())
+    expect(a.reply).toEqual({ ok: true, text: REQUESTED_REPLY('DAWGS') })
+    expect(a.state.tasks[0]).toMatchObject({ parked: true, requested: [pending()] })
+    const b = step(a.state, { type: 'task_finished', sessionId: 's1', summary: 'half done' }, ctx({ head: 'h0', clean: true }))
+    expect(b.reply).toEqual({ ok: true, text: PARKED_REPLY })
+    expect(b.state.tasks[0].status).toBe('blocked')
+    expect(b.state.feature.live).toBeUndefined()
+    expect(b.effects).toEqual([])
+    const c = step(b.state, { type: 'request_answered', requestId: 'r1', accepted: true, ref: 'D/t9' }, ctx())
+    expect(c.state.tasks[0].dependsOn).toContain('D/t9')
+    expect(c.state.tasks[0].requested ?? []).toEqual([])
+    expect(c.state.tasks[0].status).toBe('blocked')
+    const d = step(c.state, { type: 'dependencies_changed' }, ctx({ deps: { 'D/t9': { state: 'met' } } }))
+    expect(d.effects).toEqual([{ kind: 'link', taskId: 't1' }])
+    const e = step(d.state, { type: 'upstream_linked', taskId: 't1', ok: true, links: [] }, ctx({ head: 'h2' }))
+    expect(e.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+    expect(e.state.tasks[0].parked).toBeUndefined()
+    expect(e.state.tasks[0].startCommit).toBe('h0')
+  })
+  it('a parked finish still checks for leaks and a dirty tree', () => {
+    const s = state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1', startHead: 'h0' }) }, [task({ status: 'implementing', parked: true, requested: [pending()] })])
+    expect(step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'h1', clean: true, leak: '/x' })).reply).toEqual({ ok: false, error: LINK_LEAK('/x') })
+    const dirty = step(s, { type: 'task_finished', sessionId: 's1', summary: 'x' }, ctx({ head: 'h0', clean: false }))
+    expect(dirty.reply).toEqual({ ok: false, error: DIRTY })
+    expect(dirty.state.tasks[0].status).toBe('implementing')
+  })
+  it('the assessor may request a task for a waiting task, without parking it', () => {
+    const s = withAssessor(state({ phase: 'running', live: live({ kind: 'implementer', taskId: 't1', sessionId: 's1' }) }, [task({ status: 'implementing' }), task({ id: 't2', order: 2 })]), 'as1')
+    const r = step(s, { type: 'task_requested', sessionId: 'as1', taskId: 't2', request: pending() }, ctx())
+    expect(r.reply).toEqual({ ok: true, text: 'Sennit sent the request to DAWGS.' })
+    expect(r.state.tasks[1].requested).toEqual([pending()])
+    expect(r.state.tasks[1].parked).toBeUndefined()
+    const started = step(s, { type: 'task_requested', sessionId: 'as1', taskId: 't1', request: pending() }, ctx())
+    expect(started.reply).toEqual({ ok: false, error: 'Task t1 has started; request only for a waiting task.' })
+    expect(started.state).toEqual(s)
+  })
+  it('a new-feature request adds its card; other sessions are refused', () => {
+    const s = running('s1')
+    const r = step(s, { type: 'task_requested', sessionId: 's1', taskId: 't1', request: pending({ featureId: undefined }), ask: newFeatureAsk('k1') }, ctx())
+    expect(r.state.feature.asks).toEqual([newFeatureAsk('k1')])
+    const other = step(s, { type: 'task_requested', sessionId: 'zz', taskId: 't1', request: pending() }, ctx())
+    expect(other.reply).toEqual({ ok: false, error: NOT_LIVE })
+    expect(other.state).toEqual(s)
+  })
+  it('a received request becomes a card', () => {
+    expect(step(state({ phase: 'running' }), { type: 'request_received', ask: reqAsk('k1') }, ctx()).state.feature.asks).toEqual([reqAsk('k1')])
+  })
+  it('a declined request needs you; Retry runs the task again', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending()] })])
+    const a = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx())
+    expect(a.state.tasks[0]).toMatchObject({
+      status: 'needs_you', requested: [pending({ state: 'declined', note: 'out of scope' })],
+      needsYou: { reason: 'request_declined', detail: 'DAWGS declined "Add option": out of scope', retry: 'link' },
+    })
+    const b = step(a.state, act({ type: 'retry', taskId: 't1' }), ctx({ head: 'h1' }))
+    expect(b.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't1' }])
+    expect(b.state.tasks[0].parked).toBeUndefined()
+    expect(b.state.tasks[0].requested).toEqual([pending({ state: 'declined', note: 'out of scope' })])
+  })
+  it('a declined request on a task still live only marks the entry', () => {
+    const s = running('s1')
+    s.tasks[0].requested = [pending()]
+    const r = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'no' }, ctx())
+    expect(r.state.tasks[0].status).toBe('implementing')
+    expect(r.state.tasks[0].requested?.[0]).toMatchObject({ state: 'declined', note: 'no' })
+  })
+  it('an answer for an unknown request is ignored', () => {
+    const s = running('s1')
+    expect(step(s, { type: 'request_answered', requestId: 'nope', accepted: true, ref: 'D/t9' }, ctx())).toMatchObject({ state: s, effects: [] })
+  })
+  it('request_target_created points the pending request at the new feature', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', requested: [pending({ featureId: undefined })] })])
+    expect(step(s, { type: 'request_target_created', requestId: 'r1', featureId: 'N' }, ctx()).state.tasks[0].requested).toEqual([pending({ featureId: 'N' })])
+  })
+  it('an assessor that stops without reporting fails; Retry starts it again', () => {
+    const s = withAssessor(running('s1'), 'as1')
+    const a = step(s, { type: 'turn_ended', sessionId: 'as1' }, ctx())
+    expect(a.state.feature.assessor).toMatchObject({ status: 'failed', error: ASSESSOR_STOPPED })
+    expect(a.state.tasks[0].status).toBe('implementing')
+    const b = step(a.state, act({ type: 'retry' }), ctx())
+    expect(b.error).toBeUndefined()
+    expect(b.effects).toEqual([{ kind: 'start_assessor' }])
+    expect(b.state.feature.assessor).toEqual({ id: 'a1', status: 'starting', messageIds: [1], toolCalled: false })
+  })
+  it('a restart clears a running assessor but keeps a failed one (Review Focus 3)', () => {
+    expect(step(withAssessor(state({ phase: 'done' }), 'as1'), { type: 'restarted' }, ctx()).state.feature.assessor).toBeUndefined()
+    expect(step(withAssessor(state({ phase: 'done' }), 'as1', { status: 'starting', sessionId: undefined }), { type: 'restarted' }, ctx()).state.feature.assessor).toBeUndefined()
+    const failed = withAssessor(state({ phase: 'done' }), 'as1', { status: 'failed', error: 'x' })
+    expect(step(failed, { type: 'restarted' }, ctx()).state.feature.assessor).toEqual(failed.feature.assessor)
+  })
+  it('accepting a requested task on a done feature reopens it', () => {
+    const s = state({ phase: 'done', asks: [reqAsk('k1')] }, [task({ id: 't1', status: 'approved' })])
+    const r = step(s, { type: 'ask_answered', askId: 'k1', accept: true, tasks: [...s.tasks, task({ id: 't2', order: 2 })], seq: 2 }, ctx({ head: 'h1' }))
+    expect(r.state.feature.phase).toBe('running')
+    expect(r.effects).toEqual([{ kind: 'start_session', session: 'implementer', taskId: 't2' }])
+    expect(r.state.feature.asks).toEqual([])
+    expect(r.state.feature.taskSeq).toBe(2)
+  })
+  it('accepting on a paused running feature takes the tasks and starts nothing', () => {
+    const s = state({ phase: 'running', paused: { resume: { kind: 'none' } }, asks: [reqAsk('k1')] }, [task({ id: 't1', status: 'approved' })])
+    const r = step(s, { type: 'ask_answered', askId: 'k1', accept: true, tasks: [...s.tasks, task({ id: 't2', order: 2 })], seq: 2 }, ctx({ head: 'h1' }))
+    expect(r.state.tasks).toHaveLength(2)
+    expect(r.effects).toEqual([])
+  })
+  it('accepting an apply_calls card records its calls and tells the running session', () => {
+    const ask: ApplyCallsAsk = { id: 'k1', at: T0, kind: 'apply_calls', messageIds: [4], sessionId: 'as1', calls: [{ text: 'c' }], edits: [], tellRunning: 'news' }
+    const s = { ...running('s1'), feature: { ...running('s1').feature, asks: [ask] } }
+    const r = step(s, { type: 'ask_answered', askId: 'k1', accept: true }, ctx())
+    expect(r.state.feature.calls).toEqual([{ id: expect.any(String), text: 'c', messageIds: [4], sessionId: 'as1', at: NOW }])
+    expect(r.effects).toEqual([{ kind: 'send', sessionId: 's1', text: TELL_RUNNING('news'), mode: 'later' }])
+    expect(r.state.feature.asks).toEqual([])
+  })
+  it('dismissing a card only removes it', () => {
+    const ask: ApplyCallsAsk = { id: 'k1', at: T0, kind: 'apply_calls', messageIds: [4], sessionId: 'as1', calls: [{ text: 'c' }], edits: [] }
+    const s = { ...running('s1'), feature: { ...running('s1').feature, asks: [ask] } }
+    const r = step(s, { type: 'ask_answered', askId: 'k1', accept: false }, ctx())
+    expect(r.state.feature.asks).toEqual([])
+    expect(r.state.feature.calls).toBeUndefined()
+    expect(r.effects).toEqual([])
+  })
+  it('declining a new-feature card declines the request', () => {
+    const s = state({ phase: 'running', asks: [newFeatureAsk('k1')] }, [task({ status: 'blocked', parked: true, requested: [pending({ featureId: undefined })] })])
+    const r = step(s, { type: 'ask_answered', askId: 'k1', accept: false }, ctx())
+    expect(r.state.feature.asks).toEqual([])
+    expect(r.state.tasks[0]).toMatchObject({
+      status: 'needs_you', needsYou: { reason: 'request_declined', detail: 'DAWGS declined "Add option": No new feature was started for it.', retry: 'link' },
+    })
+  })
+  it('refuses an answer to a card that is gone', () => {
+    const s = running('s1')
+    const r = step(s, { type: 'ask_answered', askId: 'gone', accept: true }, ctx())
+    expect(r.error).toBe('That card is no longer open.')
+    expect(r.state).toEqual(s)
+  })
+  it('asks_withdrawn removes those cards', () => {
+    const s = state({ phase: 'running', asks: [reqAsk('k1'), reqAsk('k2')] })
+    expect(step(s, { type: 'asks_withdrawn', askIds: ['k1', 'zz'] }, ctx()).state.feature.asks).toEqual([reqAsk('k2')])
   })
 })

@@ -541,7 +541,7 @@ export class WorkflowRunner {
         this.track(e, this.startSession(e, feature, tasks, effect.session, effect.taskId, effect.review))
         return
       case 'send':
-        this.sendTo(e, effect.sessionId, effect.text)
+        this.sendTo(e, effect.sessionId, effect.text, effect.mode ?? 'next')
         return
       case 'interrupt':
         this.interruptQuietly(effect.sessionId)
@@ -567,6 +567,9 @@ export class WorkflowRunner {
         e.reviewWrites = Promise.all([e.reviewWrites, write]).then(() => {})
         return
       }
+      case 'start_assessor':
+        console.log('start_assessor is not wired yet')
+        return
     }
   }
 
@@ -643,9 +646,9 @@ export class WorkflowRunner {
     return (await this.store.readReviews(f, task.id)).find((r) => r.pass === last.pass && r.round === last.round)
   }
 
-  private sendTo(e: Entry, sessionId: string, text: string): void {
+  private sendTo(e: Entry, sessionId: string, text: string, mode: SendMode): void {
     try {
-      this.deps.sessions.send(sessionId, text, 'next')
+      this.deps.sessions.send(sessionId, text, mode)
     } catch (err) {
       this.post(e, { type: 'session_failed', sessionId, error: errorText(err) })
     }
