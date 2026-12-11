@@ -1,8 +1,9 @@
 ---
 title: Small follow-ups from the message stream and task request reviews
 type: qol
-status: open
+status: done
 found: 2026-12-10, task and final reviews of the connected-messages branch (plan docs/superpowers/plans/2026-12-10-connected-plan2-messages.md)
+closed: 2026-12-11, 2db0328 (batch E merges; the items kept or dropped are under Notes)
 ---
 
 ## What happens
@@ -36,3 +37,29 @@ Tests missing:
 ## Want
 
 Each item fixed or consciously dropped.
+
+## Notes
+
+Fixed in batch E (2026-12-11):
+- A failed assessor can be dismissed. Its messages go back in the queue and ride along with the next assessment.
+- Accepting into a new feature is refused when it would make a cycle.
+- A late accept leaves a declined request alone.
+- `report_assessment` refuses sizing a message twice.
+- A removed requester's `task_request` messages are retired.
+- A failed `remoteUrl` read is tried again.
+- `answerFromRequest` saves before it answers.
+- A parked fixer resumes as a fixer: `parked` is `'implementer' | 'fixer'`, and a stored `true` reads as implementer.
+- Retry follows the `featureAttention` order.
+- `areas`/`dependsOn` are capped at 50 entries of 500 characters.
+- The redundant phase check is gone.
+- The e2e reader keeps a cursor, and fake Claude fails a scenario whose `mcp` step gets an error reply (unless `allowError`).
+- The missing runner tests were written.
+
+Dropped:
+- Re-linking after a re-plan drops the requested task: `dependency_lost` already offers Remove dependency.
+- One request declined and another accepted resumes without asking: the task got one of its asks, and the implementer is told about the decline.
+- Auto-accepting asks sized in an earlier report: a refused auto-accept leaves the card for the person, which is the intended fallback.
+- Messages released at a restart wait for new mail: this follows "no agent work on its own after a restart".
+- An e2e run with both features' tasks going at once: expensive and timing-sensitive; runner tests cover running in parallel.
+
+Left over: a resumed fixer's first message has no "Picking up" section (see 2026-12-11-resumed-fixer-picking-up.md).

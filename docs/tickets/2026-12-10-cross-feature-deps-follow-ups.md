@@ -1,8 +1,9 @@
 ---
 title: Small follow-ups from the cross-feature dependencies reviews
 type: qol
-status: open
+status: done
 found: 2026-12-10, task and final reviews of the connected-deps branch (plan docs/superpowers/plans/2026-12-10-connected-plan1-dependencies.md)
+closed: 2026-12-11, 2db0328 (batch E merges; the items kept or dropped are under Notes)
 ---
 
 ## What happens
@@ -34,3 +35,24 @@ Deferred from task reviews:
 ## Want
 
 Each item fixed or consciously dropped.
+
+## Notes
+
+Fixed in batch E (2026-12-11):
+- A ready task starts only once its external state is `met`. `recheck` respects `feature.blocked`.
+- A failed link to a deleted upstream reads `dependency_lost`, and the detail names the upstream by title.
+- The partial-stack conflict text says the earlier merges stay, and that the person merges the branch themselves (Sennit has already aborted its merge).
+- Re-plan/edit confirmations skip dependents whose task is approved or skipped.
+- The backslash leak needle is Windows-only.
+- The submodule pattern is escaped.
+- `normalizeRemote` handles drive paths and ssh ports.
+- `excludeLocal` escapes glob characters and quotes what the agent typed.
+- `stackMerge` reports a failed abort.
+- The missing tests were written, apart from the one dropped below.
+
+Fixed before batch E: the duplicate "Waiting on" key (the request lines are now keyed by id as well), and `read_feature` listing upstream files (`ownChangedFiles`).
+
+Dropped:
+- Snapshots following the global `core.autocrlf`: the dependent's own clone does the same.
+- Reading HEAD on every `dependencies_changed`: the event can start a task and needs it. A missing clone is already broken.
+- The `excludeLocal` test with a Windows path in another case: Node's `path.win32.relative` is case-insensitive already.
