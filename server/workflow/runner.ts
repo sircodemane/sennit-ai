@@ -16,7 +16,7 @@ import { git as defaultGit, type GitOps } from './git.ts'
 import { step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
 import { briefPath, firstMessage, type MessageInput } from './messages.ts'
 import { FeatureStore, slugify } from './store.ts'
-import { editTasks, validatePlan } from './tasks.ts'
+import { editTasks, seqOf, validatePlan } from './tasks.ts'
 import { allowedToolsFor, parseToolCall, toolDefs, type ToolCall } from './tools.ts'
 
 /** The part of SessionManager the runner uses (tests pass a fake). */
@@ -410,9 +410,9 @@ export class WorkflowRunner {
     const phase = e.feature.phase
     if (phase === 'planning') throw new Error('Wait for the planner to finish.')
     if (phase !== 'plan_review' && phase !== 'preparing' && phase !== 'running') throw new Error(`set_tasks isn't possible while the feature is ${phase}.`)
-    const r = editTasks(e.tasks, edits)
+    const r = editTasks(e.tasks, edits, { seq: seqOf(e.feature, e.tasks) })
     if (!r.ok) throw new Error(r.errors.join('\n'))
-    const feature: Feature = { ...e.feature, tasksEdited: true, updatedAt: this.now() }
+    const feature: Feature = { ...e.feature, tasksEdited: true, taskSeq: r.seq, updatedAt: this.now() }
     await this.store.save(feature, r.tasks)
     e.feature = feature
     e.tasks = r.tasks
@@ -646,9 +646,9 @@ export class WorkflowRunner {
         break
       }
       case 'save_tasks': {
-        const v = validatePlan(call.tasks)
+        const v = validatePlan(call.tasks, { seq: seqOf(e.feature, e.tasks) })
         if (!v.ok) return { ok: false, error: `Sennit could not save these tasks:\n- ${v.errors.join('\n- ')}` }
-        event = { type: 'tasks_saved', sessionId, tasks: v.tasks }
+        event = { type: 'tasks_saved', sessionId, tasks: v.tasks, seq: v.seq }
         break
       }
       case 'finish_task':

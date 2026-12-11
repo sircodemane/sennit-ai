@@ -1,4 +1,4 @@
-import type { Task, TaskEdit, TaskStatus } from '../../shared/workflow.ts'
+import { isExternalRef, type Task, type TaskEdit, type TaskStatus } from '../../shared/workflow.ts'
 
 export const MAX_TASKS = 50
 export const MAX_FIELD_CHARS = 4000 // now/want/doneWhen/testFirst; title <= MAX_TITLE_CHARS
@@ -6,12 +6,15 @@ const MAX_TITLE_CHARS = 200
 
 /** The planner's input: tasks in run order; `key` is the planner's own label, used in dependsOn. */
 export type PlannedTask = { key: string; title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas?: string[]; dependsOn?: string[] }
-type Result = { ok: true; tasks: Task[] } | { ok: false; errors: string[] }
+type Result = { ok: true; tasks: Task[]; seq: number } | { ok: false; errors: string[] }
 
 const LOCKED: TaskStatus[] = ['approved', 'skipped', 'implementing', 'agent_review', 'fixing', 'your_review']
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const highestId = (tasks: Task[]): number => tasks.reduce((m, t) => Math.max(m, Number(/^t(\d+)$/.exec(t.id)?.[1] ?? 0)), 0)
+/** The last task number the feature has used: its saved `taskSeq`, or the highest `t<n>` among its tasks. */
+export const seqOf = (feature: { taskSeq?: number }, tasks: Task[]): number => feature.taskSeq ?? highestId(tasks)
 const label = (i: number, title: string): string => `Task ${i + 1} "${title}"`
 
 function fresh(id: string, order: number, f: { title: string; now: string; want: string; doneWhen: string; testFirst?: string; areas: string[]; dependsOn: string[] }): Task {
@@ -34,6 +37,7 @@ function checkList(tasks: Task[], name: (i: number) => string): string[] {
       if ((t[f] ?? '').length > MAX_FIELD_CHARS) errors.push(`${n} has ${f} over ${MAX_FIELD_CHARS} characters.`)
     }
     for (const d of t.dependsOn) {
+      if (isExternalRef(d)) continue // another feature's task: the runner checks it
       const at = index.get(d)
       if (at === undefined) errors.push(`${n} depends on "${d}", which is not in the list.`)
       else if (at >= i) errors.push(`${n} depends on "${tasks[at].title}", which does not come before it. Put dependencies first.`)
@@ -42,7 +46,8 @@ function checkList(tasks: Task[], name: (i: number) => string): string[] {
   return errors
 }
 
-export function validatePlan(input: unknown): Result {
+export function validatePlan(input: unknown, o: { seq?: number } = {}): Result {
+  const base = o.seq ?? 0
   if (!Array.isArray(input) || input.length === 0) return { ok: false, errors: ['Give at least one task.'] }
   const errors: string[] = []
   if (input.length > MAX_TASKS) errors.push(`Give at most ${MAX_TASKS} tasks (got ${input.length}).`)
@@ -53,22 +58,23 @@ export function validatePlan(input: unknown): Result {
     const key = str(it.key).trim()
     if (!key) errors.push(`${label(i, titleOf(i))} needs a key.`)
     else if (idOfKey.has(key)) errors.push(`${label(i, titleOf(i))} has a duplicate key "${key}".`)
-    else idOfKey.set(key, `t${i + 1}`)
+    else idOfKey.set(key, `t${base + i + 1}`)
   })
   const tasks = items.map((it, i) => {
     const dependsOn: string[] = []
     for (const k of strList(it.dependsOn)) {
       const id = idOfKey.get(k)
-      if (id === undefined) errors.push(`${label(i, titleOf(i))} depends on "${k}", which no task has.`)
+      if (id === undefined && isExternalRef(k)) dependsOn.push(k)
+      else if (id === undefined) errors.push(`${label(i, titleOf(i))} depends on "${k}", which no task has.`)
       else dependsOn.push(id)
     }
-    return fresh(`t${i + 1}`, i + 1, {
+    return fresh(`t${base + i + 1}`, i + 1, {
       title: titleOf(i), now: str(it.now), want: str(it.want), doneWhen: str(it.doneWhen),
       testFirst: typeof it.testFirst === 'string' ? it.testFirst : undefined, areas: strList(it.areas), dependsOn,
     })
   })
   errors.push(...checkList(tasks, (i) => label(i, tasks[i].title)))
-  return errors.length ? { ok: false, errors } : { ok: true, tasks }
+  return errors.length ? { ok: false, errors } : { ok: true, tasks, seq: base + tasks.length }
 }
 
 const TEXT_FIELDS = ['title', 'now', 'want', 'doneWhen', 'testFirst'] as const
@@ -77,12 +83,12 @@ function sameText(t: Task, e: Task): boolean {
     && JSON.stringify(t.areas) === JSON.stringify(e.areas) && JSON.stringify(t.dependsOn) === JSON.stringify(e.dependsOn)
 }
 
-export function editTasks(current: Task[], edits: unknown): Result {
+export function editTasks(current: Task[], edits: unknown, o: { seq?: number } = {}): Result {
   if (!Array.isArray(edits)) return { ok: false, errors: ['Give the task list as an array.'] }
   if (edits.length > MAX_TASKS) return { ok: false, errors: [`Give at most ${MAX_TASKS} tasks (got ${edits.length}).`] }
   const errors: string[] = []
   const byId = new Map(current.map((t) => [t.id, t]))
-  let next = current.reduce((m, t) => Math.max(m, Number(/^t(\d+)$/.exec(t.id)?.[1] ?? 0)), 0) + 1
+  let next = Math.max(o.seq ?? 0, highestId(current)) + 1
   const seen = new Set<string>()
   const built: Task[] = edits.map((raw, i) => {
     const e: Partial<TaskEdit> = isObj(raw) ? raw : {}
@@ -117,5 +123,5 @@ export function editTasks(current: Task[], edits: unknown): Result {
   })
 
   errors.push(...checkList(built, (i) => label(i, built[i].title)))
-  return errors.length ? { ok: false, errors } : { ok: true, tasks: built }
+  return errors.length ? { ok: false, errors } : { ok: true, tasks: built, seq: next - 1 }
 }

@@ -15,7 +15,7 @@ export type MachineEvent =
   | { type: 'session_failed'; sessionId?: string; error: string } // no sessionId: the create itself failed
   | { type: 'turn_ended'; sessionId: string }
   | { type: 'spec_saved'; sessionId: string; version: number }
-  | { type: 'tasks_saved'; sessionId: string; tasks: Task[] }
+  | { type: 'tasks_saved'; sessionId: string; tasks: Task[]; seq: number }
   | { type: 'task_finished'; sessionId: string; summary: string }
   | { type: 'review_reported'; sessionId: string; result: 'clean' | 'issues'; issues: ReviewIssue[] }
   | { type: 'clone_ready'; clone: CloneInfo; setupCommand?: string }
@@ -80,7 +80,7 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'session_failed': return onSessionFailed(st, e.sessionId, e.error)
     case 'turn_ended': return onTurnEnded(st, e.sessionId)
     case 'spec_saved': return onSpecSaved(st, e.sessionId, e.version)
-    case 'tasks_saved': return onTasksSaved(st, e.sessionId, e.tasks)
+    case 'tasks_saved': return onTasksSaved(st, e.sessionId, e.tasks, e.seq)
     case 'task_finished': return onTaskFinished(st, e.sessionId, e.summary)
     case 'review_reported': return onReviewReported(st, e.sessionId, e.result, e.issues)
     case 'clone_ready': return onCloneReady(st, e.clone, e.setupCommand)
@@ -266,7 +266,7 @@ function onSpecSaved(st: Step, sessionId: string, version: number): undefined {
   st.reply = { ok: true, text: `Spec saved as version ${version}. The person moves on with Plan it when ready; you can keep talking and save again.` }
 }
 
-function onTasksSaved(st: Step, sessionId: string, tasks: Task[]): undefined {
+function onTasksSaved(st: Step, sessionId: string, tasks: Task[], seq: number): undefined {
   const f = st.s.feature
   if (notLive(st, sessionId) || f.phase !== 'planning' || f.live!.kind !== 'planning') {
     st.reply = { ok: false, error: NOT_LIVE }
@@ -274,6 +274,7 @@ function onTasksSaved(st: Step, sessionId: string, tasks: Task[]): undefined {
   }
   accept(st)
   st.s.tasks = structuredClone(tasks)
+  f.taskSeq = seq
   f.tasksEdited = false
   endLive(st)
   if (f.paused) {

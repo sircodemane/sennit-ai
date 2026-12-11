@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Task, TaskEdit } from '../../shared/workflow.ts'
-import { editTasks, validatePlan, type PlannedTask } from './tasks.ts'
+import { editTasks, seqOf, validatePlan, type PlannedTask } from './tasks.ts'
 
 const planned = (over: Partial<PlannedTask> = {}): PlannedTask => ({ key: 'a', title: 'A', now: 'n', want: 'w', doneWhen: 'd', ...over })
 it('builds tasks with Sennit ids and mapped dependencies', () => {
@@ -56,5 +56,32 @@ describe('editTasks', () => {
   it('rejects unknown ids', () => {
     const [a] = base()
     expect(editTasks([a], [{ ...asEdit(a), id: 't9' }])).toMatchObject({ ok: false })
+  })
+})
+
+describe('stable ids and qualified refs', () => {
+  it('numbers a re-plan after the feature’s last task number', () => {
+    const r = validatePlan([planned()], { seq: 4 })
+    expect(r).toMatchObject({ ok: true, seq: 5 })
+    expect(r.ok && r.tasks[0].id).toBe('t5')
+  })
+  it('keeps qualified refs to other features as given', () => {
+    const r = validatePlan([planned({ dependsOn: ['f-up/t3'] })])
+    expect(r.ok && r.tasks[0].dependsOn).toEqual(['f-up/t3'])
+  })
+  it('still rejects an unknown local key', () => {
+    expect(validatePlan([planned({ dependsOn: ['zz'] })])).toEqual({ ok: false, errors: ['Task 1 "A" depends on "zz", which no task has.'] })
+  })
+  it('edits continue numbering from seq and keep external refs', () => {
+    const cur = (validatePlan([planned()], { seq: 1 }) as { tasks: Task[] }).tasks
+    const r = editTasks(cur, [{ id: 't2', title: 'T', now: 'n', want: 'w', doneWhen: 'd', dependsOn: ['f-up/t1'] }, { title: 'New', now: 'n', want: 'w', doneWhen: 'd' }], { seq: 7 })
+    expect(r.ok && r.tasks.map((t) => t.id)).toEqual(['t2', 't8'])
+    expect(r.ok && r.seq).toBe(8)
+    expect(r.ok && r.tasks[0].dependsOn).toEqual(['f-up/t1'])
+  })
+  it('seqOf is taskSeq or the highest t<n>', () => {
+    const tasks = (validatePlan([planned(), planned({ key: 'b' })]) as { tasks: Task[] }).tasks
+    expect(seqOf({}, tasks)).toBe(2)
+    expect(seqOf({ taskSeq: 9 }, tasks)).toBe(9)
   })
 })

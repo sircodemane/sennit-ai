@@ -26,7 +26,7 @@ const act = (action: Extract<Parameters<typeof step>[1], { type: 'action' }>['ac
 describe('brief cases', () => {
   it('ignores a tool call from a session that is no longer live (Review Focus 1)', () => {
     const s = state({ phase: 'planning', live: live({ kind: 'planning', sessionId: 'new' }) })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'old', tasks: [task()] }, ctx())
+    const r = step(s, { type: 'tasks_saved', sessionId: 'old', tasks: [task()], seq: 1 }, ctx())
     expect(r.reply).toEqual({ ok: false, error: NOT_LIVE })
     expect(r.state).toEqual(s)
   })
@@ -40,13 +40,13 @@ describe('brief cases', () => {
     expect(a.effects).toEqual([{ kind: 'start_session', session: 'planning' }])
     const b = step(a.state, { type: 'session_started', sessionId: 'p1' }, ctx())
     expect(b.state.feature.planningSessionIds).toEqual(['p1'])
-    const c = step(b.state, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx())
+    const c = step(b.state, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 1 }, ctx())
     expect(c.state.feature.phase).toBe('plan_review')
     expect(c.reply).toEqual({ ok: true, text: 'Saved 1 tasks. Stop here.' })
   })
   it('auto plan review goes straight to preparing', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }) })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 1 }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
     expect(r.state.feature.phase).toBe('preparing')
     expect(r.effects).toEqual([{ kind: 'prepare' }])
   })
@@ -54,7 +54,7 @@ describe('brief cases', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }) })
     const a = step(s, { type: 'turn_ended', sessionId: 'p1' }, ctx())
     expect(a.state.feature.blocked).toEqual({ reason: 'stopped_without_finishing', detail: STOPPED_DETAIL, retry: 'planning' })
-    const b = step(a.state, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx())
+    const b = step(a.state, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 1 }, ctx())
     expect(b.state.feature.blocked).toBeUndefined()
     expect(b.state.feature.phase).toBe('plan_review')
   })
@@ -133,7 +133,7 @@ describe('coordinator rulings', () => {
   })
   it('tasks_saved while paused drops the stale resume message for the old planner (now: unpauses, Task 7 fix 2)', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx())
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 1 }, ctx())
     expect(r.state.feature.live).toBeUndefined()
     expect(r.state.feature.paused).toBeUndefined()
   })
@@ -267,12 +267,17 @@ describe('table rows', () => {
   describe('tasks_saved', () => {
     it('row 7: stores the tasks, clears the edit flag and the live session', () => {
       const s = state({ phase: 'planning', tasksEdited: true, live: live({ sessionId: 'p1' }) }, [task({ id: 'old' })])
-      const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task(), task({ id: 't2', order: 2 })] }, ctx())
+      const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task(), task({ id: 't2', order: 2 })], seq: 2 }, ctx())
       expect(r.state.tasks.map((t) => t.id)).toEqual(['t1', 't2'])
       expect(r.state.feature).toMatchObject({ phase: 'plan_review', tasksEdited: false })
       expect(r.state.feature.live).toBeUndefined()
       expect(r.effects).toEqual([])
       expect(r.reply).toEqual({ ok: true, text: 'Saved 2 tasks. Stop here.' })
+    })
+    it('records the task number the plan reached as taskSeq', () => {
+      const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }) })
+      const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 5 }, ctx())
+      expect(r.state.feature.taskSeq).toBe(5)
     })
   })
 
@@ -912,7 +917,7 @@ describe('task 6 review rulings', () => {
   })
   it('fix 2: tasks_saved while paused waits at plan review and unpauses, even with auto plan review', () => {
     const s = state({ phase: 'planning', live: live({ sessionId: 'p1' }), paused: { resume: { kind: 'message', sessionId: 'p1' } } })
-    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()] }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
+    const r = step(s, { type: 'tasks_saved', sessionId: 'p1', tasks: [task()], seq: 1 }, ctx({ gates: { planReview: 'auto', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' } }))
     expect(r.state.feature.phase).toBe('plan_review')
     expect(r.state.feature.paused).toBeUndefined()
     expect(r.effects).toEqual([])
@@ -925,7 +930,7 @@ describe('task 6 review rulings', () => {
   })
   it('fix 4: event payloads are not aliased into state', () => {
     const tasks = [task()]
-    const a = step(state({ phase: 'planning', live: live({ sessionId: 'p1' }) }), { type: 'tasks_saved', sessionId: 'p1', tasks }, ctx())
+    const a = step(state({ phase: 'planning', live: live({ sessionId: 'p1' }) }), { type: 'tasks_saved', sessionId: 'p1', tasks, seq: tasks.length }, ctx())
     expect(a.state.tasks).not.toBe(tasks)
     expect(a.state.tasks[0]).not.toBe(tasks[0])
     const worktree = { branch: 'sennit/f', path: '/w', sessionCwd: '/w', baseCommit: 'b0' }
