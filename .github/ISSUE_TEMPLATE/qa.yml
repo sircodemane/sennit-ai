@@ -1,4 +1,4 @@
-name: QA
+name: QA test
 description: A manual test someone still has to run, for something the automated tests can't cover.
 labels: [qa, triage]
 body:

@@ -6,7 +6,7 @@ Go to [New issue](https://github.com/sircodemane/sennit-ai/issues/new/choose) an
 
 - **Bug**: something doesn't work the way it should.
 - **Enhancement**: a new feature, or a change that makes Sennit nicer to use.
-- **QA**: a manual test someone still has to run, for something the automated tests can't cover (another platform, a real Claude CLI behaviour, a timing).
+- **QA test**: a manual test someone still has to run, for something the automated tests can't cover (another platform, a real Claude CLI behaviour, a timing).
 
 Each form asks what happens now and what you want instead. Say it in your own words; you don't need to know the cause.
 
