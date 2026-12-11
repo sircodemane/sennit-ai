@@ -38,8 +38,23 @@ CREATE TABLE reviews (
 ) STRICT;
 `;
 
+export const SCHEMA_V2 = `
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, sender_feature TEXT NOT NULL, sender_lane TEXT,
+  kind TEXT NOT NULL, doc TEXT NOT NULL
+) STRICT;
+CREATE TABLE message_recipients (
+  message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  feature_id TEXT NOT NULL REFERENCES features (id) ON DELETE CASCADE,
+  assess TEXT NOT NULL, assessment TEXT,
+  delivered_session TEXT, delivered_task TEXT, delivered_at TEXT,
+  PRIMARY KEY (message_id, feature_id)
+) STRICT;
+CREATE INDEX message_recipients_feature ON message_recipients (feature_id);
+`;
+
 /** Index 0 is version 1. Never edit a shipped entry; append a new one. */
-export const MIGRATIONS: readonly string[] = [SCHEMA_V1];
+export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
 
 export class DbTooNewError extends Error {
   constructor(message: string) {

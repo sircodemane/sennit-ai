@@ -56,6 +56,23 @@ describe('migrations', () => {
     }
   });
 
+  it('migrates a version 1 database to version 2 with a backup, keeping its rows', () => {
+    const file = dbFile(home.dir);
+    let db = openDb(file);
+    migrate(db, file, [SCHEMA_V1]);
+    db.prepare("INSERT INTO features (id, project_id, slug, phase, created_at, updated_at, doc) VALUES ('f1', 'p', 's', 'requirements', 'T', 'T', '{}')").run();
+    db.close();
+    db = openDb(file);
+    try {
+      const res = migrate(db, file);
+      expect(res).toEqual({ from: 1, to: 2, backup: `${file}.bak-v1` });
+      expect(db.prepare('SELECT id FROM features').all()).toEqual([{ id: 'f1' }]);
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'messages'").all()).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it('keeps only the two newest backups', () => {
     const file = dbFile(home.dir);
     const all = [SCHEMA_V1, 'CREATE TABLE a (x TEXT) STRICT;', 'CREATE TABLE b (x TEXT) STRICT;', 'CREATE TABLE c (x TEXT) STRICT;'];
