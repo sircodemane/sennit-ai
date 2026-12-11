@@ -12,7 +12,7 @@ import { openTestDb } from '../../test/db.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
-import { FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, RESUME_TEXT } from './machine.ts'
+import { ASSESSED_REPLY, FINISHED_REPLY, HANDED_TO_PERSON, LINK_LEAK, NOT_LIVE, RESUME_TEXT, TELL_RUNNING } from './machine.ts'
 import { FeatureStore } from './store.ts'
 import { landingNotes, WorkflowRunner, type WorkflowSessions } from './runner.ts'
 
@@ -89,6 +89,7 @@ function depsWith(gitOps: GitOps = git) {
     sessions: fake,
     broadcast: (e: ServerEvent) => { events.push(e) },
     git: gitOps,
+    assessQuietMs: 0,
   }
 }
 async function load(gitOps?: GitOps): Promise<WorkflowRunner> {
@@ -1571,5 +1572,180 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     const prompt = createdFor(b.id, 'planning')[0].prompt!
     expect(prompt).toContain('## Other work in this repo')
     expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
+  })
+})
+
+describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
+  const gates = (absorbChanges: 'auto' | 'ask') => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges, taskRequests: 'ask' }
+  }
+  /** The feature's running assessor session, once it has started (other than `not`). */
+  const assessorOf = (featureId: string, r: WorkflowRunner = runner, not?: string) =>
+    waitFor(() => {
+      const a = view(featureId, r).assessor
+      return a?.status === 'running' && a.sessionId !== not && a.sessionId
+    }, `the assessor of ${featureId}`)
+  const settle = () => new Promise((r) => setTimeout(r, 100))
+  /** Down (p2) runs its implementer on t1; its t2 waits on Up/t1. Up's implementer announces, and Down's assessor starts. */
+  async function announced() {
+    const { up, down, upImpl } = await upAndDown('p2', [planned('first')])
+    const downImpl = await liveOf(down.id)
+    expect(await tool(upImpl, 'announce', { summary: 'The export now streams.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    const assessor = await assessorOf(down.id)
+    return { up, down: view(down.id), upImpl, downImpl, assessor }
+  }
+
+  it('an announcement starts one assessor on a running dependent, beside its implementer', async () => {
+    gates('auto')
+    const { down, downImpl } = await announced()
+    const made = createdFor(down.id, 'assessor')
+    expect(made).toHaveLength(1)
+    expect(made[0]).toMatchObject({
+      projectId: 'p2', cwd: down.clone!.sessionCwd, title: 'Down · assessor', workflow: { featureId: down.id, role: 'assessor', kind: 'assessor' },
+    })
+    expect(view(down.id).live).toMatchObject({ kind: 'implementer', sessionId: downImpl })
+    expect(made[0].prompt).toContain('## Messages')
+    expect(made[0].prompt).toContain('Up: The export now streams.')
+    expect(made[0].prompt).toContain('## Running now')
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+  })
+
+  it('an absorbed report edits the waiting task, records the call and queues a message for the running session', async () => {
+    gates('auto')
+    const { down, downImpl, assessor } = await announced()
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', calls: [{ text: 'Task c uses Execute now.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'uses Execute' }],
+      reasoning: 'A small change.', tellRunning: 'x',
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const v = view(down.id)
+    expect(v.tasks.find((t) => t.id === 't2')!.now).toBe('uses Execute')
+    expect(v.calls![0]).toMatchObject({ text: 'Task c uses Execute now.', taskId: 't2', sessionId: assessor })
+    expect(v.assessor).toBeUndefined()
+    expect(fake.sent).toContainEqual([downImpl, TELL_RUNNING('x'), 'later'])
+    // The batch is done: nothing is assessed again, and a second report is refused.
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(await tool(assessor, 'report_assessment', { result: 'absorbed', reasoning: 'again' })).toEqual({ ok: false, error: NOT_LIVE })
+  })
+
+  it('edits that would break the plan go back to the assessor', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    const r = await tool(assessor, 'report_assessment', {
+      result: 'absorbed', calls: [{ text: 'Change the running task.' }], taskEdits: [{ id: 't1', now: 'other' }], reasoning: 'x',
+    })
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('out of date') })
+    expect((r as { error: string }).error.startsWith('Sennit could not apply these edits:\n- ')).toBe(true)
+    expect(view(down.id).assessor).toMatchObject({ status: 'running', sessionId: assessor })
+    expect(await tool(assessor, 'report_assessment', { result: 'absorbed', requests: [{ messageId: 1, size: 'small', note: 'n' }] }))
+      .toEqual({ ok: false, error: 'Message 1 is not a task request in this batch.' })
+  })
+
+  it("an assessor's plan change never starts an assessor back on the feature it came from (Review Focus 2)", async () => {
+    gates('auto')
+    const a = await plannedFeature('p1', 'A', [planned('a1'), planned('a2')])
+    const b = await plannedFeature('p2', 'B', [planned('b1'), { ...planned('b2'), dependsOn: [`${a.id}/t1`] }])
+    const edits = view(a.id).tasks.map((t) => ({
+      id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen, areas: t.areas, dependsOn: t.id === 't2' ? [`${b.id}/t1`] : t.dependsOn,
+    }))
+    await runner.act(a.id, { type: 'set_tasks', tasks: edits })
+    await runner.act(a.id, { type: 'start' })
+    await runner.act(b.id, { type: 'start' })
+    const aImpl = await liveOf(a.id)
+    await liveOf(b.id)
+    expect(await tool(aImpl, 'announce', { summary: 'A news.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
+    const bAssessor = await assessorOf(b.id)
+    expect(await tool(bAssessor, 'report_assessment', {
+      result: 'absorbed', calls: [{ text: 'b2 follows A.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'follows A' }], reasoning: 'small',
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const inbound = await waitFor(() => view(a.id).inbound.find((m) => m.body.kind === 'plan_changed'), 'the plan change at A')
+    expect(inbound.trail).toEqual([a.id, b.id])
+    await settle()
+    expect(createdFor(a.id, 'assessor')).toHaveLength(0)
+    expect(view(a.id).assessor).toBeUndefined()
+  })
+
+  it('a card accepted after its task started is refused and stays (Review Focus 4)', async () => {
+    gates('ask')
+    const { down, upImpl } = await upAndDown('p2', [planned('first'), planned('second')])
+    const downImpl = await liveOf(down.id)
+    expect(await tool(upImpl, 'announce', { summary: 'The export now streams.' })).toMatchObject({ ok: true })
+    const assessor = await assessorOf(down.id)
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', calls: [{ text: 'second gets later.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'later' }], reasoning: 'small',
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const ask = view(down.id).asks![0]
+    expect(ask).toMatchObject({ kind: 'apply_calls', edits: [{ id: 't2', now: 'later' }] })
+    expect(view(down.id).tasks.find((t) => t.id === 't2')!.now).toBe('nothing')
+    await finishTask(down.id, downImpl, 'first.txt')
+    await waitFor(() => view(down.id).tasks.find((t) => t.id === 't2')!.status === 'implementing', 'second implementing')
+    await expect(runner.act(down.id, { type: 'answer_ask', askId: ask.id, answer: 'accept' })).rejects.toThrow(/out of date/)
+    expect(view(down.id).asks).toEqual([ask])
+  })
+
+  it('an accepted card applies its edits and calls; a declined one only goes', async () => {
+    gates('ask')
+    const { down, upImpl, assessor } = await announced()
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', calls: [{ text: 'c gets later.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'later' }], reasoning: 'small',
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const ask = view(down.id).asks![0]
+    await runner.act(down.id, { type: 'answer_ask', askId: ask.id, answer: 'accept' })
+    let v = view(down.id)
+    expect(v.asks).toEqual([])
+    expect(v.tasks.find((t) => t.id === 't2')!.now).toBe('later')
+    expect(v.calls).toMatchObject([{ text: 'c gets later.', taskId: 't2' }])
+    expect(await tool(upImpl, 'announce', { summary: 'More news.' })).toMatchObject({ ok: true })
+    const second = await assessorOf(down.id, runner, assessor)
+    expect(await tool(second, 'report_assessment', {
+      result: 'escalate', taskEdits: [{ id: 't2', now: 'much later' }], reasoning: 'big', suggestion: 'Re-plan c.',
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+    const esc = view(down.id).asks![0]
+    expect(esc).toMatchObject({ kind: 'escalation', senders: ['Up'], suggestion: 'Re-plan c.' })
+    await runner.act(down.id, { type: 'answer_ask', askId: esc.id, answer: 'decline' })
+    v = view(down.id)
+    expect(v.asks).toEqual([])
+    expect(v.tasks.find((t) => t.id === 't2')!.now).toBe('later')
+    await expect(runner.act(down.id, { type: 'answer_ask', askId: esc.id, answer: 'accept' })).rejects.toThrow('That card is no longer open.')
+  })
+
+  it('after a restart no assessor starts on its own; Resume starts one (Review Focus 3)', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    await runner.shutdown()
+    const again = await load()
+    await settle()
+    expect(createdFor(down.id, 'assessor')).toHaveLength(1)
+    expect(view(down.id, again).assessor).toBeUndefined()
+    expect(view(down.id, again).paused).toBeDefined()
+    await again.act(down.id, { type: 'resume' })
+    await assessorOf(down.id, again, assessor)
+    expect(createdFor(down.id, 'assessor')).toHaveLength(2)
+    expect(view(down.id, again).assessor!.messageIds).toEqual(ids)
+    expect(createdFor(down.id, 'assessor')[1].prompt).toContain('Up: The export now streams.')
+  })
+
+  it('a failed assessor needs you and Retry runs it again', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    const ids = view(down.id).assessor!.messageIds
+    runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
+    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    expect(featureAttention(view(down.id))).toEqual({ kind: 'needs_you', reason: 'assessor_failed' })
+    expect(view(down.id).live?.kind).toBe('implementer')
+    await runner.act(down.id, { type: 'retry' })
+    const next = await assessorOf(down.id, runner, assessor)
+    expect(createdFor(down.id, 'assessor')).toHaveLength(2)
+    expect(view(down.id).assessor!.messageIds).toEqual(ids)
+    expect(await tool(next, 'report_assessment', { result: 'absorbed', reasoning: 'nothing to do' })).toEqual({ ok: true, text: ASSESSED_REPLY })
+  })
+
+  it('remove takes the assessor sessions with it', async () => {
+    gates('auto')
+    const { down, assessor } = await announced()
+    await runner.remove(down.id, { removeClone: true })
+    expect(fake.removed).toContain(assessor)
   })
 })

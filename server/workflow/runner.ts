@@ -10,18 +10,19 @@ import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSumm
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
   type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type MessageBody, type ReviewRecord, type SessionKind,
-  type StreamMessage, type Task, type TaskLink, type WorkflowRole,
+  type StreamMessage, type Task, type TaskLink, type TaskPatch, type WorkflowRole,
 } from '../../shared/workflow.ts'
+import { Batcher } from './batcher.ts'
 import { checkExternal, dependentsOf, depStatesFor, sameRepo, type World } from './deps.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
-import { NOT_LIVE, step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
+import { CARD_GONE, NOT_LIVE, step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
 import { briefPath, firstMessage, type MessageInput } from './messages.ts'
 import { MessageStore } from './messageStore.ts'
 import { FeatureStore, slugify } from './store.ts'
-import { assessFor, overlapsFor, planDiff, recipientsOf } from './stream.ts'
-import { editTasks, seqOf, validatePlan } from './tasks.ts'
-import { allowedToolsFor, parseToolCall, toolDefs, type ToolCall } from './tools.ts'
+import { assessFor, overlapsFor, planDiff, recipientsOf, trailOf } from './stream.ts'
+import { editTasks, patchTasks, seqOf, validatePlan } from './tasks.ts'
+import { allowedToolsFor, parseToolCall, toolDefs, type AssessmentReport, type ToolCall } from './tools.ts'
 
 /** The part of SessionManager the runner uses (tests pass a fake). */
 export type WorkflowSessions = {
@@ -41,7 +42,13 @@ export type RunnerDeps = {
   broadcast(e: ServerEvent): void
   git?: GitOps
   now?(): string
+  /** How long a feature's messages wait for more before an assessor looks at them, and the longest any waits. */
+  assessQuietMs?: number
+  assessMaxWaitMs?: number
 }
+
+export const ASSESS_QUIET_MS = 30_000
+export const ASSESS_MAX_WAIT_MS = 120_000
 
 /** One feature in memory. `queue` serializes every job on it; `setup` is the running setup command, if any. */
 type Entry = {
@@ -129,6 +136,8 @@ export class WorkflowRunner {
    */
   private readonly interrupted = new Set<string>()
   private closing = false
+  /** Each feature's messages waiting for an assessment, gathered into one batch. */
+  private readonly batcher: Batcher
   /**
    * Snapshot folders a link or the clean-up is using: how many hold each, and the chain their work on it runs on, one
    * at a time. The clean-up leaves a held folder alone; a link holds its folder until its result is applied.
@@ -140,6 +149,10 @@ export class WorkflowRunner {
     this.git = deps.git ?? defaultGit
     this.store = new FeatureStore(deps.db)
     this.messages = new MessageStore(deps.db)
+    this.batcher = new Batcher({
+      quietMs: deps.assessQuietMs ?? ASSESS_QUIET_MS, maxWaitMs: deps.assessMaxWaitMs ?? ASSESS_MAX_WAIT_MS,
+      fire: (featureId) => this.assessDue(featureId),
+    })
   }
 
   /**
@@ -151,7 +164,13 @@ export class WorkflowRunner {
     const r = new WorkflowRunner(deps)
     const entries = (await r.store.loadAll()).map(({ feature, tasks }) => newEntry(feature, tasks))
     for (const e of entries) r.features.set(e.feature.id, e)
-    await Promise.all(entries.map((e) => r.enqueue(e, () => r.apply(e, { type: 'restarted' })).catch((err) => {
+    // No assessor runs after a restart: its messages go back to pending, to be assessed on Resume or with the next
+    // news. A failed one keeps its claim, for Retry. Nothing is scheduled here.
+    const restart = async (e: Entry) => {
+      await r.apply(e, { type: 'restarted' })
+      if (!e.feature.assessor) r.messages.release(e.feature.id)
+    }
+    await Promise.all(entries.map((e) => r.enqueue(e, () => restart(e)).catch((err) => {
       console.error(`Sennit could not restore feature ${e.feature.id}: ${errorText(err)}`)
     })))
     await r.removeUnusedSnapshots()
@@ -254,13 +273,16 @@ export class WorkflowRunner {
   /** Throws Error(message) when the action is refused. */
   async act(featureId: string, action: FeatureAction): Promise<FeatureView> {
     const e = this.must(featureId)
-    if (action.type === 'answer_ask') throw new Error('answer_ask is not supported yet.')
-    if (action.type === 'set_tasks') {
+    if (action.type === 'answer_ask') {
+      await this.enqueue(e, () => this.answerAsk(e, action))
+    } else if (action.type === 'set_tasks') {
       await this.enqueue(e, () => this.setTasks(e, action.tasks, action.confirmRemove === true))
     } else {
       await this.enqueue(e, async () => {
         const r = await this.apply(e, { type: 'action', action })
         if (r.error !== undefined) throw new Error(r.error)
+        // Messages left pending (a restart released them) are assessed once the feature carries on.
+        if (action.type === 'resume' && this.messages.toAssess(featureId).length > 0) this.assessSoon(featureId)
       })
     }
     return this.view(e)
@@ -274,6 +296,7 @@ export class WorkflowRunner {
     await this.drain(e)
     // From here no new effect starts; what is already running is applied, then the feature is gone.
     e.stopping = true
+    this.batcher.cancel(featureId)
     const setup = e.setup
     e.setup = undefined
     if (setup) {
@@ -321,6 +344,7 @@ export class WorkflowRunner {
    */
   async shutdown(): Promise<void> {
     this.closing = true
+    this.batcher.cancelAll()
     for (const e of this.features.values()) {
       e.stopping = true
       e.setup?.cancel()
@@ -382,7 +406,7 @@ export class WorkflowRunner {
    */
   private post(e: Entry, event: MachineEvent, o: { landing?: boolean } = {}): Promise<void> {
     if (e.removed) {
-      if (event.type === 'session_started') this.removeOrphan(event.sessionId)
+      if (event.type === 'session_started' || event.type === 'assessor_started') this.removeOrphan(event.sessionId)
       return Promise.resolve()
     }
     if (e.stopping && !o.landing) return Promise.resolve()
@@ -425,7 +449,7 @@ export class WorkflowRunner {
   private async apply(e: Entry, event: MachineEvent, o: { trail?: string[] } = {}): Promise<StepResult> {
     const before = { feature: e.feature, tasks: e.tasks }
     if (e.removed) {
-      if (event.type === 'session_started') this.removeOrphan(event.sessionId)
+      if (event.type === 'session_started' || event.type === 'assessor_started') this.removeOrphan(event.sessionId)
       return { state: before, effects: [], reply: { ok: false, error: 'Sennit no longer has this feature. Stop here.' } }
     }
     // clone_ready brings the clone the first task starts in, so its HEAD is read there.
@@ -547,8 +571,32 @@ export class WorkflowRunner {
     return m
   }
 
-  /** Starts an assessment of the feature's pending messages soon. Not built yet. */
-  private assessSoon(_featureId: string): void {}
+  /** Starts an assessment of the feature's pending messages once they have been quiet a while. */
+  private assessSoon(featureId: string): void {
+    if (this.closing) return
+    this.batcher.poke(featureId)
+  }
+
+  /**
+   * The batch is due: a job on the feature hands its pending messages to a new assessor. They are claimed only when
+   * the machine took them (it starts one assessor at a time); left pending, the next assessment takes them.
+   */
+  private assessDue(featureId: string): void {
+    const e = this.features.get(featureId)
+    if (!e || e.removed || e.stopping || this.closing) return
+    this.enqueue(e, async () => {
+      const messageIds = this.messages.toAssess(featureId).map((m) => m.id)
+      if (messageIds.length === 0) return
+      const assessmentId = randomUUID()
+      const r = await this.apply(e, { type: 'assess_due', assessmentId, messageIds })
+      if (r.state.feature.assessor?.id === assessmentId) this.messages.claim(featureId, messageIds, assessmentId)
+    }).catch((err) => {
+      console.error(`Sennit could not start an assessment for feature ${featureId}: ${errorText(err)}`)
+    })
+  }
+
+  /** Where Task 9 accepts small task requests on its own, after an assessment is applied. Nothing yet. */
+  private async autoAcceptRequests(_e: Entry): Promise<void> {}
 
   /**
    * What other features hear of a saved change: each newly approved task (and the overlaps its files make), a plan
@@ -727,7 +775,7 @@ export class WorkflowRunner {
         return
       }
       case 'start_assessor':
-        console.log('start_assessor is not wired yet')
+        this.track(e, this.startAssessor(e, feature, tasks))
         return
     }
   }
@@ -767,6 +815,54 @@ export class WorkflowRunner {
       return
     }
     return this.post(e, event, { landing: true })
+  }
+
+  /**
+   * Starts a session for the feature's assessor beside the live one, in the clone (or the project folder before there
+   * is one), handed its batch of messages, then reports assessor_started or assessor_failed. Its messages stay claimed
+   * either way: a failed assessor's Retry assesses them again.
+   */
+  private async startAssessor(e: Entry, f: Feature, tasks: Task[]): Promise<void> {
+    const a = f.assessor
+    if (!a) return
+    let event: MachineEvent
+    try {
+      const project = this.deps.projects.get(f.projectId)
+      if (!project) throw new Error(`Unknown project: ${f.projectId}`)
+      const cwd = f.clone?.sessionCwd ?? project.path
+      const messages = await Promise.all(this.messages.get(a.messageIds).map((m) => this.withDiff(m)))
+      const live = f.live
+      const running = live && (live.kind === 'implementer' || live.kind === 'fixer') ? tasks.find((t) => t.id === live.taskId) : undefined
+      const input: MessageInput = {
+        feature: f, spec: await this.store.readSpec(f),
+        assess: { tasks: [...tasks].sort((x, y) => x.order - y.order), messages, ...(running ? { running } : {}) },
+      }
+      const s = await this.deps.sessions.create({
+        ...this.sessionDefaults(f.projectId), projectId: f.projectId, cwd, title: sessionTitle(f, 'assessor'),
+        workflow: { featureId: f.id, role: 'assessor', kind: 'assessor' }, prompt: firstMessage('assessor', input),
+      })
+      event = { type: 'assessor_started', assessmentId: a.id, sessionId: s.id }
+    } catch (err) {
+      event = { type: 'assessor_failed', assessmentId: a.id, error: errorText(err) }
+    }
+    return this.post(e, event, { landing: true })
+  }
+
+  /** An approved or overlap message with the sender's change, read from its clone; left out when that can't be read. */
+  private async withDiff(m: StreamMessage): Promise<StreamMessage & { diff?: { command: string; text: string } }> {
+    const b = m.body
+    if (b.kind !== 'approved' && b.kind !== 'overlap') return m
+    const up = this.features.get(m.from.featureId)
+    const upClone = up && !up.removed ? up.feature.clone : undefined
+    const t = up?.tasks.find((x) => x.id === b.taskId)
+    const from = t?.startCommit, to = t?.endCommit
+    if (!upClone || from === undefined || to === undefined) return m
+    try {
+      return { ...m, diff: { command: `git -C "${upClone.sessionCwd}" diff ${from}..${to}`, text: await this.git.diff(upClone.sessionCwd, from, to) } }
+    } catch (err) {
+      console.error(`Sennit could not read the change of message ${m.id}: ${errorText(err)}`)
+      return m
+    }
   }
 
   /**
@@ -1059,14 +1155,79 @@ export class WorkflowRunner {
         return { ok: true, text: `Sent to ${to.length} feature(s).` }
       }
       case 'request_task':
-      case 'report_assessment':
         return { ok: false, error: 'Sennit does not handle this tool yet.' }
+      case 'report_assessment':
+        return this.reportAssessment(e, sessionId, call.report)
       case 'report_review':
         event = { type: 'review_reported', sessionId, result: call.result, issues: call.issues }
         break
     }
     const r = await this.apply(e, event)
     return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  /**
+   * The assessor's report: its requests must name task requests in its batch, and its edits must leave a sound plan.
+   * Once applied, the batch is done; messages that came in meanwhile get the next assessment.
+   */
+  private async reportAssessment(e: Entry, sessionId: string, report: AssessmentReport): Promise<ToolResult> {
+    const a = e.feature.assessor
+    if (!a?.sessionId || a.sessionId !== sessionId) return { ok: false, error: NOT_LIVE }
+    const batch = this.messages.get(a.messageIds)
+    for (const r of report.requests) {
+      if (!batch.some((m) => m.id === r.messageId && m.body.kind === 'task_request')) {
+        return { ok: false, error: `Message ${r.messageId} is not a task request in this batch.` }
+      }
+    }
+    let edited: { tasks: Task[]; seq: number } | undefined
+    if (report.taskEdits.length > 0) {
+      const r = this.patched(e, report.taskEdits)
+      if (!r.ok) return { ok: false, error: `Sennit could not apply these edits:\n- ${r.errors.join('\n- ')}` }
+      edited = r
+    }
+    const senders = [...new Set(batch.map((m) => m.from.title))]
+    const r = await this.apply(e, { type: 'assessment_reported', sessionId, report, senders, ...edited }, { trail: trailOf(batch) })
+    if (r.reply?.ok) {
+      this.messages.finish(e.feature.id, a.id)
+      if (this.messages.toAssess(e.feature.id).length > 0) this.assessSoon(e.feature.id)
+      await this.autoAcceptRequests(e)
+    }
+    return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  /** The feature's tasks with `patches` applied, checked as an edit of the plan and against other features. */
+  private patched(e: Entry, patches: TaskPatch[]): { ok: true; tasks: Task[]; seq: number } | { ok: false; errors: string[] } {
+    const p = patchTasks(e.tasks, patches)
+    if (!p.ok) return p
+    const r = editTasks(e.tasks, p.edits, { seq: seqOf(e.feature, e.tasks) })
+    if (!r.ok) return r
+    const errors = checkExternal(this.world(), e.feature.id, r.tasks, e.tasks)
+    if (errors.length > 0) return { ok: false, errors }
+    return { ok: true, tasks: r.tasks, seq: r.seq }
+  }
+
+  /**
+   * The person answered an escalation or an apply-calls card. Accepting runs its edits as they stand now: any that no
+   * longer fit refuse the answer and the card stays. Task requests and new-feature cards come later.
+   */
+  private async answerAsk(e: Entry, action: Extract<FeatureAction, { type: 'answer_ask' }>): Promise<void> {
+    const ask = e.feature.asks?.find((k) => k.id === action.askId)
+    if (!ask) throw new Error(CARD_GONE)
+    if (ask.kind !== 'escalation' && ask.kind !== 'apply_calls') throw new Error('Sennit cannot answer this card yet.')
+    let event: MachineEvent = { type: 'ask_answered', askId: ask.id, accept: false }
+    let trail: string[] = []
+    if (action.answer === 'accept') {
+      let edited: { tasks: Task[]; seq: number } | undefined
+      if (ask.edits.length > 0) {
+        const r = this.patched(e, ask.edits)
+        if (!r.ok) throw new Error(r.errors.join('\n'))
+        edited = { tasks: r.tasks, seq: r.seq }
+      }
+      event = { type: 'ask_answered', askId: ask.id, accept: true, ...edited }
+      trail = trailOf(this.messages.get(ask.messageIds))
+    }
+    const r = await this.apply(e, event, { trail })
+    if (r.error !== undefined) throw new Error(r.error)
   }
 
   private listFeatures(caller: Entry): ToolResult {
@@ -1136,6 +1297,7 @@ export class WorkflowRunner {
     if (f.live?.sessionId) ids.add(f.live.sessionId)
     if (f.paused?.resume.kind === 'message') ids.add(f.paused.resume.sessionId)
     for (const t of e.tasks) for (const s of t.sessions) ids.add(s.sessionId)
+    for (const id of f.assessorSessionIds ?? []) ids.add(id)
     return [...ids]
   }
 
