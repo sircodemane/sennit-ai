@@ -114,3 +114,24 @@ describe('firstMessage', () => {
     expect(edge).toContain('```diff')
   })
 })
+
+describe('Linked work', () => {
+  const snap = { ref: 'u/t1', mode: 'snapshot' as const, commit: 'abcdef1234567', upstreamTitle: 'DAWGS', upstreamBranch: 'sennit/q', path: 'C:/h/snapshots/u/abcdef123456' }
+  it('implementers get a Linked work section with the snapshot path and the rule', () => {
+    const m = firstMessage('implementer', { feature, task, earlier: [], spec: 'S', links: [snap] })
+    expect(m).toContain('## Linked work')
+    expect(m).toContain('DAWGS (branch sennit/q, commit abcdef1): a read-only copy is at C:/h/snapshots/u/abcdef123456.')
+    expect(m).toContain('mcp__sennit__register_link')
+    expect(m.indexOf('## Linked work')).toBeGreaterThan(m.indexOf('## Done when'))
+  })
+  it('says how a submodule and a stack are available, and fixers get it too', () => {
+    const links = [{ ...snap, submodule: 'vendor/q' }, { ref: 'v/t1', mode: 'stack' as const, commit: '1234567abcdef', upstreamTitle: 'Core', upstreamBranch: 'sennit/c' }]
+    const m = firstMessage('fixer', { feature, task, review, links })
+    expect(m).toContain('a read-only copy is at C:/h/snapshots/u/abcdef123456. The submodule vendor/q is this repo: check it out at abcdef1 (fetch it from C:/h/snapshots/u/abcdef123456).')
+    expect(m).toContain('Core (branch sennit/c, commit 1234567): already merged into this branch.')
+  })
+  it('is left out without links, and for other roles', () => {
+    expect(firstMessage('implementer', { feature, task, earlier: [], spec: 'S', links: [] })).not.toContain('Linked work')
+    expect(firstMessage('reviewer', { feature, task, diff: { command: 'git diff', text: 'x' }, links: [snap] })).not.toContain('Linked work')
+  })
+})

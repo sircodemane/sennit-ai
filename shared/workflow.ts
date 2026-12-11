@@ -121,3 +121,47 @@ export function pushPending(f: Feature): boolean {
 
 export type DiffLine = { kind: '+' | '-' | ' '; text: string }
 export type DiffFile = { path: string; oldPath?: string; status: 'added' | 'deleted' | 'modified' | 'renamed'; added: number; removed: number; binary: boolean; tooLarge: boolean; hunks: { header: string; lines: DiffLine[] }[] }
+
+export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
+  waiting: 'waiting', implementing: 'implementing', agent_review: 'agent review', fixing: 'fixing',
+  your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you', blocked: 'blocked',
+}
+
+export const REASON_LABEL: Record<NeedsYouReason, string> = {
+  review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
+  stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
+  started_in_worktree: 'started in a worktree',
+  dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed',
+  local_link_committed: 'local link committed',
+}
+
+const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
+
+/** A task's 1-based position in the list by order. */
+export const taskNumber = (f: FeatureView, taskId: string | undefined): number => byOrder(f.tasks).findIndex((t) => t.id === taskId) + 1
+
+export function currentTask(f: FeatureView): Task | undefined {
+  return byOrder(f.tasks).find((t) => t.status !== 'approved' && t.status !== 'skipped')
+}
+
+/** Where the feature is, in the words of the sidebar line. */
+export function featureProgress(f: FeatureView): string {
+  if (f.blocked) return `needs you: ${REASON_LABEL[f.blocked.reason]}`
+  const line = phaseProgress(f)
+  return f.paused ? `paused · ${line}` : line
+}
+
+function phaseProgress(f: FeatureView): string {
+  switch (f.phase) {
+    case 'requirements': return 'requirements'
+    case 'planning': return 'planning'
+    case 'plan_review': return 'plan review'
+    case 'preparing': return f.setup?.status === 'running' ? 'running setup' : 'preparing clone'
+    case 'running': {
+      const t = currentTask(f)
+      return t ? `task ${taskNumber(f, t.id)}/${f.tasks.length} · ${TASK_STATUS_LABEL[t.status]}` : 'running'
+    }
+    case 'done':
+      return f.tasks.some((t) => t.status === 'skipped') ? 'all tasks done' : `all ${f.tasks.length} tasks approved`
+  }
+}

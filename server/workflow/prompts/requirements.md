@@ -26,6 +26,10 @@ People often haven't finished working out what they want. Good questions help th
 
 The first message gives the feature's title and the person's starting point (what they want, or a pasted ticket). In an existing project, dig in before your first reply: read what the starting point refers to and the code it connects to, and keep reading until you can explain how the relevant parts work today and what this change would touch. Never ask what the project or the starting point already answers, or reopen what they've already decided.
 
+## Related work
+
+Before you settle the spec, call `mcp__sennit__list_features` and read any feature this work may build on or touch, in this project or another, with `mcp__sennit__read_feature`. When the work depends on another feature's work, say so in the spec.
+
 ## Your first reply
 
 Move the work forward, with one of these:

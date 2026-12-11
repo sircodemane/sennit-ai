@@ -3,8 +3,8 @@ import { MAX_SPEC_CHARS, MAX_SUMMARY_CHARS, allowedToolsFor, parseToolCall, tool
 
 describe('role tools', () => {
   it('gives each role only its tools', () => {
-    expect(toolDefs('planning').map((t) => t.name)).toEqual(['save_tasks'])
-    expect(allowedToolsFor('implementer')).toEqual(['mcp__sennit__finish_task'])
+    expect(toolDefs('planning').map((t) => t.name)).toEqual(['save_tasks', 'list_features', 'read_feature'])
+    expect(allowedToolsFor('implementer')).toEqual(['mcp__sennit__finish_task', 'mcp__sennit__register_link'])
     expect(parseToolCall('reviewer', 'finish_task', { summary: 'x' })).toEqual({ ok: false, error: expect.stringMatching(/no tool named finish_task/) })
   })
   it('validates arguments', () => {
@@ -32,5 +32,23 @@ describe('role tools', () => {
         expect(t.description.length).toBeGreaterThan(40)
         expect(t.inputSchema.additionalProperties).toBe(false)
       }
+  })
+})
+
+describe('linking tools', () => {
+  it('gives planners the read tools and implementers register_link', () => {
+    expect(allowedToolsFor('planning')).toEqual(['mcp__sennit__save_tasks', 'mcp__sennit__list_features', 'mcp__sennit__read_feature'])
+    expect(allowedToolsFor('requirements')).toEqual(['mcp__sennit__save_spec', 'mcp__sennit__list_features', 'mcp__sennit__read_feature'])
+    expect(parseToolCall('implementer', 'register_link', { paths: [] })).toMatchObject({ ok: false })
+  })
+  it('parses the three tools', () => {
+    expect(parseToolCall('planning', 'list_features', {})).toEqual({ ok: true, call: { tool: 'list_features' } })
+    expect(parseToolCall('planning', 'read_feature', { featureId: 'f1' })).toEqual({ ok: true, call: { tool: 'read_feature', featureId: 'f1' } })
+    expect(parseToolCall('planning', 'read_feature', { featureId: ' ' }).ok).toBe(false)
+    expect(parseToolCall('implementer', 'register_link', { paths: ['go.work'] })).toEqual({ ok: true, call: { tool: 'register_link', paths: ['go.work'] } })
+    expect(parseToolCall('implementer', 'register_link', { paths: ['a', ' '] }).ok).toBe(false)
+    expect(parseToolCall('implementer', 'register_link', { paths: ['x'.repeat(500)] }).ok).toBe(false)
+    expect(parseToolCall('implementer', 'register_link', { paths: Array.from({ length: 21 }, (_, i) => `f${i}`) }).ok).toBe(false)
+    expect(parseToolCall('reviewer', 'list_features', {}).ok).toBe(false)
   })
 })

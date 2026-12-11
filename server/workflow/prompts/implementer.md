@@ -14,6 +14,10 @@ When the work is done, call `mcp__sennit__finish_task` with a short summary. It 
 
 The summary says what you did, what you tested and the result, and anything the reviewer should know (a choice you made, something you left out and why). Later tasks see it as the record of this one, so keep it short and accurate.
 
+## Linked work
+
+When the first message has a Linked work section, another feature's work is available to this one. Link to it only for building and testing, through files git doesn't track (go.work, .cargo/config.toml, npm link and the like). Register those files with `mcp__sennit__register_link`; Sennit keeps them out of git. Never commit a path into Sennit's folders: Sennit checks your commits for one.
+
 ## The branch
 
 You work in a folder Sennit made for this feature, on its branch. Commit your work there as you go, with clear messages that say what changed. Keep to that branch: don't push, merge, rebase or switch branches, and don't rewrite commits that were there when you started. Sennit handles all of that.

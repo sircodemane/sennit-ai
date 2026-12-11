@@ -652,9 +652,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('launchFor serves the role tools and brief only for known features', async () => {
     const f = await runner.create(project.id, 'CSV export')
     const launch = runner.launchFor(metaOf('s1'))!
-    expect(launch.allowedTools).toEqual(['mcp__sennit__save_spec'])
+    expect(launch.allowedTools).toEqual(['mcp__sennit__save_spec', 'mcp__sennit__list_features', 'mcp__sennit__read_feature'])
     expect(launch.briefFile).toMatch(/requirements\.md$/)
-    expect(launch.tools.tools().map((t) => t.name)).toEqual(['save_spec'])
+    expect(launch.tools.tools().map((t) => t.name)).toEqual(['save_spec', 'list_features', 'read_feature'])
     expect(runner.launchFor({ ...metaOf('s1'), workflow: { featureId: 'gone', role: 'requirements', kind: 'requirements' } })).toBeUndefined()
     const { workflow: _w, ...plain } = metaOf('s1')
     expect(runner.launchFor(plain)).toBeUndefined()
@@ -1337,5 +1337,48 @@ describe('landingNotes', () => {
       'Contains sennit/other; land after it.',
     ])
     expect(landingNotes([task(1, [])])).toEqual([])
+  })
+})
+
+describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, () => {
+  it('list_features and read_feature give refs for dependsOn and changed files', async () => {
+    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto' }
+    const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
+    await runner.act(up.id, { type: 'start' })
+    const upImpl = await liveOf(up.id)
+    await finishTask(up.id, upImpl, 'a.txt')
+    const down = await runner.create('p2', 'Down', 'x')
+    expect(await tool(down.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
+    const listed = await tool(down.requirementsSessionId!, 'list_features', {})
+    expect(listed.ok).toBe(true)
+    expect(JSON.parse((listed as { text: string }).text)).toEqual([
+      { id: up.id, project: 'repo', projectPath: repo, title: 'Up', phase: 'running', progress: expect.stringMatching(/^task 2\/2 · /) },
+    ])
+    await runner.act(down.id, { type: 'plan_it' })
+    const planner = await waitFor(() => view(down.id).live?.sessionId, 'the planner of Down')
+    const r = await tool(planner, 'read_feature', { featureId: up.id })
+    expect(r.ok).toBe(true)
+    const read = JSON.parse((r as { text: string }).text)
+    expect(read).toMatchObject({ id: up.id, project: 'repo', title: 'Up', phase: 'running', spec: '# Spec' })
+    expect(read.tasks[0]).toMatchObject({ ref: `${up.id}/t1`, title: 'Task a', status: 'approved', summary: 'did a.txt' })
+    expect(read.changedFiles).toEqual(['a.txt'])
+    expect(await tool(planner, 'read_feature', { featureId: 'nope' }))
+      .toEqual({ ok: false, error: 'Sennit has no feature with that id. Call list_features.' })
+  })
+
+  it('register_link keeps the file out of git, and finish_task passes the clean check', async () => {
+    const { f, clone } = await toImplementer()
+    await fs.writeFile(path.join(clone.sessionCwd, 'go.work'), 'use ./x\n')
+    expect(await tool('s3', 'register_link', { paths: ['go.work'] })).toEqual({ ok: true, text: 'Registered 1 link file(s). Sennit keeps them out of git.' })
+    expect(await finishTask(f.id, 's3', 'a.txt')).toMatch(/^[0-9a-f]{40}$/)
+    expect(view(f.id).tasks[0].status).not.toBe('implementing')
+  })
+
+  it('register_link refuses tracked files, outside paths and sessions that are not live', async () => {
+    const { clone } = await toImplementer()
+    expect(await tool('s3', 'register_link', { paths: ['readme.txt'] })).toMatchObject({ ok: false, error: expect.stringContaining('tracked') })
+    expect(await tool('s3', 'register_link', { paths: ['../x'] })).toMatchObject({ ok: false, error: expect.stringContaining('outside the clone') })
+    expect(clone.path).toBeTruthy()
+    expect(await tool('s2', 'register_link', { paths: ['go.work'] })).toMatchObject({ ok: false })
   })
 })

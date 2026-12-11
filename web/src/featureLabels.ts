@@ -1,21 +1,8 @@
-import { featureAttention } from '../../shared/workflow.ts'
+import { REASON_LABEL, TASK_STATUS_LABEL, currentTask, featureAttention, featureProgress, taskNumber } from '../../shared/workflow.ts'
 import type {
-  Attention, FeaturePhase, FeatureView, NeedsYouReason, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession, TaskStatus,
+  Attention, FeaturePhase, FeatureView, DependencyStartGate, PlanReviewGate, PushBackGate, SessionWorkflowTag, Task, TaskReviewGate, TaskSession,
 } from '../../shared/workflow.ts'
 import type { SessionState, SessionSummary } from '../../shared/types.ts'
-
-export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  waiting: 'waiting', implementing: 'implementing', agent_review: 'agent review', fixing: 'fixing',
-  your_review: 'your review', approved: 'approved', skipped: 'skipped', needs_you: 'needs you', blocked: 'blocked',
-}
-
-export const REASON_LABEL: Record<NeedsYouReason, string> = {
-  review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
-  stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
-  started_in_worktree: 'started in a worktree',
-  dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed',
-  local_link_committed: 'local link committed',
-}
 
 export const TASK_REVIEW_LABEL: Record<TaskReviewGate, string> = {
   off: 'No review', agent: 'Agent only', human: 'You only', agent_then_human: 'Agent, then you',
@@ -30,33 +17,10 @@ export const STAGES = ['Requirements', 'Planning', 'Running', 'Testing', 'Finali
 
 const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
 
-/** A task's 1-based position in the list by order. */
-export const taskNumber = (f: FeatureView, taskId: string | undefined): number => byOrder(f.tasks).findIndex((t) => t.id === taskId) + 1
+export { TASK_STATUS_LABEL, REASON_LABEL, taskNumber, currentTask }
 
-export function currentTask(f: FeatureView): Task | undefined {
-  return byOrder(f.tasks).find((t) => t.status !== 'approved' && t.status !== 'skipped')
-}
-
-export function featureLine(f: FeatureView): string {
-  if (f.blocked) return `needs you: ${REASON_LABEL[f.blocked.reason]}`
-  const line = phaseLine(f)
-  return f.paused ? `paused · ${line}` : line
-}
-
-function phaseLine(f: FeatureView): string {
-  switch (f.phase) {
-    case 'requirements': return 'requirements'
-    case 'planning': return 'planning'
-    case 'plan_review': return 'plan review'
-    case 'preparing': return f.setup?.status === 'running' ? 'running setup' : 'preparing clone'
-    case 'running': {
-      const t = currentTask(f)
-      return t ? `task ${taskNumber(f, t.id)}/${f.tasks.length} · ${TASK_STATUS_LABEL[t.status]}` : 'running'
-    }
-    case 'done':
-      return f.tasks.some((t) => t.status === 'skipped') ? 'all tasks done' : `all ${f.tasks.length} tasks approved`
-  }
-}
+/** The sidebar line; the words are shared with the server (featureProgress). */
+export const featureLine = featureProgress
 
 export function featureDot(f: FeatureView, sessions: Record<string, SessionSummary>): SessionState {
   if (featureAttention(f)) return 'needs_you'

@@ -8,14 +8,14 @@ import type { SessionMeta } from '../store/session-log.ts'
 import { cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
-  ROLE_OF, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
+  ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
   type CloneInfo, type DiffFile, type Feature, type FeatureAction, type FeatureView, type ReviewRecord, type SessionKind, type Task,
   type TaskLink, type WorkflowRole,
 } from '../../shared/workflow.ts'
 import { checkExternal, dependentsOf, depStatesFor, sameRepo, type World } from './deps.ts'
 import { parseDiff } from './diff.ts'
 import { git as defaultGit, type GitOps } from './git.ts'
-import { step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
+import { NOT_LIVE, step, type Ctx, type Effect, type MachineEvent, type StepResult } from './machine.ts'
 import { briefPath, firstMessage, type MessageInput } from './messages.ts'
 import { FeatureStore, slugify } from './store.ts'
 import { editTasks, seqOf, validatePlan } from './tasks.ts'
@@ -615,6 +615,11 @@ export class WorkflowRunner {
     input.task = task
     const ordered = [...tasks].sort((a, b) => a.order - b.order)
     input.earlier = ordered.filter((t) => t.order < task.order && (t.status === 'approved' || t.status === 'skipped'))
+    if (kind === 'implementer' || kind === 'fixer') {
+      const latest = new Map<string, TaskLink>()
+      for (const t of ordered) for (const l of t.links ?? []) latest.set(l.upstreamBranch, l)
+      if (latest.size > 0) input.links = [...latest.values()]
+    }
     if (kind === 'fixer') input.review = review ?? await this.latestReview(e, f, task)
     if (kind === 'reviewer' || (kind === 'implementer' && task.pass > 1)) {
       const clone = f.clone
@@ -835,6 +840,10 @@ export class WorkflowRunner {
   private async toolJob(e: Entry, sessionId: string, call: ToolCall): Promise<ToolResult> {
     let event: MachineEvent
     switch (call.tool) {
+      // These three change no feature state, so the machine never sees them.
+      case 'list_features': return this.listFeatures(e)
+      case 'read_feature': return this.readFeature(call.featureId)
+      case 'register_link': return this.registerLink(e, sessionId, call.paths)
       case 'save_spec': {
         const f = e.feature
         let version = f.specVersion
@@ -861,6 +870,44 @@ export class WorkflowRunner {
     }
     const r = await this.apply(e, event)
     return r.reply ?? { ok: false, error: 'Sennit could not handle this call: no reply.' }
+  }
+
+  private listFeatures(caller: Entry): ToolResult {
+    const rows = [...this.features.values()].filter((o) => o !== caller && !o.removed).map((o) => ({
+      id: o.feature.id,
+      project: this.deps.projects.get(o.feature.projectId)?.name ?? '',
+      projectPath: this.deps.projects.get(o.feature.projectId)?.path ?? '',
+      title: o.feature.title, phase: o.feature.phase, progress: featureProgress(this.view(o)),
+    }))
+    return { ok: true, text: JSON.stringify(rows, null, 2) }
+  }
+
+  private async readFeature(featureId: string): Promise<ToolResult> {
+    const o = this.features.get(featureId)
+    if (!o || o.removed) return { ok: false, error: 'Sennit has no feature with that id. Call list_features.' }
+    const f = o.feature
+    const clone = f.clone
+    const changedFiles = clone ? await this.git.changedFiles(clone.sessionCwd, clone.baseCommit, f.push?.target ?? 'HEAD') : []
+    const tasks = [...o.tasks].sort((a, b) => a.order - b.order).map((t) => ({
+      ref: formatRef(f.id, t.id), title: t.title, want: t.want, areas: t.areas, status: t.status, summary: t.summary,
+    }))
+    const text = JSON.stringify({
+      id: f.id, project: this.deps.projects.get(f.projectId)?.name ?? '', title: f.title, phase: f.phase,
+      spec: await this.store.readSpec(f), tasks, changedFiles,
+    }, null, 2)
+    return { ok: true, text }
+  }
+
+  private async registerLink(e: Entry, sessionId: string, paths: string[]): Promise<ToolResult> {
+    const live = e.feature.live
+    const clone = e.feature.clone
+    if (!clone || !live || (live.kind !== 'implementer' && live.kind !== 'fixer') || live.sessionId !== sessionId) return { ok: false, error: NOT_LIVE }
+    try {
+      await this.git.excludeLocal(clone.path, paths)
+    } catch (err) {
+      return { ok: false, error: errorText(err) }
+    }
+    return { ok: true, text: `Registered ${paths.length} link file(s). Sennit keeps them out of git.` }
   }
 
   // ---- helpers ----

@@ -39,6 +39,10 @@ The reviewer gets even less: the task's `want` and `doneWhen`, and the diff. Ass
 - `areas` (optional): files or code areas the task adds or changes.
 - `dependsOn` (optional): keys of the tasks that must finish before this one.
 
+## Work in other features
+
+Use `mcp__sennit__list_features` and `mcp__sennit__read_feature` to see what other features, in this project or another, are doing. When a task truly needs another feature's task, put that task's `ref` (`<featureId>/<taskId>`) in `dependsOn`. Your task waits until that task is approved, and Sennit wires the work in. Only depend on what the task can't do without, and never on a feature with no saved plan.
+
 ## Map the files first
 
 Before drawing tasks, work out which files will be created or changed and what each is responsible for. This is where decomposition gets decided.
