@@ -1,7 +1,8 @@
 ---
 title: Suggest slash commands while typing "/" in the message box
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/2
 found: 2026-12-07, raised by the user
 ---
 

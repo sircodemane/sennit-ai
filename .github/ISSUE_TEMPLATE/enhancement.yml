@@ -1,0 +1,25 @@
+name: Enhancement
+description: A new feature, or a change that makes Sennit nicer to use.
+labels: [enhancement, triage]
+body:
+  - type: textarea
+    id: now
+    attributes:
+      label: Now
+      description: How things are today, and what gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: want
+    attributes:
+      label: Want
+      description: What you'd like instead, and why it matters to you.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Optional. Screenshots, examples, or how another tool does it.
+    validations:
+      required: false

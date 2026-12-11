@@ -1,7 +1,8 @@
 ---
 title: Run the clone tests that skip on Windows, on macOS and Linux
 type: check
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/4
 found: 2026-12-08, final review of the clone-per-feature branch (moved here from 2026-12-08-clone-per-feature-follow-ups.md)
 ---
 

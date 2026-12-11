@@ -1,7 +1,8 @@
 ---
 title: In the running stage, approving a task and reading its review both need the task panel, which is hidden on smaller screens
 type: qol
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/12
 found: 2026-12-10, the user running a feature on a smaller screen
 ---
 

@@ -1,7 +1,8 @@
 ---
 title: A resumed fixer isn't told what it did before it parked
 type: qol
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/19
 found: 2026-12-11, batch E: parked fixers now resume as fixers (message-stream follow-ups), but only an implementer's first message has a "Picking up" section
 ---
 

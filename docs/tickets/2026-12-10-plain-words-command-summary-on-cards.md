@@ -1,7 +1,8 @@
 ---
 title: Permission and gate cards say in plain words what a command will do
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/11
 found: 2026-12-10, the user, after seeing Codex summarize commands before asking
 ---
 

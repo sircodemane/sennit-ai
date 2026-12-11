@@ -1,7 +1,8 @@
 ---
 title: A finished feature looks stalled, with no word on what comes next
 type: qol
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/9
 found: 2026-12-10, the user's first New feature run (task-tray-papercuts): it finished and read as stuck
 ---
 

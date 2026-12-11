@@ -1,7 +1,8 @@
 ---
 title: Add a project from another machine's Sennit and drive it from this one
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/16
 found: 2026-12-11, the user asked for it; a manual SSH tunnel was tried and works
 ---
 
