@@ -1602,7 +1602,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
 
   it('an announcement starts one assessor on a running dependent, beside its implementer', async () => {
     gates('auto')
-    const { down, downImpl } = await announced()
+    const { up, down, downImpl } = await announced()
     const made = createdFor(down.id, 'assessor')
     expect(made).toHaveLength(1)
     expect(made[0]).toMatchObject({
@@ -1610,7 +1610,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     })
     expect(view(down.id).live).toMatchObject({ kind: 'implementer', sessionId: downImpl })
     expect(made[0].prompt).toContain('## Messages')
-    expect(made[0].prompt).toContain('Up: The export now streams.')
+    expect(made[0].prompt).toContain(`Up (feature ${up.id}): The export now streams.`)
     expect(made[0].prompt).toContain('## Running now')
     await settle()
     expect(createdFor(down.id, 'assessor')).toHaveLength(1)
@@ -1717,7 +1717,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
 
   it('after a restart no assessor starts on its own; Resume starts one (Review Focus 3)', async () => {
     gates('auto')
-    const { down, assessor } = await announced()
+    const { up, down, assessor } = await announced()
     const ids = view(down.id).assessor!.messageIds
     await runner.shutdown()
     const again = await load()
@@ -1729,7 +1729,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     await assessorOf(down.id, again, assessor)
     expect(createdFor(down.id, 'assessor')).toHaveLength(2)
     expect(view(down.id, again).assessor!.messageIds).toEqual(ids)
-    expect(createdFor(down.id, 'assessor')[1].prompt).toContain('Up: The export now streams.')
+    expect(createdFor(down.id, 'assessor')[1].prompt).toContain(`Up (feature ${up.id}): The export now streams.`)
   })
 
   it('a failed assessor needs you and Retry runs it again', async () => {
@@ -2044,6 +2044,21 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(view(up.id).asks).toEqual([card])
   })
 
+  it('an implementer is told the features it can ask, by id: its upstreams and the live features in its repo', async () => {
+    gates('ask')
+    const up = await plannedFeature('p1', 'Up', [planned('a')])
+    const side = await plannedFeature('p2', 'Side', [planned('s')])
+    const far = await plannedFeature('p1', 'Far', [planned('f')])
+    const down = await plannedFeature('p2', 'Down', [planned('c'), { ...planned('d'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(down.id, { type: 'start' })
+    await liveOf(down.id)
+    const prompt = createdFor(down.id, 'implementer')[0].prompt!
+    expect(prompt).toContain(
+      `## Features you can ask\n\n- Up (repo): ${up.id}\n- Side (repo2): ${side.id}\n\nUse these ids as featureId in mcp__sennit__request_task.`,
+    )
+    expect(prompt).not.toContain(far.id)
+  })
+
   it('request_task refuses the wrong callers and targets', async () => {
     gates('ask')
     const { up, down, downImpl } = await requested()
@@ -2051,7 +2066,8 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(await call(downImpl, { featureId: up.id, forTaskId: 't1' })).toEqual({ ok: false, error: 'forTaskId is only for assessors.' })
     expect(await call(downImpl, { featureId: down.id })).toEqual({ ok: false, error: 'Your own feature: add the work to your own task instead.' })
     expect(await call(downImpl, { featureId: 'nope' })).toEqual({
-      ok: false, error: 'Sennit has no feature with that id. If no feature covers this work, call again with projectId (repo: p1, repo2: p2).',
+      ok: false,
+      error: `Sennit has no feature with that id (live features: Up: ${up.id}). If no feature covers this work, call again with projectId (repo: p1, repo2: p2).`,
     })
     // Up's assessor (it is sizing Down's request) must name the waiting task.
     const assessor = await assessorOf(up.id)

@@ -102,13 +102,13 @@ describe('planDiff', () => {
 
 describe('messageLine', () => {
   it('renders each message kind on one line', () => {
-    expect(messageLine(msg(approvedBody))).toBe('Alpha approved task "Add option": done (files: a.ts)')
-    expect(messageLine(msg({ ...approvedBody, files: [] }))).toBe('Alpha approved task "Add option": done (files: none)')
-    expect(messageLine(msg({ kind: 'plan_changed', added: ['N'], removed: ['R'], edited: ['E'] }))).toBe('Alpha changed its plan: added "N"; removed "R"; edited "E"')
-    expect(messageLine(msg({ kind: 'plan_changed', added: [], removed: ['R'], edited: [], }))).toBe('Alpha changed its plan: removed "R"')
-    expect(messageLine(msg({ kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: 3 }))).toBe('Alpha saved spec version 3.')
-    expect(messageLine(msg({ kind: 'announce', summary: 'heads up' }))).toBe('Alpha: heads up')
-    expect(messageLine(msg({ kind: 'task_request', requestId: 'r', fromTaskId: 't1', task: { title: 'T', now: '', want: '', doneWhen: '', areas: [] }, why: 'need it' }))).toBe('Alpha requests a task, "T": need it')
-    expect(messageLine(msg({ kind: 'overlap', taskId: 't1', taskTitle: 'Add option', files: ['a.ts', 'b.ts'], matches: ['m1', 'm2'] }))).toBe('Alpha approved "Add option", which changed files your work touches: a.ts, b.ts (m1; m2)')
+    expect(messageLine(msg(approvedBody))).toBe('Alpha (feature A) approved task "Add option": done (files: a.ts)')
+    expect(messageLine(msg({ ...approvedBody, files: [] }))).toBe('Alpha (feature A) approved task "Add option": done (files: none)')
+    expect(messageLine(msg({ kind: 'plan_changed', added: ['N'], removed: ['R'], edited: ['E'] }))).toBe('Alpha (feature A) changed its plan: added "N"; removed "R"; edited "E"')
+    expect(messageLine(msg({ kind: 'plan_changed', added: [], removed: ['R'], edited: [], }))).toBe('Alpha (feature A) changed its plan: removed "R"')
+    expect(messageLine(msg({ kind: 'plan_changed', added: [], removed: [], edited: [], specVersion: 3 }))).toBe('Alpha (feature A) saved spec version 3.')
+    expect(messageLine(msg({ kind: 'announce', summary: 'heads up' }))).toBe('Alpha (feature A): heads up')
+    expect(messageLine(msg({ kind: 'task_request', requestId: 'r', fromTaskId: 't1', task: { title: 'T', now: '', want: '', doneWhen: '', areas: [] }, why: 'need it' }))).toBe('Alpha (feature A) requests a task, "T": need it')
+    expect(messageLine(msg({ kind: 'overlap', taskId: 't1', taskTitle: 'Add option', files: ['a.ts', 'b.ts'], matches: ['m1', 'm2'] }))).toBe('Alpha (feature A) approved "Add option", which changed files your work touches: a.ts, b.ts (m1; m2)')
   })
 })

@@ -89,7 +89,7 @@ export function trailOf(messages: StreamMessage[]): string[] {
 }
 
 export function messageLine(m: StreamMessage): string {
-  const from = m.from.title
+  const from = `${m.from.title} (feature ${m.from.featureId})`
   const b = m.body
   switch (b.kind) {
     case 'approved': return `${from} approved task "${b.taskTitle}": ${b.summary} (files: ${b.files.join(', ') || 'none'})`

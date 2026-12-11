@@ -23,6 +23,8 @@ export type MessageInput = {
   diff?: { command: string; text: string }
   /** Implementer and fixer: the links of the feature's tasks, the latest per upstream branch. */
   links?: TaskLink[]
+  /** Implementer and fixer: the live features this one may ask for a task, by id. */
+  askable?: { id: string; title: string; project: string }[]
   /** What other features announced, approved, changed or asked for that this session should know. */
   fromOthers?: StreamMessage[]
   /** Planner: the other features in the same repo, what they plan and what they changed so far. */
@@ -100,6 +102,12 @@ function fromOthers(messages: StreamMessage[] | undefined, heading = 'From other
   return [section(heading, lines + rule)]
 }
 
+function askableSection(askable: MessageInput['askable']): string[] {
+  if (!askable || askable.length === 0) return []
+  const lines = askable.map((a) => `- ${a.title} (${a.project}): ${a.id}`).join('\n')
+  return [section('Features you can ask', `${lines}\n\nUse these ids as featureId in mcp__sennit__request_task.`)]
+}
+
 function repoWorkSection(work: MessageInput['repoWork']): string[] {
   if (!work || work.length === 0) return []
   const lines = work.map((w) => `- ${w.title} (${w.phase}). Plans: ${w.areas.join('; ') || 'nothing listed'}. Changed so far: ${w.changedFiles.join(', ') || 'nothing'}.`)
@@ -163,7 +171,7 @@ export function firstMessage(kind: SessionKind, input: MessageInput): string {
       parts.push(`# Task ${task.order}: ${task.title}`, ...taskSections(task))
       const earlier = input.earlier ?? []
       if (earlier.length > 0) parts.push(section('Earlier tasks', earlier.map((t) => `- ${t.title}: ${t.summary?.trim() || '(no summary)'}`).join('\n')))
-      parts.push(...linkedWork(input.links), ...fromOthers(input.fromOthers), ...pickingUp(task))
+      parts.push(...linkedWork(input.links), ...fromOthers(input.fromOthers), ...askableSection(input.askable), ...pickingUp(task))
       parts.push(section('Spec', need(input.spec, 'the spec', kind)))
       parts.push(...requestedChanges(task, input.diff))
       parts.push(`${workLine(feature)} When done, call mcp__sennit__finish_task with a short summary.`)
@@ -172,7 +180,7 @@ export function firstMessage(kind: SessionKind, input: MessageInput): string {
     case 'fixer': {
       const task = need(input.task, 'a task', kind)
       const review = need(input.review, 'the review', kind)
-      parts.push(`# Task ${task.order}: ${task.title}`, ...taskSections(task), ...linkedWork(input.links), ...fromOthers(input.fromOthers), ...requestedChanges(task, input.diff))
+      parts.push(`# Task ${task.order}: ${task.title}`, ...taskSections(task), ...linkedWork(input.links), ...fromOthers(input.fromOthers), ...askableSection(input.askable), ...requestedChanges(task, input.diff))
       parts.push(section('Review issues to fix', review.issues.map((i) => `- [${i.severity}] ${i.file || '(whole task)'}: ${i.problem}`).join('\n')))
       parts.push(`${workLine(feature)}\nFix the important issues; fix minor ones if they are quick. Then commit and call mcp__sennit__finish_task.`)
       break

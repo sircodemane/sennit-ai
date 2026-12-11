@@ -905,6 +905,8 @@ export class WorkflowRunner {
       const latest = new Map<string, TaskLink>()
       for (const t of ordered) for (const l of t.links ?? []) latest.set(l.upstreamBranch, l)
       if (latest.size > 0) input.links = [...latest.values()]
+      const askable = await this.askable(e, tasks, input.fromOthers ?? [])
+      if (askable.length > 0) input.askable = askable
     }
     if (kind === 'fixer') input.review = review ?? await this.latestReview(e, f, task)
     if (kind === 'reviewer' || (kind === 'implementer' && task.pass > 1)) {
@@ -914,6 +916,30 @@ export class WorkflowRunner {
       }
     }
     return input
+  }
+
+  /**
+   * The live features an implementer may ask for a task, by id: those the feature's tasks depend on, the senders of
+   * the messages it is handed, and the live features not done in its repo.
+   */
+  private async askable(e: Entry, tasks: Task[], handed: StreamMessage[]): Promise<NonNullable<MessageInput['askable']>> {
+    const ids = [
+      ...tasks.flatMap((t) => t.dependsOn.filter(isExternalRef).map((ref) => parseRef(ref)?.featureId ?? '')),
+      ...handed.map((m) => m.from.featureId),
+      ...(await this.sameRepoEntries(e)).map((o) => o.feature.id),
+    ]
+    const out: NonNullable<MessageInput['askable']> = []
+    for (const id of new Set(ids)) {
+      const o = this.features.get(id)
+      if (!o || o === e || o.removed) continue
+      out.push({ id, title: o.feature.title, project: this.deps.projects.get(o.feature.projectId)?.name ?? '' })
+    }
+    return out
+  }
+
+  /** The other live features as `title: id`, for an agent that named a feature Sennit doesn't have. */
+  private featureList(caller: Entry): string {
+    return [...this.features.values()].filter((o) => o !== caller && !o.removed).map((o) => `${o.feature.title}: ${o.feature.id}`).join(', ')
   }
 
   /** What the other live features in this repo plan (their open tasks' areas) and have changed so far. */
@@ -1292,7 +1318,11 @@ export class WorkflowRunner {
     if (call.featureId === f.id) return { ok: false, error: 'Your own feature: add the work to your own task instead.' }
     const target = this.features.get(call.featureId)
     if (!target || target.removed) {
-      return { ok: false, error: `Sennit has no feature with that id. If no feature covers this work, call again with projectId (${this.projectList()}).` }
+      const live = this.featureList(e)
+      return {
+        ok: false,
+        error: `Sennit has no feature with that id${live ? ` (live features: ${live})` : ''}. If no feature covers this work, call again with projectId (${this.projectList()}).`,
+      }
     }
     const request: PendingRequest = {
       id: requestId, projectId: target.feature.projectId, featureId: target.feature.id, targetTitle: target.feature.title, title: call.task.title, state: 'pending',

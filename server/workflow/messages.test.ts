@@ -161,6 +161,14 @@ describe('connected-workstream sections', () => {
     expect(firstMessage('fixer', { feature, task, review, fromOthers: [approved] })).toContain(`- ${messageLine(approved)}`)
     expect(firstMessage('implementer', { feature, spec: 'S', task })).not.toContain('## From other features')
   })
+  it('implementers and fixers are told which features they can ask, by id', () => {
+    const askable = [{ id: 'f-1', title: 'DAWGS', project: 'dawgs' }, { id: 'f-2', title: 'Auth', project: 'web' }]
+    const want = '## Features you can ask\n\n- DAWGS (dawgs): f-1\n- Auth (web): f-2\n\nUse these ids as featureId in mcp__sennit__request_task.'
+    expect(firstMessage('implementer', { feature, spec: 'S', task, askable })).toContain(want)
+    expect(firstMessage('fixer', { feature, task, review, askable })).toContain(want)
+    expect(firstMessage('implementer', { feature, spec: 'S', task, askable: [] })).not.toContain('## Features you can ask')
+    expect(firstMessage('reviewer', { feature, task, diff: { command: 'git diff', text: 'x' }, askable })).not.toContain('## Features you can ask')
+  })
   it('an implementer picking up a parked task sees its summary and declined requests', () => {
     const parked: Task = { ...task, summary: 'Did half.', requested: [
       { id: 'q1', projectId: 'p1', targetTitle: 'DAWGS', title: 'Add option', state: 'declined', note: 'out of scope' },
