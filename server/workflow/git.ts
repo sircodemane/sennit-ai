@@ -64,8 +64,11 @@ export type GitOps = {
    * again); case-insensitive on Windows. A diff git can't give (too large, a bad commit) is logged and finds nothing.
    */
   findPaths(dir: string, from: string, to: string, needles: string[], platform?: NodeJS.Platform): Promise<string | undefined>
-  /** Keeps untracked `paths` out of `git status` through the clone's own exclude file. */
-  excludeLocal(clonePath: string, paths: string[]): Promise<void>
+  /**
+   * Keeps untracked `paths` out of `git status` through the clone's own exclude file. Relative paths mean `base`
+   * (the clone's root by default); errors quote each path as given.
+   */
+  excludeLocal(clonePath: string, paths: string[], base?: string): Promise<void>
   changedFiles(dir: string, from: string, to: string): Promise<string[]>
   /** `ancestor` is `descendant` or one of its ancestors. */
   isAncestor(dir: string, ancestor: string, descendant: string): Promise<boolean>
@@ -418,10 +421,10 @@ export const git: GitOps = {
     return needles.find((n) => n !== '' && text.includes(windows ? n.toLowerCase() : n))
   },
 
-  async excludeLocal(clonePath, paths) {
+  async excludeLocal(clonePath, paths, base = clonePath) {
     const rels: string[] = []
     for (const p of paths) {
-      const rel = path.relative(clonePath, path.resolve(clonePath, p))
+      const rel = path.relative(clonePath, path.resolve(base, p))
       if (rel === '' || path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)) throw new Error(`${p} is outside the clone.`)
       const tracked = await runGit(clonePath, ['ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')]).then(() => true, (err) => {
         if ((err as GitError).code === 1) return false
@@ -432,7 +435,9 @@ export const git: GitOps = {
     }
     const file = path.resolve(clonePath, (await runGit(clonePath, ['rev-parse', '--git-path', 'info/exclude'])).trim())
     const have = new Set(splitLines(await fs.readFile(file, 'utf8').catch(() => '')))
-    const add = [...new Set(rels.map((r) => `/${r}`))].filter((l) => !have.has(l))
+    // Escape gitignore's pattern characters (and a trailing space git would trim) so the line names just this file.
+    // The leading `/` already keeps a `#` or `!` from starting the line.
+    const add = [...new Set(rels.map((r) => `/${r.replace(/[\\*?[]/g, '\\$&').replace(/ $/, '\\ ')}`))].filter((l) => !have.has(l))
     if (add.length === 0) return
     await fs.mkdir(path.dirname(file), { recursive: true })
     const existing = await fs.readFile(file, 'utf8').catch(() => '')

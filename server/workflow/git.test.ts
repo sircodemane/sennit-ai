@@ -525,6 +525,27 @@ describe('git', () => {
       await expect(git.excludeLocal(clone, ['../x'])).rejects.toThrow('../x is outside the clone.')
     })
 
+    it('escapes gitignore pattern characters, so only the named file is excluded', async () => {
+      await cloneOf(clone, 'ex2')
+      await git.excludeLocal(clone, ['a[1].txt', '#n', '!b'])
+      for (const f of ['a[1].txt', 'a1.txt', '#n', '!b']) await fs.writeFile(path.join(clone, f), 'x\n')
+      const status = (await run('git', ['status', '--porcelain', '-uall'], { cwd: clone })).stdout
+      expect(status).toContain('a1.txt')
+      expect(status).not.toContain('a[1].txt')
+      expect(status).not.toContain('#n')
+      expect(status).not.toContain('!b')
+    })
+
+    it('resolves paths against a base folder and quotes them as given', async () => {
+      await cloneOf(clone, 'ex3')
+      const sub = path.join(clone, 'pkg')
+      await expect(git.excludeLocal(clone, ['b.txt'], sub)).rejects.toThrow(/^b\.txt is tracked/)
+      await expect(git.excludeLocal(clone, ['../../x'], sub)).rejects.toThrow(/^\.\.\/\.\.\/x is outside the clone\.$/)
+      await git.excludeLocal(clone, ['go.work'], sub)
+      await fs.writeFile(path.join(sub, 'go.work'), 'use ../x\n')
+      expect(await git.isClean(clone)).toBe(true)
+    })
+
     it('finds a submodule by its URL, and reads the remote', async () => {
       await cloneOf(clone, 'sm')
       await fs.writeFile(path.join(clone, '.gitmodules'), '[submodule "lib"]\n\tpath = vendor/lib\n\turl = git@github.com:org/lib.git\n')

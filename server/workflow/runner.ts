@@ -1507,7 +1507,7 @@ export class WorkflowRunner {
     if (!clone || !live || (live.kind !== 'implementer' && live.kind !== 'fixer') || live.sessionId !== sessionId) return { ok: false, error: NOT_LIVE }
     try {
       // The agent's relative paths mean its own folder, which is below the clone's root when the project is a subfolder.
-      await this.git.excludeLocal(clone.path, paths.map((p) => path.resolve(clone.sessionCwd, p)))
+      await this.git.excludeLocal(clone.path, paths, clone.sessionCwd)
     } catch (err) {
       return { ok: false, error: errorText(err) }
     }

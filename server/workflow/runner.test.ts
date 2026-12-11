@@ -1444,8 +1444,8 @@ describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, (
 
   it('register_link refuses tracked files, outside paths and sessions that are not live', async () => {
     await toImplementer()
-    expect(await tool('s3', 'register_link', { paths: ['readme.txt'] })).toMatchObject({ ok: false, error: expect.stringContaining('tracked') })
-    expect(await tool('s3', 'register_link', { paths: ['../x'] })).toMatchObject({ ok: false, error: expect.stringContaining('outside the clone') })
+    expect(await tool('s3', 'register_link', { paths: ['readme.txt'] })).toMatchObject({ ok: false, error: expect.stringMatching(/^readme\.txt is tracked/) })
+    expect(await tool('s3', 'register_link', { paths: ['../x'] })).toMatchObject({ ok: false, error: '../x is outside the clone.' })
     expect(await tool('s2', 'register_link', { paths: ['go.work'] })).toMatchObject({ ok: false })
   })
 
