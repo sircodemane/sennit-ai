@@ -105,6 +105,15 @@ describe('sameRepo', () => {
     expect(normalizeRemote('https://GitHub.com/Org/Lib/')).toBe('github.com/Org/Lib')
     expect(normalizeRemote('ssh://git@github.com/Org/Lib.git')).toBe('github.com/Org/Lib')
   })
+  it('treats Windows drive paths as paths, not scp-like hosts', () => {
+    expect(normalizeRemote('D:\\a\\b')).toBe('d:/a/b')
+    expect(normalizeRemote('D:/a/b')).toBe('d:/a/b')
+    expect(normalizeRemote('d:/a/b.git')).toBe('d:/a/b')
+  })
+  it('drops a port after a URL scheme', () => {
+    expect(normalizeRemote('ssh://git@host:22/x/y.git')).toBe(normalizeRemote('git@host:x/y.git'))
+    expect(normalizeRemote('https://Host:8443/x/y')).toBe('host/x/y')
+  })
 })
 
 describe('placeRequested', () => {

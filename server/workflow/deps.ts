@@ -154,8 +154,12 @@ export function placeRequested(
 /** A git remote as `host/path`: no scheme, user or `.git`, host lower-cased; `git@host:a/b` equals `https://host/a/b`. */
 export function normalizeRemote(url: string): string {
   let rest = url.trim()
+  if (/^[a-z]:[\\/]/i.test(rest)) {
+    // A Windows drive path, not scp-like `host:path`: one case, forward slashes.
+    return rest.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  }
   const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(rest)
-  if (scheme) rest = rest.slice(scheme[0].length)
+  if (scheme) rest = rest.slice(scheme[0].length).replace(/^([^@/]*@)?([^:/]*):\d+(?=\/|$)/, '$1$2') // drop a `:port`
   else rest = rest.replace(/^([^@/]*@)?([^:/]+):(?!\/\/)/, '$1$2/') // scp-like `user@host:path`
   rest = rest.replace(/^[^@/]*@/, '').replace(/\/+$/, '').replace(/\.git$/, '').replace(/\/+$/, '')
   const slash = rest.indexOf('/')
