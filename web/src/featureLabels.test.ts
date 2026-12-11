@@ -173,6 +173,10 @@ describe('featureCards', () => {
     expect(cards.map((x) => x.attention.askId ?? x.attention.kind)).toEqual(['task_review', 'a3', 'a1', 'a2', 'push'])
     expect(cards.map((x) => x.feature.id)).toEqual(['a', 'c', 'a', 'a', 'b'])
   })
+  it('keeps a start_ready card next to the feature\'s asks', () => {
+    const f = featureView({ id: 'x', tasks: [task({ status: 'blocked', ready: true })], asks: [ask('a1', '2026-01-02T00:00:00Z')] })
+    expect(featureCards({ x: f }).map((c) => c.attention.askId ?? c.attention.kind)).toEqual(['a1', 'start_ready'])
+  })
   it('puts start_ready between asks and push, after needs-you', () => {
     const ready = featureView({ id: 'r', tasks: [task({ status: 'blocked', ready: true })] })
     const stuck = featureView({ id: 's', updatedAt: '2027-01-01T00:00:00Z', tasks: [task({ status: 'needs_you' })] })

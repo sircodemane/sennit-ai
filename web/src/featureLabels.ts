@@ -84,8 +84,8 @@ const CARD_RANK: Record<Attention['kind'], number> = { needs_you: 0, plan_review
 export function featureCards(features: Record<string, FeatureView>): InboxCard[] {
   const cards: { card: InboxCard; at: number }[] = []
   for (const feature of Object.values(features)) {
-    const attention = featureAttention(feature)
-    if (attention && attention.kind !== 'ask') cards.push({ card: { feature, attention }, at: Date.parse(feature.updatedAt) })
+    const attention = featureAttention({ ...feature, asks: [] })
+    if (attention) cards.push({ card: { feature, attention }, at: Date.parse(feature.updatedAt) })
     for (const ask of feature.asks ?? []) cards.push({ card: { feature, attention: { kind: 'ask', askId: ask.id } }, at: Date.parse(ask.at) })
   }
   return cards.sort((a, b) => CARD_RANK[a.card.attention.kind] - CARD_RANK[b.card.attention.kind] || a.at - b.at).map((c) => c.card)
