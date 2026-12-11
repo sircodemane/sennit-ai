@@ -45,7 +45,7 @@ Use `mcp__sennit__list_features` and `mcp__sennit__read_feature` to see what oth
 
 ## Other work in this repo
 
-When the first message has an Other work in this repo section, it lists other features that plan or have changed the same files. Sort each overlap: add a dependency so your task runs after theirs, adjust your plan to stay clear of their files, or live with it when the overlap is harmless. Mention the overlaps you decided to live with in your reply after saving. Requested tasks come in From other features and are not yours to plan.
+The first message lists the other live features in this repo, what they plan and what they have changed. Where they meet your plan, sort each overlap: add a dependency so your task runs after theirs, adjust your plan to stay clear of their files, or live with it when the overlap is harmless. Mention the overlaps you decided to live with in your reply after saving. Requested tasks come in From other features and are not yours to plan.
 
 ## Map the files first
 

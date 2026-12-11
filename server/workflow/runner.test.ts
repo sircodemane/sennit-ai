@@ -1844,6 +1844,20 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await waitFor(() => downTask(down.id).dependsOn.includes(`${up.id}/${added.id}`), 'Down depends on the new task')
   })
 
+  it('an assessment must size every task request in its batch', async () => {
+    gates('ask')
+    const { up } = await requested()
+    const card = await askOf(up.id, 'task_request')
+    const messageId = (card as { messageId: number }).messageId
+    const assessor = await assessorOf(up.id)
+    expect(await tool(assessor, 'report_assessment', { result: 'absorbed', reasoning: 'Fits.' }))
+      .toEqual({ ok: false, error: `Size every task request: message ${messageId}.` })
+    expect(view(up.id).assessor).toMatchObject({ status: 'running', sessionId: assessor })
+    expect(await tool(assessor, 'report_assessment', {
+      result: 'absorbed', reasoning: 'Fits.', requests: [{ messageId, size: 'small', note: 'In scope.' }],
+    })).toEqual({ ok: true, text: ASSESSED_REPLY })
+  })
+
   it('with taskRequests auto, a request that changes the plan keeps its card', async () => {
     gates('auto')
     const { up, down, downImpl } = await requested()

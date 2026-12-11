@@ -136,7 +136,7 @@ const TOOLS: Record<string, SennitTool> = {
   request_task: {
     name: 'request_task',
     description:
-      'Ask another feature for a task it never planned that your work needs. Name the feature (featureId, from your first message or list_features) ' +
+      'Ask another feature for a task it never planned that your work needs. Name the feature (featureId, from your first message, or list_features where you have it) ' +
       'or, when no feature covers it, the project (projectId). The person decides; your task waits until the requested task is approved.',
     inputSchema: {
       type: 'object',

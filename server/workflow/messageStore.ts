@@ -49,7 +49,7 @@ export class MessageStore {
     this.db
       .prepare(
         `UPDATE message_recipients SET delivered_session = ?, delivered_task = ?, delivered_at = ?
-         WHERE feature_id = ? AND message_id IN (${placeholders(ids.length)})`,
+         WHERE feature_id = ? AND message_id IN (${placeholders(ids.length)}) AND delivered_at IS NULL`,
       )
       .run(o.sessionId, o.taskId ?? null, o.at, featureId, ...ids)
   }
@@ -67,7 +67,7 @@ export class MessageStore {
     this.db
       .prepare(
         `UPDATE message_recipients SET assess = 'assessing', assessment = ?
-         WHERE feature_id = ? AND message_id IN (${placeholders(ids.length)})`,
+         WHERE feature_id = ? AND message_id IN (${placeholders(ids.length)}) AND assess = 'pending'`,
       )
       .run(assessmentId, featureId, ...ids)
   }

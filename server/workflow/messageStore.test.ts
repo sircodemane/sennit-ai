@@ -64,3 +64,22 @@ it("a feature's recipient rows go with it; the message stays for others", () => 
   db.prepare('DELETE FROM features WHERE id = ?').run('A')
   expect(store.get([m.id])).toEqual([m])
 })
+
+it('a delivered message keeps its first delivery', () => {
+  const m = store.add(msg, [{ featureId: 'B', assess: 'none' }])
+  store.markDelivered('B', [m.id], { sessionId: 's1', taskId: 't1', at: 'T1' })
+  store.markDelivered('B', [m.id], { sessionId: 's2', taskId: 't2', at: 'T2' })
+  expect(store.deliveredTo('B', 't1')).toEqual([m])
+  expect(store.deliveredTo('B', 't2')).toEqual([])
+})
+
+it('claim takes only pending messages', () => {
+  const m = store.add(msg, [{ featureId: 'B', assess: 'pending' }])
+  const quiet = store.add(msg, [{ featureId: 'B', assess: 'none' }])
+  store.claim('B', [m.id], 'as1')
+  store.finish('B', 'as1')
+  // A done message, or one never to assess, is not claimed again: releasing would make it pending.
+  store.claim('B', [m.id, quiet.id], 'as2')
+  store.release('B')
+  expect(store.toAssess('B')).toEqual([])
+})

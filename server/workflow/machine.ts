@@ -962,7 +962,7 @@ function onAssessmentReported(st: Step, e: Extract<MachineEvent, { type: 'assess
     changed = applyTasks(st, e.tasks, e.seq)
     recordCalls(st, report.calls, a.messageIds, sessionId)
     tellLive(st, report.tellRunning)
-  } else if (report.calls.length > 0 || report.taskEdits.length > 0) {
+  } else if (report.calls.length > 0 || report.taskEdits.length > 0 || report.tellRunning !== undefined) {
     addAsk(st, {
       id: randomUUID(), at, kind: 'apply_calls', messageIds: a.messageIds, sessionId, calls: report.calls, edits: report.taskEdits,
       ...(report.tellRunning !== undefined ? { tellRunning: report.tellRunning } : {}),

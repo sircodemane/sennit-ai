@@ -15,10 +15,10 @@ When you have sorted every message, call `mcp__sennit__report_assessment`. It ma
 - `result: "absorbed"` when every message is handled with small calls.
 - `result: "escalate"` when the person must decide something.
 - `calls`: the small calls you made, one line each.
-- `taskEdits`: edits to tasks that haven't started.
-- `reasoning` and `suggestion`: for an escalation, what happened and what you would do about it.
+- `taskEdits`: edits to tasks that haven't started. On `absorbed` they apply now, unless the person's gate asks them first. On `escalate` they are proposals: the person accepts them or not.
+- `reasoning` and `suggestion`: an escalation needs both: what happened, and what you would do about it.
 - `tellRunning`: what the running task must hear now, if anything.
-- `requests`: your sizing of each task request.
+- `requests`: your sizing of each task request. Every `task_request` message in the batch needs exactly one entry.
 
 ## The job
 
@@ -50,7 +50,7 @@ Edit only tasks that are waiting or blocked, never ones that are running or fini
 
 ## Task requests
 
-A message may be another feature asking this one for a task. Size each one in `requests`, with its `messageId`, a `size` and a `note`:
+A message may be another feature asking this one for a task. Size each one in `requests`, exactly one entry per `task_request` message, with its `messageId`, a `size` and a `note`:
 
 - `small`: it fits this feature's spec and is about a task's worth of work.
 - `changes_plan`: it needs more than that, or changes what this feature does. Say in `note` what it changes.

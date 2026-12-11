@@ -619,6 +619,7 @@ export class WorkflowRunner {
    * other features but never waits on their queues. A failure is logged: the change itself is saved.
    */
   private async afterChange(e: Entry, before: { feature: Feature; tasks: Task[] }, trail: string[]): Promise<void> {
+    if (e.stopping || e.removed) return
     try {
       const id = e.feature.id
       const fullTrail = trailWith(trail, id)
@@ -1194,11 +1195,13 @@ export class WorkflowRunner {
         return { ok: false, error: `Message ${r.messageId} is not a task request in this batch.` }
       }
     }
+    const unsized = batch.find((m) => m.body.kind === 'task_request' && !report.requests.some((r) => r.messageId === m.id))
+    if (unsized) return { ok: false, error: `Size every task request: message ${unsized.id}.` }
     let edited: { tasks: Task[]; seq: number } | undefined
     if (report.taskEdits.length > 0) {
       const r = this.patched(e, report.taskEdits)
       if (!r.ok) return { ok: false, error: `Sennit could not apply these edits:\n- ${r.errors.join('\n- ')}` }
-      edited = r
+      edited = { tasks: r.tasks, seq: r.seq }
     }
     const senders = [...new Set(batch.map((m) => m.from.title))]
     const r = await this.apply(e, { type: 'assessment_reported', sessionId, report, senders, ...edited }, { trail: trailOf(batch) })

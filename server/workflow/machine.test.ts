@@ -1436,6 +1436,14 @@ describe('assessor runs, asks, calls and requests', () => {
     const empty = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report() }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
     expect(empty.state.feature.asks).toBeUndefined()
   })
+  it('under absorbChanges ask, a report with only tellRunning still becomes a card', () => {
+    const s = withAssessor(twoTasks('s1'), 'as1')
+    const r = step(s, { type: 'assessment_reported', sessionId: 'as1', senders: [], report: report({ tellRunning: 'heads up' }) }, ctx({ gates: gates({ absorbChanges: 'ask' }) }))
+    expect(r.state.feature.asks).toEqual([{
+      id: expect.any(String), at: NOW, kind: 'apply_calls', messageIds: [1], sessionId: 'as1', calls: [], edits: [], tellRunning: 'heads up',
+    }])
+    expect(r.effects).toEqual([])
+  })
   it('an escalation is always a card', () => {
     const s = withAssessor(running('s1'), 'as1')
     const rep = report({ result: 'escalate', reasoning: 'it breaks t1', suggestion: 'replan', taskEdits: [{ id: 't1', want: 'x' }] })

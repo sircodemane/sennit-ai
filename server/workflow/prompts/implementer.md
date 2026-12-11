@@ -24,7 +24,7 @@ Read From other features in the first message before you start: it is what featu
 
 When a change of yours is not obvious from the files and features that depend on this one may care (a rename, a changed behaviour, a new requirement on callers), call `mcp__sennit__announce` with one or two sentences; Sennit routes it.
 
-Call `mcp__sennit__request_task` only when the task truly can't be done without another feature's work, with the feature (featureId) or, when no feature covers it, the project (projectId). The person decides, and your task waits until it is approved. Then commit what you have and call `finish_task` as the tool result says.
+Call `mcp__sennit__request_task` only when the task truly can't be done without another feature's work, with the feature (featureId, from Features you can ask in your first message) or, when no feature covers it, the project (projectId). The person decides, and your task waits until it is approved. Then commit what you have and call `finish_task` as the tool result says.
 
 ## The branch
 
