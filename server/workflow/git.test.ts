@@ -474,6 +474,14 @@ describe('git', () => {
       expect(await git.isClean(clone2)).toBe(true)
     })
 
+    it('tells whether one commit is an ancestor of another', async () => {
+      const base = await git.head(repo)
+      const next = await commitIn(repo, 'anc.txt', 'x\n')
+      expect(await git.isAncestor(repo, base, next)).toBe(true)
+      expect(await git.isAncestor(repo, next, next)).toBe(true)
+      expect(await git.isAncestor(repo, next, base)).toBe(false)
+    })
+
     it('finds a committed local path in either slash style', async () => {
       const base = await git.head(repo)
       await commitIn(repo, 'go.work', 'use C:\\Users\\x\\.sennit\\snapshots\\f\\abc\n')

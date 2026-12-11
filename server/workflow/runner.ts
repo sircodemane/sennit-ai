@@ -115,6 +115,11 @@ export class WorkflowRunner {
    */
   private readonly interrupted = new Set<string>()
   private closing = false
+  /**
+   * Snapshot folders a link or the clean-up is using: how many hold each, and the chain their work on it runs on, one
+   * at a time. The clean-up leaves a held folder alone; a link holds its folder until its result is applied.
+   */
+  private readonly snapshotHolds = new Map<string, { users: number; chain: Promise<unknown> }>()
 
   private constructor(deps: RunnerDeps) {
     this.deps = deps
@@ -494,20 +499,27 @@ export class WorkflowRunner {
     }
   }
 
-  /** Deletes folders under `<home>/snapshots/` that no task's link names. Errors are logged, never thrown. */
+  /**
+   * Deletes folders under `<home>/snapshots/` that no task's link names and no running link holds. Each is checked
+   * and removed on the folder's own chain, so a link that starts meanwhile makes it again after. Errors are logged.
+   */
   private async removeUnusedSnapshots(): Promise<void> {
     const root = path.join(this.deps.home, 'snapshots')
-    const used: string[] = []
-    for (const e of this.features.values()) for (const t of e.tasks) for (const l of t.links ?? []) if (l.path) used.push(l.path)
+    const linked = (dir: string) => [...this.features.values()].some((e) => e.tasks.some((t) => t.links?.some((l) => l.path !== undefined && samePath(l.path, dir))))
     const list = (dir: string) => fs.readdir(dir, { withFileTypes: true }).then((d) => d.filter((x) => x.isDirectory()).map((x) => x.name), () => [] as string[])
     for (const featureDir of await list(root)) {
       for (const commit of await list(path.join(root, featureDir))) {
         const dir = path.join(root, featureDir, commit)
-        if (used.some((p) => samePath(p, dir))) continue
+        if (linked(dir) || this.snapshotHolds.has(path.resolve(dir))) continue // in use: never waited on
+        const hold = this.holdSnapshot(dir)
         try {
-          await this.git.removeSnapshot(dir)
+          await hold.run(async (users) => {
+            if (users === 1 && !linked(dir)) await this.git.removeSnapshot(dir)
+          })
         } catch (err) {
           console.error(`Sennit could not remove the unused snapshot ${dir}: ${errorText(err)}`)
+        } finally {
+          hold.release()
         }
       }
       await fs.rmdir(path.join(root, featureDir)).catch(() => {}) // only when it is empty
@@ -659,13 +671,42 @@ export class WorkflowRunner {
     return this.post(e, event, { landing: true })
   }
 
+  /** Holds a snapshot folder: `run` does work on it after earlier holders' work, given how many hold it then. */
+  private holdSnapshot(dir: string): { run<T>(work: (users: number) => Promise<T>): Promise<T>; release(): void } {
+    const key = path.resolve(dir)
+    let h = this.snapshotHolds.get(key)
+    if (!h) {
+      h = { users: 0, chain: Promise.resolve() }
+      this.snapshotHolds.set(key, h)
+    }
+    const held = h
+    held.users += 1
+    let released = false
+    return {
+      run: (work) => {
+        const p = held.chain.then(() => work(held.users))
+        held.chain = p.catch(() => {})
+        return p
+      },
+      release: () => {
+        if (released) return
+        released = true
+        held.users -= 1
+        if (held.users === 0 && this.snapshotHolds.get(key) === held) this.snapshotHolds.delete(key)
+      },
+    }
+  }
+
   /**
    * Brings the work of each task the task depends on in other features into this clone, at the upstream's approved
    * commit: merged onto this branch when both are one repo, else checked out read-only as a snapshot. Safe to run
-   * again after a restart: a merged commit is not merged twice and an existing snapshot is reused.
+   * again after a restart: a merged commit is not merged twice and an existing snapshot is reused. The approved commit
+   * is the upstream's push target when it contains the depended-on task's end commit, else that end commit.
+   * Snapshot folders stay held until the result is applied, so neither the clean-up nor another link disturbs them.
    */
   private async link(e: Entry, f: Feature, tasks: Task[], taskId: string): Promise<void> {
     let event: MachineEvent
+    const holds: ReturnType<WorkflowRunner['holdSnapshot']>[] = []
     try {
       const task = tasks.find((t) => t.id === taskId)
       if (!task) throw new Error(`Unknown task ${taskId}.`)
@@ -680,10 +721,12 @@ export class WorkflowRunner {
         const p = parseRef(ref)
         const up = p && this.features.get(p.featureId)
         if (!p || !up || up.removed) throw new Error(`Sennit no longer has the feature ${ref} names.`)
-        const commit = up.feature.push?.target ?? up.tasks.find((t) => t.id === p.taskId)?.endCommit
-        if (commit === undefined) throw new Error(`${up.feature.title} has no approved commit for ${ref}.`)
         const upClone = up.feature.clone
         if (!upClone) throw new Error(`${up.feature.title} has no clone.`)
+        const end = up.tasks.find((t) => t.id === p.taskId)?.endCommit
+        const target = up.feature.push?.target
+        const commit = target !== undefined && (end === undefined || await this.git.isAncestor(upClone.path, end, target)) ? target : end
+        if (commit === undefined) throw new Error(`${up.feature.title} has no approved commit for ${ref}.`)
         const upRoot = this.deps.projects.get(up.feature.projectId)?.gitRoot
         if (!upRoot) throw new Error(`Sennit can't find the project of ${up.feature.title}.`)
         const there = { gitRoot: upRoot, url: await this.git.remoteUrl(upRoot) }
@@ -698,7 +741,9 @@ export class WorkflowRunner {
           }
           links.push({ ...base, mode: 'stack' })
         } else {
-          const dir = await this.git.snapshot({ source: upClone.path, commit, dir: snapshotDir(this.deps.home, up.feature.id, commit) })
+          const hold = this.holdSnapshot(snapshotDir(this.deps.home, up.feature.id, commit))
+          holds.push(hold)
+          const dir = await hold.run(() => this.git.snapshot({ source: upClone.path, commit, dir: snapshotDir(this.deps.home, up.feature.id, commit) }))
           const submodule = there.url !== undefined ? await this.git.submodulePathFor(clone.path, there.url) : undefined
           links.push({ ...base, mode: 'snapshot', path: dir, ...(submodule !== undefined ? { submodule } : {}) })
         }
@@ -709,7 +754,11 @@ export class WorkflowRunner {
     } catch (err) {
       event = { type: 'upstream_linked', taskId, ok: false, reason: 'link_failed', detail: errorText(err) }
     }
-    return this.post(e, event, { landing: true })
+    try {
+      await this.post(e, event, { landing: true })
+    } finally {
+      for (const h of holds) h.release()
+    }
   }
 
   /**

@@ -1184,6 +1184,62 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(view(down.id, again).tasks[0].links![0]).toMatchObject({ mode: 'snapshot', commit: end })
   })
 
+  it('links the depended-on task\'s end commit when the push target does not contain it', async () => {
+    const { up, down } = await upAndDown('p2')
+    const upClone = up.clone!
+    await commitIn(upClone.sessionCwd, 'a.txt')
+    const end = await headOf(upClone.sessionCwd)
+    await runner.shutdown()
+    const { tasks, gates: _g, landing: _l, ...feature } = view(up.id)
+    tasks[0] = { ...tasks[0], status: 'approved', endCommit: end }
+    // A target that doesn't contain task 1's work (the clone's base): never trusted over the end commit.
+    await new FeatureStore(db).save({ ...feature, push: { target: upClone.baseCommit, pushed: upClone.baseCommit } }, tasks)
+    const again = await load()
+    await again.act(down.id, { type: 'resume' })
+    await liveOf(down.id, 'implementer', again)
+    expect(view(down.id, again).tasks[0].links![0]).toMatchObject({ mode: 'snapshot', commit: end })
+  })
+
+  it('two dependents on the same upstream task both get a whole snapshot', async () => {
+    offReview()
+    const { up, down, upImpl } = await upAndDown('p2')
+    const down2 = await plannedFeature('p2', 'Down two', [{ ...planned('d'), dependsOn: [`${up.id}/t1`] }])
+    await runner.act(down2.id, { type: 'start' })
+    await waitFor(() => view(down2.id).tasks[0].status === 'blocked', 'Down two blocked')
+    await finishTask(up.id, upImpl, 'a.txt')
+    await liveOf(down.id)
+    await liveOf(down2.id)
+    for (const id of [down.id, down2.id]) {
+      const p = view(id).tasks[0].links![0].path!
+      expect(await fs.readFile(path.join(p, 'a.txt'), 'utf8')).toMatch(/^a\.txt\r?\n$/)
+    }
+  })
+
+  it('clean-up never deletes a snapshot a link is still making', async () => {
+    offReview()
+    const made = gate()
+    const release = gate()
+    const ops: GitOps = {
+      ...git,
+      async snapshot(o) {
+        const dir = await git.snapshot(o)
+        made.open()
+        await release.promise
+        return dir
+      },
+    }
+    await runner.shutdown()
+    runner = await load(ops)
+    const { up, down, upImpl } = await upAndDown('p2')
+    const other = await runner.create('p1', 'Other', 'x')
+    await finishTask(up.id, upImpl, 'a.txt')
+    await made.promise
+    await runner.remove(other.id, { removeClone: true }) // runs the snapshot clean-up mid-link
+    release.open()
+    await liveOf(down.id)
+    expect(await exists(path.join(view(down.id).tasks[0].links![0].path!, 'a.txt'))).toBe(true)
+  })
+
   it('refuses a plan that names a feature without a saved plan, or a deadlock', async () => {
     const early = await runner.create('p1', 'Early', 'x')
     const down = await runner.create('p2', 'Down', 'x')

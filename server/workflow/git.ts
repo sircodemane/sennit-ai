@@ -64,6 +64,8 @@ export type GitOps = {
   /** Keeps untracked `paths` out of `git status` through the clone's own exclude file. */
   excludeLocal(clonePath: string, paths: string[]): Promise<void>
   changedFiles(dir: string, from: string, to: string): Promise<string[]>
+  /** `ancestor` is `descendant` or one of its ancestors. */
+  isAncestor(dir: string, ancestor: string, descendant: string): Promise<boolean>
 }
 
 type GitError = Error & { code?: number | string; stderr?: string }
@@ -353,11 +355,7 @@ export const git: GitOps = {
 
   async stackMerge({ clonePath, source, commit, message }) {
     await runGit(clonePath, ['fetch', '-q', source, commit], { timeout: CLONE_TIMEOUT_MS })
-    const merged = await runGit(clonePath, ['merge-base', '--is-ancestor', commit, 'HEAD']).then(() => true, (err) => {
-      if ((err as GitError).code === 1) return false
-      throw err
-    })
-    if (merged) return { ok: true }
+    if (await git.isAncestor(clonePath, commit, 'HEAD')) return { ok: true }
     try {
       await runGit(clonePath, ['merge', '--no-ff', '--no-edit', '-m', message, commit])
       return { ok: true }
@@ -417,6 +415,13 @@ export const git: GitOps = {
     await fs.mkdir(path.dirname(file), { recursive: true })
     const existing = await fs.readFile(file, 'utf8').catch(() => '')
     await fs.writeFile(file, `${existing}${existing === '' || existing.endsWith('\n') ? '' : '\n'}${add.join('\n')}\n`)
+  },
+
+  async isAncestor(dir, ancestor, descendant) {
+    return runGit(dir, ['merge-base', '--is-ancestor', ancestor, descendant]).then(() => true, (err) => {
+      if ((err as GitError).code === 1) return false
+      throw err
+    })
   },
 
   async changedFiles(dir, from, to) {
