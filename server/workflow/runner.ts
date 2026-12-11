@@ -1470,10 +1470,14 @@ export class WorkflowRunner {
 
   /**
    * A feature is gone: requests pending on it are declined (their tasks don't wait forever), and the cards it put on
-   * other features are withdrawn.
+   * other features are withdrawn, with their messages: no session or assessor is handed them any more.
    */
   private releaseRequests(removed: Entry): void {
     const id = removed.feature.id
+    for (const featureId of this.messages.retireRequestsFrom(id, this.now())) {
+      const o = this.features.get(featureId)
+      if (o && !o.removed) this.deps.broadcast({ type: 'feature.updated', feature: this.view(o) })
+    }
     for (const o of this.features.values()) {
       if (o.removed || o === removed) continue
       for (const t of o.tasks) {

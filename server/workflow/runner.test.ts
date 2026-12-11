@@ -2087,6 +2087,19 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
   })
 
+  it("deleting the requester takes its request out of the target's inbound and its next session", async () => {
+    gates('ask')
+    const { up, down } = await requested({ startUp: false })
+    await askOf(up.id, 'task_request')
+    expect(view(up.id).inbound.map((m) => m.body.kind)).toContain('task_request')
+    await runner.remove(down.id, { removeClone: true })
+    await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
+    expect(view(up.id).inbound.filter((m) => m.body.kind === 'task_request')).toEqual([])
+    await runner.act(up.id, { type: 'start' })
+    await liveOf(up.id)
+    expect(createdFor(up.id, 'implementer')[0].prompt).not.toContain('Down needs the option.')
+  })
+
   it('a request naming a project starts a new feature on Accept', async () => {
     gates('ask')
     const down = await plannedFeature('p2', 'Down', [planned('c')])
