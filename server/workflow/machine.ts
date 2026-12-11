@@ -1,13 +1,21 @@
 import type { ToolResult } from '../claude/connection.ts'
-import { pushPending, ROLE_OF } from '../../shared/workflow.ts'
+import { isExternalRef, pushPending, ROLE_OF } from '../../shared/workflow.ts'
 import type {
   CloneInfo, Feature, FeatureAction, NeedsYou, NeedsYouReason, ReviewIssue, ReviewRecord, ReviewSummary, SessionKind, Task,
-  WorkflowGates, WorkflowRole,
+  TaskLink, WorkflowGates, WorkflowRole,
 } from '../../shared/workflow.ts'
+import type { DepState } from './deps.ts'
 
 export type MachineState = { feature: Feature; tasks: Task[] }
-/** Read by the runner just before the event is applied. `head` and `clean` are set once the feature has a clone. */
-export type Ctx = { now: string; gates: WorkflowGates; head?: string; clean?: boolean }
+/**
+ * Read by the runner just before the event is applied. `head` and `clean` are set once the feature has a clone.
+ * `deps`: the state of each external dependency, by ref. `dependents`: one line per task in another feature that
+ * depends on this one. `leak`: a local path into Sennit's folders found in the live task's commits (task_finished only).
+ */
+export type Ctx = {
+  now: string; gates: WorkflowGates; head?: string; clean?: boolean
+  deps?: Record<string, DepState>; dependents?: string[]; leak?: string
+}
 export type MachineAction = Exclude<FeatureAction, { type: 'set_tasks' }>
 export type MachineEvent =
   | { type: 'action'; action: MachineAction }
@@ -24,6 +32,9 @@ export type MachineEvent =
   | { type: 'prepare_failed'; error: string }
   | { type: 'restarted' }
   | { type: 'gates_changed' } // the person saved settings: a push waiting on the gate may go now
+  | { type: 'dependencies_changed' } // an upstream task in another feature changed: a blocked task may go now
+  | { type: 'upstream_linked'; taskId: string; ok: true; links: TaskLink[] }
+  | { type: 'upstream_linked'; taskId: string; ok: false; reason: 'stack_conflict' | 'link_failed'; detail: string }
 export type Effect =
   /** `review`: the review a fixer answers, carried here so the runner never reads it back before it is written. */
   | { kind: 'start_session'; session: SessionKind; taskId?: string; review?: ReviewRecord }
@@ -33,6 +44,7 @@ export type Effect =
   | { kind: 'run_setup' }
   | { kind: 'write_review'; taskId: string; review: ReviewRecord }
   | { kind: 'push' } // push feature.push.target to the checkout, whatever it is when the push runs
+  | { kind: 'link'; taskId: string } // bring the task's upstream work into the clone, then answer with upstream_linked
 /** `error`: the action is refused (nothing changed). `reply`: what a tool call returns to Claude. */
 export type StepResult = { state: MachineState; effects: Effect[]; reply?: ToolResult; error?: string }
 
@@ -46,6 +58,9 @@ export const DIRTY = 'Sennit found uncommitted changes in the working tree. Comm
 export const HANDED_TO_PERSON = 'Sennit has asked the person to look at this. Stop here.'
 export const FINISHED_REPLY = 'Thanks. Sennit has your summary and takes it from here. Stop here.'
 export const REVIEW_REPLY = 'Review recorded. Stop here.'
+export const LINK_LEAK = (path: string): string =>
+  `Your commits contain a local path into Sennit's folders (${path}). Take it out of the commits (amend or add a commit that removes it), keep the link only in files registered with mcp__sennit__register_link, then call mcp__sennit__finish_task again.`
+export const REPLAN_DEPENDENTS = (lines: string[]): string => `${lines.join('; ')}. Confirm to replace the tasks.`
 const SETUP_TAIL_LINES = 20
 
 const TOOL_OF: Record<WorkflowRole, string> = {
@@ -89,6 +104,8 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'prepare_failed': return onPrepareFailed(st, e.error)
     case 'restarted': return onRestarted(st)
     case 'gates_changed': return pushIfWaiting(st)
+    case 'dependencies_changed': return recheck(st, ['blocked'])
+    case 'upstream_linked': return e.ok ? onLinked(st, e.taskId, e.links) : onLinkFailed(st, e.taskId, e.reason, e.detail)
   }
 }
 
@@ -107,6 +124,8 @@ function onAction(st: Step, a: MachineAction): string | undefined {
     case 'request_changes': return requestChanges(st, a.taskId, a.note)
     case 'skip': return skip(st, a.taskId)
     case 'push': return pushAction(st)
+    case 'start_task': return startTask(st, a.taskId)
+    case 'remove_dependency': return removeDependency(st, a.taskId, a.ref)
   }
 }
 
@@ -155,9 +174,27 @@ function liveTask(st: Step): Task | undefined {
   return id === undefined ? undefined : st.s.tasks.find((t) => t.id === id)
 }
 
-/** Starts the first waiting task's implementer, or finishes the feature. */
+const byOrder = (tasks: Task[]): Task[] => [...tasks].sort((a, b) => a.order - b.order)
+
+/** The first task by order that is neither approved nor skipped. */
+const firstOpen = (st: Step): Task | undefined => byOrder(st.s.tasks).find((t) => t.status !== 'approved' && t.status !== 'skipped')
+
+/** The combined state of the task's dependencies in other features; undefined when it has none. A ref missing from `ctx.deps` waits. */
+function externalState(st: Step, t: Task): DepState | undefined {
+  const refs = t.dependsOn.filter(isExternalRef)
+  if (refs.length === 0) return undefined
+  const states = refs.map((ref): DepState => st.ctx.deps?.[ref] ?? { state: 'waiting' })
+  const lost = states.flatMap((d) => (d.state === 'lost' ? [d.detail] : []))
+  if (lost.length > 0) return { state: 'lost', detail: lost.join('; ') }
+  return states.some((d) => d.state === 'waiting') ? { state: 'waiting' } : { state: 'met' }
+}
+
+/**
+ * Starts the first waiting (or blocked) task, or finishes the feature. A task with dependencies in other features
+ * is blocked until they are met, then linked before its implementer starts.
+ */
 function next(st: Step): void {
-  const t = [...st.s.tasks].sort((a, b) => a.order - b.order).find((x) => x.status === 'waiting')
+  const t = byOrder(st.s.tasks).find((x) => x.status === 'waiting' || x.status === 'blocked')
   if (!t) {
     st.s.feature.phase = 'done'
     movePushTarget(st, st.ctx.head)
@@ -165,9 +202,48 @@ function next(st: Step): void {
     st.s.feature.paused = undefined // nothing left to resume
     return
   }
+  const ext = externalState(st, t)
+  if (ext?.state === 'lost') {
+    t.status = 'needs_you' // no live session: `needYou` would look at the live task
+    t.ready = undefined
+    t.needsYou = { reason: 'dependency_lost', detail: ext.detail, retry: 'link' }
+    return
+  }
+  if (ext?.state === 'waiting') {
+    t.status = 'blocked'
+    t.ready = undefined
+    return
+  }
+  if (ext?.state === 'met') {
+    if (t.status === 'blocked' && st.ctx.gates.dependencyStart === 'ask') {
+      t.ready = true
+      return
+    }
+    return link(st, t)
+  }
   t.status = 'implementing'
+  t.ready = undefined
   if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head
   begin(st, 'implementer', t.id)
+}
+
+/** Asks the runner to bring the task's upstream work into the clone; `upstream_linked` answers. */
+function link(st: Step, t: Task): void {
+  t.status = 'implementing'
+  t.ready = undefined
+  st.s.feature.linking = t.id
+  st.effects.push({ kind: 'link', taskId: t.id })
+}
+
+/**
+ * Runs `next` when the feature is running with nothing in flight (not paused, no live session, no link) and the
+ * first open task has one of `statuses`.
+ */
+function recheck(st: Step, statuses: Task['status'][]): undefined {
+  const f = st.s.feature
+  if (f.phase !== 'running' || f.paused || f.live || f.linking !== undefined) return
+  const t = firstOpen(st)
+  if (t && statuses.includes(t.status)) next(st)
 }
 
 /** What follows a task's committed work, by the task review gate. */
@@ -309,6 +385,19 @@ function onTaskFinished(st: Step, sessionId: string, summary: string): undefined
   const live = st.s.feature.live!
   accept(st)
   t.summary = summary
+  const leak = st.ctx.leak
+  if (leak !== undefined) {
+    if (!live.followUpSent) {
+      live.followUpSent = true
+      live.toolCalled = false // the session carries on
+      t.status = WORKING[live.kind as TaskKind]
+      st.reply = { ok: false, error: LINK_LEAK(leak) }
+    } else {
+      needYou(st, 'local_link_committed', leak, live.kind)
+      st.reply = { ok: true, text: HANDED_TO_PERSON }
+    }
+    return
+  }
   const committed = st.ctx.head !== live.startHead
   if (committed && st.ctx.clean) {
     st.reply = { ok: true, text: FINISHED_REPLY }
@@ -348,6 +437,27 @@ function onReviewReported(st: Step, sessionId: string, result: 'clean' | 'issues
   const gate = st.ctx.gates.taskReview
   if (gate === 'agent_then_human' || gate === 'human') toYourReview(st, t)
   else approveTask(st, t)
+}
+
+// ---- link events ----
+
+function onLinked(st: Step, taskId: string, links: TaskLink[]): undefined {
+  const f = st.s.feature
+  const t = st.s.tasks.find((x) => x.id === taskId)
+  if (f.linking !== taskId || !t) return // a stale result
+  f.linking = undefined
+  t.links = structuredClone(links)
+  if (t.startCommit === undefined && st.ctx.head !== undefined) t.startCommit = st.ctx.head // after a stacked merge
+  begin(st, 'implementer', t.id)
+}
+
+function onLinkFailed(st: Step, taskId: string, reason: 'stack_conflict' | 'link_failed', detail: string): undefined {
+  const f = st.s.feature
+  const t = st.s.tasks.find((x) => x.id === taskId)
+  if (f.linking !== taskId || !t) return // a stale result
+  f.linking = undefined
+  t.status = 'needs_you'
+  t.needsYou = { reason, detail, retry: 'link' }
 }
 
 // ---- session events ----
@@ -447,6 +557,17 @@ function onRestarted(st: Step): undefined {
     return
   }
   pushIfWaiting(st)
+  if (f.phase === 'running' && !f.live) {
+    // Nothing to message: a blocked task, or a link that was in flight, waits for Resume to re-check.
+    const linking = f.linking !== undefined ? st.s.tasks.find((t) => t.id === f.linking) : undefined
+    if (f.linking !== undefined) {
+      f.linking = undefined
+      if (linking) linking.status = 'waiting'
+    }
+    const t = firstOpen(st)
+    if (!f.paused && (linking || t?.status === 'blocked')) f.paused = { resume: { kind: 'none' } }
+    return
+  }
   if (f.phase === 'planning' || f.phase === 'running') {
     const live = f.live
     if (f.paused || !live) return
@@ -475,6 +596,7 @@ function planIt(st: Step): string | undefined {
 function replan(st: Step, confirmReplace: boolean): string | undefined {
   const f = st.s.feature
   if (f.phase !== 'planning' && f.phase !== 'plan_review') return wrongPhase(st, 'replan')
+  if (st.ctx.dependents?.length && !confirmReplace) return REPLAN_DEPENDENTS(st.ctx.dependents)
   if (st.s.tasks.length > 0 && f.tasksEdited && !confirmReplace) return "You've edited the tasks. Confirm to replace them."
   interruptPlanner(st)
   f.blocked = undefined
@@ -528,6 +650,8 @@ function resume(st: Step): string | undefined {
     if (f.live?.sessionId === r.sessionId) f.live.toolCalled = false
   } else if (r.kind === 'start') {
     begin(st, r.session, r.taskId)
+  } else {
+    recheck(st, ['blocked', 'waiting']) // a blocked feature, or a link lost at a restart
   }
 }
 
@@ -580,13 +704,13 @@ function nudge(st: Step): string | undefined {
 /** A legacy feature whose work is in a worktree Sennit no longer runs: nothing here can carry it on. */
 const startedInWorktree = (st: Step): boolean => st.s.feature.blocked?.reason === 'started_in_worktree'
 
-/** The task `taskId` when the feature is running and the task's status is one of `statuses`; otherwise the refusal text. */
-function taskIn(st: Step, action: MachineAction['type'], taskId: string, statuses: Task['status'][]): Task | string {
+/** The task `taskId` when the feature is running and the task's status is one of `statuses` (or any); otherwise the refusal text. */
+function taskIn(st: Step, action: MachineAction['type'], taskId: string, statuses: Task['status'][] | 'any'): Task | string {
   if (startedInWorktree(st)) return WORKTREE_DETAIL
   if (st.s.feature.phase !== 'running') return wrongPhase(st, action)
   const t = st.s.tasks.find((x) => x.id === taskId)
   if (!t) return `Unknown task ${taskId}.`
-  if (!statuses.includes(t.status)) return `Task ${taskId} is ${t.status}; that isn't possible now.`
+  if (statuses !== 'any' && !statuses.includes(t.status)) return `Task ${taskId} is ${t.status}; that isn't possible now.`
   return t
 }
 
@@ -627,6 +751,12 @@ function retryTask(st: Step, taskId: string): string | undefined {
   const t = taskIn(st, 'retry', taskId, ['needs_you'])
   if (typeof t === 'string') return t
   const kind = t.needsYou?.retry
+  if (kind === 'link') {
+    t.status = 'waiting'
+    t.needsYou = undefined
+    next(st)
+    return
+  }
   if (kind !== 'implementer' && kind !== 'fixer' && kind !== 'reviewer') return `Task ${taskId} is ${t.status}; that isn't possible now.`
   interruptTask(st, t.id)
   t.needsYou = undefined
@@ -637,4 +767,24 @@ function retryTask(st: Step, taskId: string): string | undefined {
     t.status = WORKING[kind]
     begin(st, kind, t.id)
   }
+}
+
+function startTask(st: Step, taskId: string): string | undefined {
+  const t = taskIn(st, 'start_task', taskId, 'any')
+  if (typeof t === 'string') return t
+  if (t.status !== 'blocked' || !t.ready) return `Task ${taskId} isn't ready to start.`
+  link(st, t)
+}
+
+function removeDependency(st: Step, taskId: string, ref: string): string | undefined {
+  const t = taskIn(st, 'remove_dependency', taskId, ['blocked', 'needs_you'])
+  if (typeof t === 'string') return t
+  if (t.status === 'needs_you' && t.needsYou?.reason !== 'dependency_lost') return `Task ${taskId} is ${t.status}; that isn't possible now.`
+  if (!t.dependsOn.includes(ref)) return `Task ${taskId} doesn't depend on ${ref}.`
+  t.dependsOn = t.dependsOn.filter((r) => r !== ref)
+  if (t.status === 'needs_you') {
+    t.status = 'waiting'
+    t.needsYou = undefined
+  }
+  recheck(st, ['blocked', 'waiting'])
 }
