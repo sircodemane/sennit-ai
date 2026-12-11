@@ -282,6 +282,38 @@ describe('fake claude', () => {
     });
   });
 
+  it('exits 3 when an mcp step gets an isError reply, unless the step allows it', async () => {
+    const call = { mcp: { method: 'tools/call', params: { name: 'finish_task', arguments: {} } } };
+    const answer = async (p: ReturnType<typeof run>, n: number, isError: boolean) => {
+      await p.until((f) => f.filter((x) => x.request?.subtype === 'mcp_message').length >= n);
+      const req = p.frames.filter((f) => f.request?.subtype === 'mcp_message')[n - 1];
+      const result = isError ? { isError: true, content: [{ type: 'text', text: 'no such task' }] } : { content: [{ type: 'text', text: 'ok' }] };
+      p.send({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: { mcp_response: { jsonrpc: '2.0', id: req.request.message.id, result } } } });
+    };
+    await withScenario([call], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await answer(p, 1, true);
+      expect(await p.exited).toBe(3);
+      expect(p.stderr()).toContain('no such task');
+    });
+    await withScenario([{ ...call, as: 'm' }, { await: 'm' }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await answer(p, 1, true);
+      expect(await p.exited).toBe(3);
+    });
+    await withScenario([{ ...call, allowError: true }, call, { emit: { type: 'system', subtype: 'after_calls' } }], async (file) => {
+      const p = run(fakeLaunch(file));
+      p.init();
+      await answer(p, 1, true);
+      await answer(p, 2, false);
+      await p.until((f) => f.some((x) => x.subtype === 'after_calls'));
+      p.child.stdin.end();
+      expect(await p.exited).toBe(0);
+    });
+  });
+
   it('exits 3 when a $ENV: value names an unset variable', async () => {
     await withScenario([{ emit: { type: 'system', subtype: 'x', value: '$ENV:FAKE_UNSET_FOR_TEST' } }], async (file) => {
       const p = run(fakeLaunch(file));

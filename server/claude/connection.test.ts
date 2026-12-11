@@ -788,7 +788,7 @@ describe('sennit tools', () => {
     tools: () => [{ name: 'save_note', description: 'Save a note', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }],
     call,
   })
-  const callStep = (name = 'save_note') => ({ mcp: { method: 'tools/call', params: { name, arguments: { text: 'hi' }, _meta: { 'claudecode/toolUseId': 'toolu_1' } } } })
+  const callStep = (name = 'save_note', allowError = false) => ({ mcp: { method: 'tools/call', params: { name, arguments: { text: 'hi' }, _meta: { 'claudecode/toolUseId': 'toolu_1' } } }, ...(allowError ? { allowError } : {}) })
 
   it('registers the server only when tools are given', async () => {
     const a = await start(await scenario([]), {})
@@ -817,10 +817,10 @@ describe('sennit tools', () => {
 
   it('turns a failed or throwing call into isError', async () => {
     const failing = vi.fn(async () => ({ ok: false, error: 'no tasks' }) as ToolResult)
-    const a = await start(await scenario([callStep()]), { tools: host(failing) })
+    const a = await start(await scenario([callStep('save_note', true)]), { tools: host(failing) })
     expect((await a.replyTo(1)).response.mcp_response.result).toEqual({ isError: true, content: [{ type: 'text', text: 'no tasks' }] })
     const throwing = vi.fn(async (): Promise<ToolResult> => { throw new Error('boom') })
-    const b = await start(await scenario([callStep()]), { tools: host(throwing) })
+    const b = await start(await scenario([callStep('save_note', true)]), { tools: host(throwing) })
     const r = (await b.replyTo(1)).response.mcp_response.result
     expect(r.isError).toBe(true)
     expect(r.content[0].text).toContain('boom')
@@ -838,7 +838,7 @@ describe('sennit tools', () => {
 
   it('answers isError when the host returns a malformed result, and keeps working', async () => {
     const bad = vi.fn(async () => undefined as unknown as ToolResult)
-    const s = await start(await scenario([callStep(), { mcp: { method: 'tools/list' } }]), { tools: host(bad) })
+    const s = await start(await scenario([callStep('save_note', true), { mcp: { method: 'tools/list' } }]), { tools: host(bad) })
     const r = (await s.replyTo(1)).response.mcp_response.result
     expect(r.isError).toBe(true)
     expect((await s.replyTo(2)).response.mcp_response.result.tools[0].name).toBe('save_note')

@@ -25,7 +25,8 @@
 //   { grandchild: { ms } }             spawn a detached, unref'd node process that sleeps `ms` (stdio ignored) and record
 //        { grandchildPid } in the transcript; it outlives the fake, to test that the host cleans up the tree
 //   { mcp: { method, params?, notification? }, server?, as? }   mcp_message control_request to MCP server `server`
-//        (default 'sennit') with an auto-numbered JSON-RPC id (none when `notification`); waits for the reply unless `as`
+//        (default 'sennit') with an auto-numbered JSON-RPC id (none when `notification`); waits for the reply unless `as`.
+//        A reply with `isError` fails the scenario (exit 3), here or at the `await` step, unless the step sets allowError: true
 //   { sh: command }                    run `command` in a shell (cmd.exe on Windows, sh on POSIX) in the fake's cwd,
 //        stdio ignored, and record { sh, ok } in the transcript; a failing command records ok: false and the steps carry on.
 //        Keep the quoting portable to both shells: double quotes outside, single quotes inside (e.g. node -e "...").
@@ -165,6 +166,14 @@ const sendRequest = (request, as) => {
   write({ type: 'control_request', request_id, request })
   return request_id
 }
+/** Request ids of mcp steps whose tool reply must not be an error (those without `allowError`). */
+const mcpChecked = new Set()
+/** Throws (a scenario error) when a checked mcp step's reply has `isError`. */
+const checkMcpReply = (id, frame) => {
+  if (!mcpChecked.has(id)) return
+  const result = frame?.response?.response?.mcp_response?.result
+  if (result?.isError) throw new Error(`mcp reply to ${id} is an error: ${JSON.stringify(result.content ?? result).slice(0, 500)}`)
+}
 const requestId = (name) => {
   const id = named.get(name)
   if (!id) throw new Error(`unknown request name "${name}"`)
@@ -202,7 +211,10 @@ async function runSteps() {
         : { subtype: 'can_use_tool', ...step.canUseTool }
       const id = sendRequest(request, step.as)
       if (!step.as) await waitResponse(id)
-    } else if (step.await !== undefined) await waitResponse(requestId(step.await))
+    } else if (step.await !== undefined) {
+      const id = requestId(step.await)
+      checkMcpReply(id, await waitResponse(id))
+    }
     else if (step.lifecycle) {
       if (!lastUserUuid) throw new Error('lifecycle step before any user frame with a uuid')
       emit({ type: 'command_lifecycle', command_uuid: lastUserUuid, state: step.lifecycle })
@@ -211,7 +223,8 @@ async function runSteps() {
     else if (step.mcp) {
       const message = { jsonrpc: '2.0', ...(step.mcp.notification ? {} : { id: rpcN++ }), method: step.mcp.method, ...(step.mcp.params ? { params: step.mcp.params } : {}) }
       const id = sendRequest({ subtype: 'mcp_message', server_name: step.server ?? 'sennit', message }, step.as)
-      if (!step.as) await waitResponse(id)
+      if (!step.allowError) mcpChecked.add(id)
+      if (!step.as) checkMcpReply(id, await waitResponse(id))
     } else if (step.grandchild) {
       const g = spawn(process.execPath, ['-e', `setTimeout(()=>{}, ${Number(step.grandchild.ms)})`], { detached: process.platform === 'win32', stdio: 'ignore' }) // win32: leave libuv's job; POSIX: stay in Claude's process group so killTree(-pid) reaches it
       g.unref()
