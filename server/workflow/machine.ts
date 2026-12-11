@@ -1057,7 +1057,7 @@ function findRequest(st: Step, requestId: string): { t: Task; r: PendingRequest 
 
 function onRequestAccepted(st: Step, requestId: string, ref: string): undefined {
   const found = findRequest(st, requestId)
-  if (!found) return // stale
+  if (!found || found.r.state !== 'pending') return // stale, or already declined
   const { t } = found
   const rest = t.requested!.filter((x) => x.id !== requestId)
   t.requested = rest.length > 0 ? rest : undefined

@@ -1559,6 +1559,13 @@ describe('assessor runs, asks, calls and requests', () => {
     const s = running('s1')
     expect(step(s, { type: 'request_answered', requestId: 'nope', accepted: true, ref: 'D/t9' }, ctx())).toMatchObject({ state: s, effects: [] })
   })
+  it('a late accept of a request already declined changes nothing', () => {
+    const s = state({ phase: 'running' }, [task({ status: 'blocked', parked: true, requested: [pending()] })])
+    const declined = step(s, { type: 'request_answered', requestId: 'r1', accepted: false, note: 'out of scope' }, ctx()).state
+    expect(declined.tasks[0].status).toBe('needs_you')
+    const late = step(declined, { type: 'request_answered', requestId: 'r1', accepted: true, ref: 'D/t9' }, ctx())
+    expect(late).toMatchObject({ state: declined, effects: [] })
+  })
   it('request_target_created points the pending request at the new feature', () => {
     const s = state({ phase: 'running' }, [task({ status: 'blocked', requested: [pending({ featureId: undefined })] })])
     expect(step(s, { type: 'request_target_created', requestId: 'r1', featureId: 'N' }, ctx()).state.tasks[0].requested).toEqual([pending({ featureId: 'N' })])
