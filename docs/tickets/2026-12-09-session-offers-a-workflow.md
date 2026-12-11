@@ -1,7 +1,8 @@
 ---
 title: A plain session notices design talk and offers to switch into a workflow
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/5
 found: 2026-12-09, raised by the user while discussing how sessions and features differ
 ---
 

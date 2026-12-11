@@ -1,7 +1,8 @@
 ---
 title: Choose the model and effort for each step of the workflow
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/10
 found: 2026-12-10, the user asked for it
 ---
 

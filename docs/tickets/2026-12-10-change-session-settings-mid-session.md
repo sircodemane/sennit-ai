@@ -1,7 +1,8 @@
 ---
 title: Change a session's model, effort and permission mode from its header, mid-session
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/7
 found: 2026-12-10, raised by the user
 ---
 

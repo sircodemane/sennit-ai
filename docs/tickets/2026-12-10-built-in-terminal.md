@@ -1,7 +1,8 @@
 ---
 title: A built-in terminal, so you can run your own commands without leaving Sennit
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/6
 found: 2026-12-10, the user asked for one
 ---
 

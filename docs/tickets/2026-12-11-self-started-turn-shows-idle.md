@@ -1,7 +1,8 @@
 ---
 title: A turn Claude starts on its own shows no Thinking status until text arrives
 type: bug
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/20
 found: 2026-12-11, the user: when a background agent finished, the session looked stale (no "Thinking…") until the reply appeared
 ---
 

@@ -1,7 +1,8 @@
 ---
 title: Code boxes have no Copy button, so copying a command or snippet means hand-selecting it
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/15
 found: 2026-12-11, the user asked for it
 ---
 

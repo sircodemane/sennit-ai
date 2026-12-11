@@ -1,7 +1,8 @@
 ---
 title: The machine sleeps in the middle of a running turn, so the turn fails and a remote connection drops
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/18
 found: 2026-12-11, the user asked whether a remote Sennit stays awake when its machine is locked
 ---
 

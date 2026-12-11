@@ -1,7 +1,8 @@
 ---
 title: Follow-ups from the connected-workstreams UI (plan 3) reviews
 type: qol
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/8
 found: 2026-12-10, final review and screenshot pass of the connected-plan3-ui branch (plan docs/superpowers/plans/2026-12-10-connected-plan3-ui.md)
 ---
 

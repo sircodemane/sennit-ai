@@ -1,7 +1,8 @@
 ---
 title: Finalize a feature: push to the remote, open a PR, wait for CI and merge, each behind its own gate
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/17
 found: 2026-12-11, raised by the user while moving Sennit's own development to GitHub issues and PRs
 ---
 

@@ -1,7 +1,8 @@
 ---
 title: Stream Claude's replies as they are written
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/3
 found: 2026-12-07, raised by the user alongside the turn activity indicator
 ---
 

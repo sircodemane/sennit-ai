@@ -1,7 +1,8 @@
 ---
 title: Rerun the manual check "stdin EOF while a card is open"
 type: check
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/1
 found: 2026-12-07, Windows manual check run
 ---
 

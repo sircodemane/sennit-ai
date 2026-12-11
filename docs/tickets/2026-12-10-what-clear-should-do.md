@@ -1,7 +1,8 @@
 ---
 title: Sennit doesn't know what /clear means
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/14
 found: 2026-12-09, raised by the user while designing the background task tray
 ---
 

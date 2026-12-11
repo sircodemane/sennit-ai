@@ -1,7 +1,8 @@
 ---
 title: A spec gets no agent review before it reaches you
 type: feature
-status: open
+status: moved
+issue: https://github.com/sircodemane/sennit-ai/issues/13
 found: 2026-12-10, requirements session for task-tray-papercuts
 ---
 
