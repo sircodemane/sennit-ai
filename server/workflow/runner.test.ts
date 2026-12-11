@@ -1375,10 +1375,26 @@ describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, (
   })
 
   it('register_link refuses tracked files, outside paths and sessions that are not live', async () => {
-    const { clone } = await toImplementer()
+    await toImplementer()
     expect(await tool('s3', 'register_link', { paths: ['readme.txt'] })).toMatchObject({ ok: false, error: expect.stringContaining('tracked') })
     expect(await tool('s3', 'register_link', { paths: ['../x'] })).toMatchObject({ ok: false, error: expect.stringContaining('outside the clone') })
-    expect(clone.path).toBeTruthy()
     expect(await tool('s2', 'register_link', { paths: ['go.work'] })).toMatchObject({ ok: false })
+  })
+
+  it('register_link resolves paths against the session folder when the project is a subfolder', async () => {
+    await fs.mkdir(path.join(repo, 'sub'))
+    await fs.writeFile(path.join(repo, 'sub', 'keep.txt'), 'k\n')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', [...commitArgs, '-m', 'sub'], { cwd: repo })
+    project = { ...project, path: path.join(repo, 'sub') }
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    await waitLive(f.id, 's3')
+    const { clone } = { clone: view(f.id).clone! }
+    expect(clone.sessionCwd).not.toBe(clone.path)
+    await fs.writeFile(path.join(clone.sessionCwd, 'go.work'), 'use ./x\n')
+    expect(await tool('s3', 'register_link', { paths: ['go.work'] })).toMatchObject({ ok: true })
+    expect((await run('git', ['status', '--porcelain'], { cwd: clone.sessionCwd })).stdout).not.toContain('go.work')
+    expect(await tool('s3', 'register_link', { paths: ['keep.txt'] })).toMatchObject({ ok: false, error: expect.stringContaining('tracked') })
   })
 })

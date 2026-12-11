@@ -5,6 +5,7 @@ export const MAX_SPEC_CHARS = 200_000
 export const MAX_SUMMARY_CHARS = 4_000
 export const MAX_LINK_PATHS = 20
 export const MAX_LINK_PATH_CHARS = 500
+const MAX_ID_CHARS = 200
 
 export const ROLE_TOOLS: Record<WorkflowRole, readonly string[]> = {
   requirements: ['save_spec', 'list_features', 'read_feature'],
@@ -178,7 +179,7 @@ export function parseToolCall(role: WorkflowRole, name: string, args: unknown): 
     case 'list_features':
       return { ok: true, call: { tool: 'list_features' } }
     case 'read_feature': {
-      const featureId = text(args, 'featureId', MAX_LINK_PATH_CHARS)
+      const featureId = text(args, 'featureId', MAX_ID_CHARS)
       return typeof featureId === 'string' ? { ok: true, call: { tool: 'read_feature', featureId: featureId.trim() } } : fail(featureId.error)
     }
     case 'register_link': {

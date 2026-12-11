@@ -887,7 +887,9 @@ export class WorkflowRunner {
     if (!o || o.removed) return { ok: false, error: 'Sennit has no feature with that id. Call list_features.' }
     const f = o.feature
     const clone = f.clone
-    const changedFiles = clone ? await this.git.changedFiles(clone.sessionCwd, clone.baseCommit, f.push?.target ?? 'HEAD') : []
+    const changedFiles = clone
+      ? await this.git.changedFiles(clone.sessionCwd, clone.baseCommit, f.push?.target ?? 'HEAD').catch(() => [])
+      : []
     const tasks = [...o.tasks].sort((a, b) => a.order - b.order).map((t) => ({
       ref: formatRef(f.id, t.id), title: t.title, want: t.want, areas: t.areas, status: t.status, summary: t.summary,
     }))
@@ -903,7 +905,8 @@ export class WorkflowRunner {
     const clone = e.feature.clone
     if (!clone || !live || (live.kind !== 'implementer' && live.kind !== 'fixer') || live.sessionId !== sessionId) return { ok: false, error: NOT_LIVE }
     try {
-      await this.git.excludeLocal(clone.path, paths)
+      // The agent's relative paths mean its own folder, which is below the clone's root when the project is a subfolder.
+      await this.git.excludeLocal(clone.path, paths.map((p) => path.resolve(clone.sessionCwd, p)))
     } catch (err) {
       return { ok: false, error: errorText(err) }
     }
