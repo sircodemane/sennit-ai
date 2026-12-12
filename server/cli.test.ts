@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { writeLegacyHome } from '../test/legacy-fixture.ts'
@@ -141,15 +140,19 @@ describe('import-check', () => {
   it('importCheck keeps only sennit.db in its throwaway folder while it runs (no -wal or -shm)', async () => {
     const home = await tmpHome()
     try {
-      await writeLegacyHome(home.dir)
-      const throwaways = () => fsSync.readdirSync(os.tmpdir()).filter((n) => n.startsWith('sennit-import-check-'))
-      const before = new Set(throwaways())
+      // Its own parent for the throwaway folder: another run using the shared temp folder can't show up here.
+      const parent = path.join(home.dir, 'tmp')
+      await fs.mkdir(parent)
+      const legacy = path.join(home.dir, 'legacy')
+      await fs.mkdir(legacy)
+      await writeLegacyHome(legacy)
       const seen: string[][] = []
       // The summary is logged while the database is still open, which is when a journal would show.
       const log = () => {
-        for (const name of throwaways().filter((n) => !before.has(n))) seen.push(fsSync.readdirSync(path.join(os.tmpdir(), name)))
+        for (const name of fsSync.readdirSync(parent)) seen.push(fsSync.readdirSync(path.join(parent, name)))
       }
-      expect(await importCheck(home.dir, log)).toBe(0)
+      expect(await importCheck(legacy, log, parent)).toBe(0)
+      expect(fsSync.readdirSync(parent)).toEqual([]) // and it is gone after
       expect(seen).toEqual([['sennit.db']])
     } finally {
       await home.cleanup()

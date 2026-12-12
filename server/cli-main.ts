@@ -56,13 +56,14 @@ export function parseArgs(argv: string[]): CliArgs {
 /**
  * Dry run of the first-start import: imports `home` into a throwaway database under the temp folder and logs what
  * came across. Writes nothing under `home`. Returns the exit code (0 fine, 1 no such folder or the import would stop).
+ * `tmpParent` is where the throwaway folder goes (the temp folder by default).
  */
-export async function importCheck(home: string, log: (line: string) => void = console.log): Promise<number> {
+export async function importCheck(home: string, log: (line: string) => void = console.log, tmpParent: string = os.tmpdir()): Promise<number> {
   if (!fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) {
     log(`No Sennit data found at ${home}.`)
     return 1
   }
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sennit-import-check-'))
+  const tmp = fs.mkdtempSync(path.join(tmpParent, 'sennit-import-check-'))
   let db: ReturnType<typeof openDb> | undefined
   try {
     const file = dbFile(tmp)

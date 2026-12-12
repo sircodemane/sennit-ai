@@ -1,6 +1,7 @@
 /**
  * Groups pokes per key into batches: a batch fires once its key has been quiet for `quietMs`, and never later than
- * `maxWaitMs` after its first poke. It fires once, on a timer (never inside `poke`), and then the key is forgotten.
+ * `maxWaitMs` after its first poke. It fires once, on its timer or when `flush()` fires every waiting batch at once
+ * (never inside `poke`), and then the key is forgotten.
  */
 export class Batcher {
   private readonly o: { quietMs: number; maxWaitMs: number; fire(key: string): void }

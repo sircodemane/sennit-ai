@@ -2,27 +2,33 @@ import { onTestFinished } from 'vitest'
 
 const POLL_MS = 20
 
+/** True whether the test timed out or failed for another reason while the wait was pending. */
+const stillWaiting = (what: string) => `still waiting for ${what} when the test ended`
+
 /**
- * If the current test ends while `isPending()`, it fails with `timed out waiting for ${what}` and `onEnd` runs. Vitest
- * runs `onTestFinished` after a test times out too, and an error thrown there is reported with the test's own, so a
- * test that times out names what it was waiting for. Outside a test (a hook, a helper run at import) it does nothing.
+ * If the current test ends while `isPending()`, `onEnd` runs, and a failing test (one that timed out, or failed for
+ * another reason) also fails with `still waiting for ${what} when the test ended`: vitest runs `onTestFinished` after
+ * a test times out too, and reports an error thrown there with the test's own. Called from a test or from its
+ * `beforeEach`/`afterEach`, it hooks that test. From `beforeAll`/`afterAll` or at import there is no current test: it
+ * does nothing, and the wait simply has no end of its own.
  */
 function onTestEnd(what: string, isPending: () => boolean, onEnd: () => void): void {
   try {
     onTestFinished((ctx) => {
       if (!isPending()) return
       onEnd()
-      if (ctx.task.result?.state === 'fail') throw new Error(`timed out waiting for ${what}`)
+      if (ctx.task.result?.state === 'fail') throw new Error(stillWaiting(what))
     })
   } catch {
-    // not inside a running test
+    // no current test
   }
 }
 
 /**
  * Polls `get` until it returns a truthy value, and resolves with it. It has no deadline of its own: the test's timeout
- * is the budget, and when the test ends first the test fails naming `what`. `signal` gives up early: the wait rejects
- * with the signal's reason when that is an Error, else with `timed out waiting for ${what}`.
+ * is the budget, and when the test ends first the wait is given up; a failing test names `what`. A wait still pending
+ * when its test ends rejects quietly (marked handled), so one nobody awaits doesn't surface as an unhandled rejection.
+ * `signal` gives up early: the wait rejects with the signal's reason when that is an Error, else names `what`.
  */
 export function waitFor<T>(
   get: () => T | undefined | false | null | Promise<T | undefined | false | null>,
@@ -31,14 +37,18 @@ export function waitFor<T>(
 ): Promise<T> {
   const ended = new AbortController()
   let pending = true
-  onTestEnd(what, () => pending, () => ended.abort())
-  const signals = opts.signal ? [ended.signal, opts.signal] : [ended.signal]
+  let result: Promise<T> | undefined
+  onTestEnd(what, () => pending, () => {
+    void result?.catch(() => {}) // the test is over: the failure, if any, is the test's own
+    ended.abort()
+  })
   const gaveUp = (): Error | undefined => {
-    const s = signals.find((x) => x.aborted)
-    if (!s) return undefined
-    return s.reason instanceof Error && s !== ended.signal ? s.reason : new Error(`timed out waiting for ${what}`)
+    if (ended.signal.aborted) return new Error(stillWaiting(what))
+    const s = opts.signal
+    if (!s?.aborted) return undefined
+    return s.reason instanceof Error ? s.reason : new Error(`gave up waiting for ${what}`)
   }
-  return (async () => {
+  result = (async () => {
     try {
       for (;;) {
         const stop = gaveUp()
@@ -51,9 +61,10 @@ export function waitFor<T>(
       pending = false
     }
   })()
+  return result
 }
 
-/** `p`, named: if the test ends while `p` is still pending, the test fails with `timed out waiting for ${what}`. */
+/** `p`, named: if the test fails while `p` is still pending, it fails with `still waiting for ${what} when the test ended`. */
 export function named<T>(p: Promise<T>, what: string): Promise<T> {
   let pending = true
   onTestEnd(what, () => pending, () => {})
