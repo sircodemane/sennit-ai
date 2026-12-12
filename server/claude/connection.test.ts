@@ -5,6 +5,7 @@ import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
+import { waitFor } from '../../test/wait.ts'
 import { startClaude, childEnv, claudeArgs, createLineBuffer, StartupRefused } from './connection.ts'
 import type { ClaudeConnection, ClaudeLaunch, GateFn, ToolHost, ToolResult } from './connection.ts'
 
@@ -16,16 +17,6 @@ afterEach(async () => {
   await Promise.all(live.splice(0).map((c) => c.stop(500)))
   await Promise.all(transcripts.splice(0).map((t) => fs.rm(t, { force: true })))
 })
-
-async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what = 'condition', ms = 8000): Promise<T> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    const v = await get()
-    if (v) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
 
 function launchFor(scenario: string, extra: Partial<ClaudeLaunch> = {}) {
   const fake = fakeLaunch(scenario)
@@ -709,7 +700,7 @@ describe('startClaude', () => {
         const exit = await conn.exited
         expect(exit.code).toBe(7)
         expect(exit.via).toBe('grace') // 'close' could not fire while the grandchild held the streams: the grace timer ended the wait
-        await waitFor(() => !pidAlive(grandchild), 'grandchild cleaned up once Claude is gone', 5000) // finish() now kills what Claude left
+        await waitFor(() => !pidAlive(grandchild), 'grandchild cleaned up once Claude is gone') // finish() now kills what Claude left
         expect(events[events.length - 1]).toMatchObject({ type: 'session.exited', code: 7 })
         expect(events.filter((e) => e.type === 'session.exited')).toHaveLength(1)
         expect(() => conn.send('m2', 'x', 'next')).toThrow('session not running')
@@ -762,10 +753,10 @@ describe('process cleanup', () => {
   })
   it('stop() leaves nothing behind when Claude exits promptly but left a grandchild', async () => {
     const { conn, transcript } = await start('grandchild.json')
-    const gpid = await waitFor(async () => (await transcript()).find((f) => f.grandchildPid)?.grandchildPid)
+    const gpid = await waitFor(async () => (await transcript()).find((f) => f.grandchildPid)?.grandchildPid, 'the grandchild pid')
     leftover = gpid
     await conn.stop(500)
-    await waitFor(() => !isAlive(gpid), 'grandchild gone', 5000)
+    await waitFor(() => !isAlive(gpid), 'grandchild gone')
   })
   it('falls back to killTree when the job cannot take Claude', async () => {
     let closed = 0

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerEvent, Snapshot } from '../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../test/helpers.ts'
+import { waitFor } from '../test/wait.ts'
 import { writeLegacyHome } from '../test/legacy-fixture.ts'
 import { createSennit } from './app.ts'
 import { dbFile, openDb } from './db/db.ts'
@@ -68,16 +69,6 @@ async function snapshot(port: number): Promise<Snapshot> {
     abort.abort()
   }
   throw new Error('no snapshot')
-}
-
-const waitFor = async <T>(get: () => T | undefined | false | Promise<T | undefined | false>, what: string): Promise<T> => {
-  const deadline = Date.now() + 5_000
-  for (;;) {
-    const v = await get()
-    if (v !== undefined && v !== false) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
 }
 
 describe('createSennit', () => {
@@ -247,13 +238,7 @@ describe('createSennit', () => {
   it('/api/quit without onQuit shuts down', async () => {
     const sennit = await start()
     expect((await post(sennit.port, '/api/quit', {})).status).toBe(200)
-    const deadline = Date.now() + 5_000
-    for (;;) {
-      const refused = await fetch(`http://127.0.0.1:${sennit.port}/`).then(() => false, () => true)
-      if (refused) break
-      if (Date.now() > deadline) throw new Error('server still answering')
-      await new Promise((r) => setTimeout(r, 20))
-    }
+    await waitFor(() => fetch(`http://127.0.0.1:${sennit.port}/`).then(() => false, () => true), 'the server to stop answering')
   })
 
   describe("reads Claude's models and account at start-up", () => {

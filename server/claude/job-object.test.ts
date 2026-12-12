@@ -2,18 +2,11 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import type { Readable } from 'node:stream'
 import { describe, it, expect, afterEach } from 'vitest'
+import { waitFor } from '../../test/wait.ts'
 import type { KillOnCloseJob } from './job-object.ts'
 import { createKillOnCloseJob } from './job-object.ts'
 
 const isAlive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
-
-async function waitFor(get: () => boolean, what: string, ms = 5000): Promise<void> {
-  const deadline = Date.now() + ms
-  while (!get()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
 
 function firstLine(stream: Readable): Promise<string> {
   return new Promise((resolve, reject) => {

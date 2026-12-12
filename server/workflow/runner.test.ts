@@ -9,6 +9,7 @@ import { featureAttention, type FeatureView, type Task, type TaskLink } from '..
 import { featureDir, snapshotDir } from '../paths.ts'
 import type { Db } from '../db/db.ts'
 import { openTestDb } from '../../test/db.ts'
+import { named, waitFor } from '../../test/wait.ts'
 import { defaultSettings } from '../store/settings.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { git, type GitOps } from './git.ts'
@@ -166,29 +167,20 @@ function tool(sessionId: string, name: string, args: unknown, r: WorkflowRunner 
   if (!launch) throw new Error(`no launch for ${sessionId}`)
   return launch.tools.call(name, args, { toolUseId: undefined })
 }
-async function waitFor<T>(get: () => T | undefined | false | null | Promise<T | undefined | false | null>, what = 'condition', ms = 15_000): Promise<T> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    const v = await get()
-    if (v) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 10))
-  }
-}
-/** Waits until every runner this test loaded has nothing of its own left to do. */
-async function settle(): Promise<void> {
-  await Promise.all(runners.map((r) => r.settled()))
+/** Waits until every runner this test loaded has nothing of its own left to do; a test that times out first names `why`. */
+async function settle(why = 'the runners to settle'): Promise<void> {
+  await named(Promise.all(runners.map((r) => r.settled())), why)
 }
 /** Settles, then reads `get`: what the test waits for must hold once the runners have nothing left to do. */
 async function afterSettle<T>(get: () => T | undefined | false | null | Promise<T | undefined | false | null>, what: string): Promise<T> {
-  await settle()
+  await settle(`the runners to settle, for ${what}`)
   const v = await get()
   if (!v) throw new Error(`the runners settled without ${what}`)
   return v
 }
 const view = (id: string, r: WorkflowRunner = runner): FeatureView => r.get(id)!
 async function expectLive(id: string, sessionId: string, r: WorkflowRunner = runner): Promise<void> {
-  await settle()
+  await settle(`the runners to settle, for ${sessionId} live`)
   expect(view(id, r).live?.sessionId).toBe(sessionId)
 }
 async function commitIn(dir: string, file: string) {

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
+import { waitFor } from '../../test/wait.ts'
 import { CLAUDE_INFO_ARGS, fetchClaudeInfo } from './claude-info.ts'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -10,16 +11,6 @@ afterEach(async () => {
 
 const pidAlive = (pid: number) => {
   try { process.kill(pid, 0); return true } catch { return false }
-}
-
-async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what: string, ms = 8000): Promise<T> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    const v = await get()
-    if (v) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
 }
 
 async function launchFor(scenario: string) {
