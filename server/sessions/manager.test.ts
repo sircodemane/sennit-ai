@@ -4,10 +4,12 @@ import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { EventEnvelope, NewSessionRequest, NormalizedEvent, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
+import { waitFor } from '../../test/wait.ts'
 import { openStore } from '../db/migrations.ts'
 import { sessionDir } from '../paths.ts'
 import { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
+import type { SessionMeta } from '../store/session-log.ts'
 import { loadSettings } from '../store/settings.ts'
 import type { ToolHost } from '../claude/connection.ts'
 import { Inbox } from './inbox.ts'
@@ -23,16 +25,6 @@ afterEach(async () => {
   await Promise.all(managers.splice(0).map((m) => m.shutdown()))
   for (const c of cleanups.splice(0).reverse()) await c()
 })
-
-async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what = 'condition', ms = 15_000): Promise<T> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    const v = await get()
-    if (v) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
 
 /** A manager on a temp home with one project; each Claude start takes the next scenario (the last one repeats). */
 async function setup(scenarios: string[], opts: {
@@ -57,6 +49,8 @@ async function setup(scenarios: string[], opts: {
   const inbox = new Inbox()
   const events: ServerEvent[] = []
   const launches: ReturnType<typeof fakeLaunch>[] = []
+  /** The meta each Claude start was for. */
+  const launchedFor: SessionMeta[] = []
   const queue = [...scenarios]
   const manager = new SessionManager({
     home,
@@ -64,7 +58,8 @@ async function setup(scenarios: string[], opts: {
     projects,
     settings: () => settings,
     saveCache: async (c) => { settings.cache = c },
-    claudeCommand: async () => {
+    claudeCommand: async (meta) => {
+      launchedFor.push(meta)
       const fake = fakeLaunch(queue.length > 1 ? queue.shift()! : queue[0])
       launches.push(fake)
       cleanups.push(() => fs.rm(fake.transcript, { force: true }))
@@ -87,7 +82,7 @@ async function setup(scenarios: string[], opts: {
     .filter((s, i, all) => i === 0 || all[i - 1] !== s)
   const transcript = (n: number) => readTranscript(launches[n].transcript)
   const userFrames = async (n: number) => (await transcript(n)).filter((f) => f.type === 'user')
-  return { home, db, project, settings, inbox, events, launches, manager, request, stateIs, statesSeen, transcript, userFrames }
+  return { home, db, project, settings, inbox, events, launches, launchedFor, manager, request, stateIs, statesSeen, transcript, userFrames }
 }
 
 /** Write a session's log straight to the store, as an earlier Sennit would have left it. */
@@ -111,6 +106,13 @@ const pidAlive = (pid: number) => {
 }
 
 describe('SessionManager', { timeout: 60_000 }, () => {
+  it("claudeCommand receives the session's meta", async () => {
+    const h = await setup(['turn.json'])
+    const created = await h.manager.create(h.request({ prompt: 'hi' }))
+    await h.stateIs(created.id, 'done_unread')
+    expect(h.launchedFor).toEqual([expect.objectContaining({ id: created.id, title: created.title, cwd: h.project.path, model: 'haiku' })])
+  })
+
   it('launches with the thinking summaries and suggestions settings when they are on', async () => {
     const h = await setup(['turn.json'])
     h.settings.launch = { thinkingSummaries: true, promptSuggestions: true }

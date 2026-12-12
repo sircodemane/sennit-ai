@@ -5,11 +5,12 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ProjectInfo, ServerEvent, Settings } from '../shared/types.ts'
 import { DEFAULT_WORKFLOW_GATES } from '../shared/workflow.ts'
-import type { DiffFile, FeatureView, TaskRequestAsk, TaskReviewGate, WorkflowGates } from '../shared/workflow.ts'
+import type { DiffFile, FeatureView, SessionKind, TaskRequestAsk, TaskReviewGate, WorkflowGates } from '../shared/workflow.ts'
 import { createSennit } from '../server/app.ts'
 import type { Sennit } from '../server/app.ts'
 import { fakeLaunch, readTranscript, tmpHome } from './helpers.ts'
-import { SseReader, waitFor } from './http-harness.ts'
+import { SseReader } from './http-harness.ts'
+import { waitFor } from './wait.ts'
 
 const run = promisify(execFile)
 const TOKEN = 'e2e-workflow-token'
@@ -22,9 +23,25 @@ afterEach(async () => {
 
 const git = async (cwd: string, ...args: string[]): Promise<string> => (await run('git', args, { cwd })).stdout.trim()
 
-type Updated = Extract<ServerEvent, { type: 'feature.updated' }>
-const featureUpdate = (id: string, pred: (f: FeatureView) => boolean) => (e: ServerEvent): e is Updated =>
-  e.type === 'feature.updated' && e.feature.id === id && pred(e.feature)
+/**
+ * The value of a scenario's `$ENV:` name for a session of `feature`, read from the features as they are when it
+ * launches (`features`). `requestsTo` is the title of the feature its task requests go to.
+ */
+function envValue(name: string, feature: FeatureView, requestsTo: string | undefined, features: FeatureView[]): string {
+  if (name === 'FAKE_TARGET_FEATURE') {
+    const target = requestsTo === undefined ? undefined : features.find((f) => f.title === requestsTo)
+    if (!target) throw new Error(`${feature.title} has no feature to request a task from (requestsTo: ${requestsTo}).`)
+    return target.id
+  }
+  if (name === 'FAKE_REQUEST_MESSAGE') {
+    // The assessor was handed its batch when it started: the request's message is in it, and its card names it.
+    const batch = feature.assessor?.messageIds ?? []
+    const ask = (feature.asks ?? []).find((k): k is TaskRequestAsk => k.kind === 'task_request' && batch.includes(k.messageId))
+    if (!ask) throw new Error(`${feature.title}'s assessor has no task request in its batch (${JSON.stringify(batch)}).`)
+    return String(ask.messageId)
+  }
+  throw new Error(`The test has no value for $ENV:${name}.`)
+}
 
 /** The names a scenario reads with `"$ENV:NAME"`. */
 async function envNames(scenario: string): Promise<string[]> {
@@ -33,10 +50,17 @@ async function envNames(scenario: string): Promise<string[]> {
 }
 
 /**
- * A project repo and a Sennit whose sessions run `scenarios` in order, with the gates set. A session whose scenario
- * reads `$ENV:` names starts once the test has put each of them in `vars`.
+ * The scenarios each feature's sessions run: by feature title, then by session kind, each kind's in the order its
+ * sessions start. `requestsTo` names the feature (by title) this feature's implementers ask for a task.
  */
-async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
+type Plan = Record<string, Partial<Record<SessionKind, string[]>> & { requestsTo?: string }>
+
+/**
+ * A project repo and a Sennit whose sessions run the scenarios `plan` gives them, with the gates set. A scenario's
+ * `$ENV:` names are filled from the features at launch: FAKE_TARGET_FEATURE is the id of the feature `requestsTo`
+ * names, FAKE_REQUEST_MESSAGE the task request in the assessor's batch.
+ */
+async function startSennit(plan: Plan, gates: Partial<WorkflowGates>) {
   const tmp = await tmpHome()
   cleanups.push(tmp.cleanup)
   const root = await fs.realpath(tmp.dir)
@@ -53,9 +77,10 @@ async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
   await git(projectDir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'initial')
   const headBefore = await git(projectDir, 'rev-parse', 'HEAD')
 
-  const queue = [...scenarios]
-  /** Values for the scenarios' `$ENV:` names, filled in by the test. */
-  const vars: Record<string, string> = {}
+  const left = structuredClone(plan)
+  /** The scenarios no session has run yet, as `title/kind: scenario`. */
+  const unused = (): string[] => Object.entries(left).flatMap(([title, kinds]) =>
+    Object.entries(kinds).flatMap(([kind, list]) => (Array.isArray(list) ? list.map((sc) => `${title}/${kind}: ${sc}`) : [])))
   /** The transcript of each session, by scenario name (the latest, when a scenario runs more than once). */
   const transcripts = new Map<string, string>()
   const transcriptFiles: string[] = []
@@ -65,18 +90,22 @@ async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
     port: 0,
     token: TOKEN,
     staticDir: null,
-    claudeCommand: async () => {
-      const scenario = queue.shift()
-      if (!scenario) throw new Error('The test has no scenario left for another session.')
-      const names = await envNames(scenario)
-      await waitFor(() => names.every((n) => vars[n] !== undefined), `${names.join(', ')} for ${scenario}`)
-      const fake = fakeLaunch(scenario, { ...vars })
+    claudeCommand: async (meta) => {
+      const wf = meta?.workflow
+      if (!wf) throw new Error('This test runs workflow sessions only.')
+      const feature = sennit.runner.get(wf.featureId)
+      if (!feature) throw new Error(`No feature ${wf.featureId} for a ${wf.kind} session.`)
+      const scenario = left[feature.title]?.[wf.kind]?.shift()
+      if (!scenario) throw new Error(`The test has no ${wf.kind} scenario left for ${feature.title}.`)
+      const vars: Record<string, string> = {}
+      for (const name of await envNames(scenario)) vars[name] = envValue(name, feature, plan[feature.title]?.requestsTo, sennit.runner.list())
+      const fake = fakeLaunch(scenario, vars)
       transcripts.set(scenario, fake.transcript)
       transcriptFiles.push(fake.transcript)
       return fake
     },
     resolveClaude: async () => ({ command: 'fake-claude', version: '2.1.337' }),
-    readClaudeInfo: false, // each launch takes the next session's scenario
+    readClaudeInfo: false, // only sessions launch: each takes its feature's scenario for its kind
     assessQuietMs: 0,
   })
   cleanups.push(() => sennit.shutdown())
@@ -134,31 +163,29 @@ async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
     expect((await fs.readdir(projectDir)).sort()).toEqual(['.git', 'README.md'])
   }
 
-  return { sennit, projectDir, api, ok, reader, queue, vars, transcripts, createFeature, expectProjectUntouched }
+  return { sennit, projectDir, api, ok, reader, unused, transcripts, createFeature, expectProjectUntouched }
 }
 
-/** One feature, "Add a", created with its spec saved. */
-async function startFeature(scenarios: string[], taskReview: TaskReviewGate) {
-  const s = await startSennit(scenarios, { taskReview })
+/** One feature, "Add a", created with its spec saved; its sessions run `scenarios`. */
+async function startFeature(scenarios: Plan[string], taskReview: TaskReviewGate) {
+  const s = await startSennit({ 'Add a': scenarios }, { taskReview })
   const id = await s.createFeature('Add a', 'a.txt')
   return { ...s, id, expectProjectUntouched: (lastCommit: string) => s.expectProjectUntouched('sennit/add-a', lastCommit) }
 }
 
 describe('end to end: a feature', () => {
   it('goes from requirements to a finished task with the fake Claude, and leaves the project folder alone', async () => {
-    const { sennit, id, ok, reader, queue, expectProjectUntouched } =
-      await startFeature(['wf-requirements.json', 'wf-planning.json', 'wf-implementer.json'], 'human')
+    const { sennit, id, ok, reader, unused, expectProjectUntouched } = await startFeature({
+      requirements: ['wf-requirements.json'], planning: ['wf-planning.json'], implementer: ['wf-implementer.json'],
+    }, 'human')
 
     // Plan it: the planner saves one task, the plan review gate is auto, so the clone is made and t1 runs.
     await ok('POST', `/api/features/${id}/act`, { type: 'plan_it' })
-    await reader.next(featureUpdate(id, (f) => f.phase === 'running'), 'phase running')
-    const review = await reader.next(
-      featureUpdate(id, (f) => f.tasks.find((t) => t.id === 't1')?.status === 'your_review'),
-      'task t1 in your review',
-    )
-    const t1 = review.feature.tasks.find((t) => t.id === 't1')!
+    await reader.feature(id, (f) => f.phase === 'running', 'phase running')
+    const review = await reader.feature(id, (f) => f.tasks.find((t) => t.id === 't1')?.status === 'your_review', 'task t1 in your review')
+    const t1 = review.tasks.find((t) => t.id === 't1')!
     expect(t1.summary).toBe('Added a.txt and committed it.')
-    const clone = review.feature.clone!
+    const clone = review.clone!
     expect(clone.branch).toBe('sennit/add-a')
 
     const diff = await ok<DiffFile[]>('GET', `/api/features/${id}/tasks/t1/diff`)
@@ -166,27 +193,28 @@ describe('end to end: a feature', () => {
     expect(await fs.readFile(path.join(clone.sessionCwd, 'a.txt'), 'utf8')).toBe('a')
 
     await ok('POST', `/api/features/${id}/act`, { type: 'approve', taskId: 't1' })
-    const done = await reader.next(featureUpdate(id, (f) => f.phase === 'done'), 'phase done')
-    expect(done.feature.tasks[0]).toMatchObject({ id: 't1', status: 'approved' })
-    expect(queue).toEqual([])
+    const done = await reader.feature(id, (f) => f.phase === 'done', 'phase done')
+    expect(done.tasks[0]).toMatchObject({ id: 't1', status: 'approved' })
+    expect(unused()).toEqual([])
     await expectProjectUntouched('add a')
 
     await sennit.shutdown()
   }, 60_000)
 
   it('runs an agent review that finds an issue, a fixer, then a clean re-review', async () => {
-    const { sennit, id, ok, reader, queue, transcripts, expectProjectUntouched } = await startFeature([
-      'wf-requirements.json', 'wf-planning.json', 'wf-implementer.json', 'wf-reviewer-issues.json', 'wf-fixer.json', 'wf-reviewer-clean.json',
-    ], 'agent')
+    const { sennit, id, ok, reader, unused, transcripts, expectProjectUntouched } = await startFeature({
+      requirements: ['wf-requirements.json'], planning: ['wf-planning.json'], implementer: ['wf-implementer.json'],
+      reviewer: ['wf-reviewer-issues.json', 'wf-reviewer-clean.json'], fixer: ['wf-fixer.json'],
+    }, 'agent')
 
     await ok('POST', `/api/features/${id}/act`, { type: 'plan_it' })
-    const done = await reader.next(featureUpdate(id, (f) => f.phase === 'done'), 'phase done')
-    const t1 = done.feature.tasks.find((t) => t.id === 't1')!
+    const done = await reader.feature(id, (f) => f.phase === 'done', 'phase done')
+    const t1 = done.tasks.find((t) => t.id === 't1')!
     expect(t1).toMatchObject({ status: 'approved', round: 2, summary: 'a.txt is fixed.' })
     expect(t1.needsYou).toBeUndefined()
     expect(t1.sessions.map((s) => s.kind)).toEqual(['implementer', 'reviewer', 'fixer', 'reviewer'])
     expect(t1.reviews).toMatchObject([{ round: 1, result: 'issues', important: 1 }, { round: 2, result: 'clean', important: 0 }])
-    expect(queue).toEqual([])
+    expect(unused()).toEqual([])
 
     // The fixer's first message carried the reviewer's issue.
     const fixerFrames = await readTranscript(transcripts.get('wf-fixer.json')!)
@@ -194,7 +222,7 @@ describe('end to end: a feature', () => {
 
     const reviews = await ok<{ round: number; result: string }[]>('GET', `/api/features/${id}/tasks/t1/reviews`)
     expect(reviews.map((r) => [r.round, r.result])).toEqual([[1, 'issues'], [2, 'clean']])
-    const clone = done.feature.clone!
+    const clone = done.clone!
     expect(await fs.readFile(path.join(clone.sessionCwd, 'a.txt'), 'utf8')).toBe('a fixed')
     await expectProjectUntouched('fix a')
 
@@ -204,54 +232,59 @@ describe('end to end: a feature', () => {
 
 describe('end to end: two features', () => {
   it('one requests a task from the other, which adds it, and the first resumes once it is approved', async () => {
-    // Sessions start one at a time, each after the one before has ended, so they take the scenarios in this order.
-    const { sennit, ok, reader, queue, vars, transcripts, createFeature, expectProjectUntouched } = await startSennit([
-      'wf-requirements.json', 'wf-planning.json', 'wf-implementer.json', 'wf-reviewer-clean.json', // Up, task 1
-      'wf-requirements-b.json', 'wf-planning-b.json', 'wf-implementer-request.json', // Down asks Up for c.txt
-      'wf-assessor-size.json', // Up's assessor sizes the request
-      'wf-implementer-requested.json', 'wf-reviewer-clean.json', // Up, the requested task
-      'wf-implementer-resume.json', 'wf-reviewer-clean.json', // Down picks up its task
-    ], { taskReview: 'agent', taskRequests: 'ask', absorbChanges: 'auto' })
+    // Each feature's sessions of one kind start one after another, so each kind takes its scenarios in this order.
+    const { sennit, ok, reader, unused, transcripts, createFeature, expectProjectUntouched } = await startSennit({
+      // Up: task 1, its assessor sizing Down's request, then the requested task.
+      'Add a': {
+        requirements: ['wf-requirements.json'], planning: ['wf-planning.json'], assessor: ['wf-assessor-size.json'],
+        implementer: ['wf-implementer.json', 'wf-implementer-requested.json'], reviewer: ['wf-reviewer-clean.json', 'wf-reviewer-clean.json'],
+      },
+      // Down asks Up for c.txt, then picks its task up again once Up has added it.
+      'Add b': {
+        requestsTo: 'Add a',
+        requirements: ['wf-requirements-b.json'], planning: ['wf-planning-b.json'],
+        implementer: ['wf-implementer-request.json', 'wf-implementer-resume.json'], reviewer: ['wf-reviewer-clean.json'],
+      },
+    }, { taskReview: 'agent', taskRequests: 'ask', absorbChanges: 'auto' })
 
     // Up: requirements, one task, an implementer and a clean review; done and pushed.
     const up = await createFeature('Add a', 'a.txt')
     await ok('POST', `/api/features/${up}/act`, { type: 'plan_it' })
-    await reader.next(featureUpdate(up, (f) => f.phase === 'done'), 'Add a done')
+    await reader.feature(up, (f) => f.phase === 'done', 'Add a done')
     await expectProjectUntouched('sennit/add-a', 'add a')
 
     // Down, in the same repo: its implementer asks Up for c.txt, then finishes for now; its task waits on the request.
-    vars.FAKE_TARGET_FEATURE = up
     const down = await createFeature('Add b', 'b.txt')
     await ok('POST', `/api/features/${down}/act`, { type: 'plan_it' })
-    const parked = await reader.next(featureUpdate(down, (f) => f.tasks[0]?.parked === 'implementer' && f.tasks[0].status === 'blocked'), 'Add b parked')
-    expect(parked.feature.tasks[0]!.requested).toMatchObject([{ featureId: up, title: 'Add c.txt', state: 'pending' }])
+    const parked = await reader.feature(down, (f) => f.tasks[0]?.parked === 'implementer' && f.tasks[0].status === 'blocked', 'Add b parked')
+    expect(parked.tasks[0]!.requested).toMatchObject([{ featureId: up, title: 'Add c.txt', state: 'pending' }])
 
     // Up gets the request as a message and a card; its assessor sizes it small, and the card waits for the person.
-    const carded = await reader.next(featureUpdate(up, (f) => (f.asks ?? []).some((k) => k.kind === 'task_request')), 'the card on Add a')
-    const ask = carded.feature.asks!.find((k): k is TaskRequestAsk => k.kind === 'task_request')!
-    expect(ask).toMatchObject({ from: { featureId: down, title: 'Add b' }, task: { title: 'Add c.txt' } })
-    expect(carded.feature.inbound.some((m) => m.id === ask.messageId && m.body.kind === 'task_request')).toBe(true)
-    vars.FAKE_REQUEST_MESSAGE = String(ask.messageId)
-    const sized = await reader.next(
-      featureUpdate(up, (f) => f.asks?.some((k) => k.kind === 'task_request' && k.size === 'small') === true && !f.assessor),
-      'the request sized small',
+    const sized = await reader.feature(
+      up,
+      (f) => f.asks?.some((k) => k.kind === 'task_request' && k.size === 'small') === true && !f.assessor,
+      'the request sized small on Add a',
     )
-    expect(sized.feature.asks!.find((k) => k.id === ask.id)).toMatchObject({ size: 'small', sizeNote: 'One small file.' })
+    const ask = sized.asks!.find((k): k is TaskRequestAsk => k.kind === 'task_request')!
+    expect(ask).toMatchObject({
+      from: { featureId: down, title: 'Add b' }, task: { title: 'Add c.txt' }, size: 'small', sizeNote: 'One small file.',
+    })
 
     // Accepting adds the task: Up reopens, implements it, and is approved again.
     await ok('POST', `/api/features/${up}/act`, { type: 'answer_ask', askId: ask.id, answer: 'accept' })
-    const upDone = await reader.next(
-      featureUpdate(up, (f) => f.phase === 'done' && f.tasks.length === 2 && f.tasks.every((t) => t.status === 'approved')),
+    const upDone = await reader.feature(
+      up,
+      (f) => f.phase === 'done' && f.tasks.length === 2 && f.tasks.every((t) => t.status === 'approved'),
       'Add a done again',
     )
-    const requested = upDone.feature.tasks.find((t) => t.id !== 't1')!
+    const requested = upDone.tasks.find((t) => t.id !== 't1')!
     expect(requested).toMatchObject({ title: 'Add c.txt', requestedBy: { featureId: down, title: 'Add b' } })
-    expect(upDone.feature.asks ?? []).toEqual([])
+    expect(upDone.asks ?? []).toEqual([])
     await expectProjectUntouched('sennit/add-a', 'add c')
 
     // Down's task stacks Up's work, and a new implementer picks it up and finishes it.
-    const downDone = await reader.next(featureUpdate(down, (f) => f.phase === 'done'), 'Add b done')
-    const t1 = downDone.feature.tasks[0]!
+    const downDone = await reader.feature(down, (f) => f.phase === 'done', 'Add b done')
+    const t1 = downDone.tasks[0]!
     expect(t1).toMatchObject({ status: 'approved', summary: 'Added b.txt on top of c.txt.' })
     expect(t1.dependsOn).toEqual([`${up}/${requested.id}`])
     expect(t1.links).toMatchObject([{ mode: 'stack', upstreamBranch: 'sennit/add-a' }])
@@ -260,12 +293,12 @@ describe('end to end: two features', () => {
     const firstMessage = JSON.stringify(resumed.filter((f) => f.type === 'user'))
     expect(firstMessage).toContain('Picking up')
     expect(firstMessage).toContain('Waiting on Add a for c.txt.')
-    const downClone = downDone.feature.clone!
+    const downClone = downDone.clone!
     for (const [file, text] of [['a.txt', 'a'], ['c.txt', 'c'], ['b.txt', 'b']]) {
       expect(await fs.readFile(path.join(downClone.sessionCwd, file!), 'utf8')).toBe(text)
     }
     await expectProjectUntouched('sennit/add-b', 'add b')
-    expect(queue).toEqual([])
+    expect(unused()).toEqual([])
 
     await sennit.shutdown()
   }, 120_000)

@@ -39,8 +39,11 @@ export type SessionManagerDeps = {
   /** Write the current settings through the one settings write queue. Default: a queue of the manager's own. */
   saveSettings?(): Promise<void>
   saveCache(c: Settings['cache']): Promise<void>
-  /** How to run `claude`. In production this wraps `resolveClaude(settings().claudePath)` and throws its error text. */
-  claudeCommand(): Promise<ClaudeCommand>
+  /**
+   * How to run `claude` for the session `meta` describes. In production this wraps `resolveClaude(settings().claudePath)`
+   * and throws its error text; tests choose a scenario by the session.
+   */
+  claudeCommand(meta: SessionMeta): Promise<ClaudeCommand>
   inbox: Inbox
   broadcast(e: ServerEvent): void
   start?: typeof startClaude
@@ -501,9 +504,9 @@ export class SessionManager {
     let conn: ClaudeConnection
     try {
       if (s.conn) await s.conn.exited // a process on its way out (sleeping, or just crashed): let it finish first
-      const cmd = await this.deps.claudeCommand()
-      if (s.removed || this.closing) throw new Error('Sennit is shutting down')
       const meta = s.log.meta
+      const cmd = await this.deps.claudeCommand(meta)
+      if (s.removed || this.closing) throw new Error('Sennit is shutting down')
       const wf = meta.workflow
       const wfLaunch = wf ? this.deps.workflowLaunch?.(meta) : undefined
       if (wf && !wfLaunch) throw new Error("Sennit can't run this workflow session: its feature is gone.")

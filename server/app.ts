@@ -12,12 +12,13 @@ import { startHttpServer } from './http/server.ts'
 import { SseHub } from './http/sse.ts'
 import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
-import type { SessionManagerDeps } from './sessions/manager.ts'
+import type { ClaudeCommand } from './sessions/manager.ts'
 import { dbFile } from './db/db.ts'
 import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { ProjectStore } from './store/projects.ts'
+import type { SessionMeta } from './store/session-log.ts'
 import { WorkflowRunner } from './workflow/runner.ts'
 import { loadSettings, settingsWriter, validateSettings } from './store/settings.ts'
 
@@ -29,8 +30,11 @@ export type SennitOptions = {
   token: string
   staticDir: string | null
   devOrigin?: string
-  /** How to run `claude`. Default: what `resolveClaude(settings.claudePath)` finds, or its error text as the error. */
-  claudeCommand?: SessionManagerDeps['claudeCommand']
+  /**
+   * How to run `claude`: for the session `meta` describes, or with no meta for the read of Claude's models and account.
+   * Default: what `resolveClaude(settings.claudePath)` finds, or its error text as the error.
+   */
+  claudeCommand?: (meta?: SessionMeta) => Promise<ClaudeCommand>
   /** Finds `claude` for the health check and the default `claudeCommand`. Tests pass a fake so the real one never runs. */
   resolveClaude?: typeof defaultResolveClaude
   /**
@@ -52,7 +56,7 @@ export type SennitOptions = {
   assessQuietMs?: number
 }
 
-export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
+export type Sennit = { url: string; port: number; manager: SessionManager; runner: WorkflowRunner; shutdown(): Promise<void> }
 
 function loadValidSettings(home: string, db: Db): Settings {
   const settings = loadSettings(db)
@@ -103,7 +107,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     return value
   }
   const currentSettings = (): Settings => loaded(settings, 'Settings are')
-  const claudeCommand: SessionManagerDeps['claudeCommand'] = opts.claudeCommand ?? (async () => {
+  const claudeCommand: (meta?: SessionMeta) => Promise<ClaudeCommand> = opts.claudeCommand ?? (async () => {
     const found = await resolve(currentSettings().claudePath)
     if ('error' in found) throw new Error(found.error)
     return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
@@ -291,7 +295,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       sessions.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
     }, TICK_MS)
     tick.unref()
-    return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager: sessions, shutdown }
+    return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager: sessions, runner, shutdown }
   } catch (err) {
     await shutdown().catch(() => {})
     throw err
