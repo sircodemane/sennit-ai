@@ -44,7 +44,10 @@ export type GitOps = {
   createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
   /** Relative paths copied (directories end with '/'); single files are made read-only. */
   copyIncludes(gitRoot: string, cloneRoot: string): Promise<string[]>
-  /** `started` settles once the command's process exists (its pid), or rejects when it could not start. */
+  /**
+   * `started` settles once the command's process exists (its pid), or rejects when it could not start. After `cancel()`
+   * or a timeout, `done` settles once the kill has finished and the command's pipes have closed (or the kill grace ran out).
+   */
   runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> }): { done: Promise<{ ok: boolean; output: string }>; started: Promise<number>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
   /** Deletes the clone folder, read-only files included; a missing folder is fine. */
@@ -248,13 +251,21 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
     if (reason !== undefined) append(`${output === '' || output.endsWith('\n') ? '' : '\n'}${reason}\n`)
     resolveDone({ ok, output })
   }
+  // A stopped run is done once both its kill has finished and the child has closed. The close alone is too early: the
+  // shell's pipes close as soon as what it started exits, before that is reaped; the kill returns only once it is gone.
+  let closed = false
+  let killed = false
   const stop = (reason: string) => {
     if (settled || stopReason !== undefined) return
     stopReason = reason
     const pid = child?.pid
-    const fallback = () => setTimeout(() => finish(false, reason), o.killGraceMs ?? KILL_GRACE_MS).unref()
+    const afterKill = () => {
+      killed = true
+      if (closed) finish(false, reason)
+      else setTimeout(() => finish(false, reason), o.killGraceMs ?? KILL_GRACE_MS).unref() // a close that never comes
+    }
     if (pid === undefined) finish(false, reason)
-    else void (o.killTree ?? killTree)(pid).then(fallback, fallback)
+    else void (o.killTree ?? killTree)(pid).then(afterKill, afterKill)
   }
 
   try {
@@ -272,8 +283,10 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
     finish(false, `setup could not start: ${err.message}`)
   })
   child.on('close', (code, signal) => {
-    if (stopReason !== undefined) finish(false, stopReason)
-    else if (code === 0) finish(true)
+    closed = true
+    if (stopReason !== undefined) {
+      if (killed) finish(false, stopReason)
+    } else if (code === 0) finish(true)
     else finish(false, `setup failed: exited with ${code !== null ? `code ${code}` : `signal ${signal}`}`)
   })
   const timeoutMs = o.timeoutMs ?? SETUP_TIMEOUT_MS

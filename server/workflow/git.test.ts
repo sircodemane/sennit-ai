@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CloneExists, copyConfig, git, gitEnv, makeDeletable, PushRefused } from './git.ts'
 import { killTree } from '../claude/kill-tree.ts'
+import { waitFor } from '../../test/wait.ts'
 
 // Lets a test make `git merge --abort` fail; every other git call runs for real.
 const failAbort = vi.hoisted(() => ({ on: false }))
@@ -521,6 +522,25 @@ describe('git', { timeout: 30_000 }, () => {
     expect(killed).toEqual([pid])
     expect(cancelled.ok).toBe(false)
     expect(cancelled.output.trimEnd().split('\n').pop()).toMatch(/cancel/)
+  })
+
+  it('a cancelled setup is done only once its kill has finished and what it started is gone', async () => {
+    const { repo } = await setup()
+    const events: string[] = []
+    // The shell's pipes close as soon as the node it started exits, before anything has reaped that node.
+    const s = git.runSetup('node -e "require(\'fs\').writeFileSync(\'setup.pid\', String(process.pid)); setTimeout(() => {}, 60000)"', repo, {
+      killTree: async (pid) => { await killTree(pid); events.push('kill finished') },
+    })
+    void s.done.then(() => events.push('done'))
+    await s.started
+    const pid = Number(await waitFor(async () => {
+      const text = await fs.readFile(path.join(repo, 'setup.pid'), 'utf8').catch(() => '')
+      return text === '' ? undefined : text
+    }, 'the setup to start'))
+    s.cancel()
+    await s.done
+    expect(events).toEqual(['kill finished', 'done'])
+    expect(() => process.kill(pid, 0)).toThrow()
   })
 
   it('runSetup stops waiting for the child once the kill grace has passed', async () => {
