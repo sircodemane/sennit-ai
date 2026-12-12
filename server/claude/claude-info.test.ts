@@ -51,7 +51,14 @@ describe('fetchClaudeInfo', () => {
     expect(await fs.realpath(t[0].cwd)).toBe(await fs.realpath(launch.cwd))
     // Only a plain initialize: no gate hooks, no Sennit MCP server, and no message.
     expect(t.slice(1)).toEqual([{ type: 'control_request', request_id: expect.any(String), request: { subtype: 'initialize' } }])
-    await waitFor(() => !pidAlive(t[0].pid), 'Claude to exit')
+    expect(pidAlive(t[0].pid)).toBe(false)
+  })
+
+  it('fetchClaudeInfo returns only after the process has exited', async () => {
+    const { fake, launch } = await launchFor('info.json')
+    await fetchClaudeInfo(launch)
+    const t = await readTranscript(fake.transcript)
+    expect(pidAlive(t[0].pid)).toBe(false)
   })
 
   it('refuses a Claude Code older than the minimum', async () => {
@@ -74,7 +81,7 @@ describe('fetchClaudeInfo', () => {
     const { fake, launch } = await launchFor('no-init-reply.json')
     await expect(fetchClaudeInfo(launch, { timeoutMs: 500, exitGraceMs: 100 })).rejects.toThrow('Claude did not answer within 0.5 s')
     const t = await readTranscript(fake.transcript)
-    await waitFor(() => !pidAlive(t[0].pid), 'Claude to be killed', 5000)
+    expect(pidAlive(t[0].pid)).toBe(false)
   })
 
   it('kills Claude if it does not exit after the reply', async () => {
@@ -82,7 +89,7 @@ describe('fetchClaudeInfo', () => {
     const info = await fetchClaudeInfo(launch, { exitGraceMs: 100 })
     expect(info.cliVersion).toBe('2.1.337')
     const t = await readTranscript(fake.transcript)
-    await waitFor(() => !pidAlive(t[0].pid), 'Claude to be killed', 5000)
+    expect(pidAlive(t[0].pid)).toBe(false)
   })
 
   it('stops when aborted', async () => {
@@ -92,6 +99,6 @@ describe('fetchClaudeInfo', () => {
     const t = await waitFor(async () => (await readTranscript(fake.transcript).catch(() => []))[0], 'Claude to start')
     abort.abort()
     await expect(p).rejects.toThrow('Sennit stopped reading Claude\'s details')
-    await waitFor(() => !pidAlive(t.pid), 'Claude to be killed', 5000)
+    expect(pidAlive(t.pid)).toBe(false)
   })
 })

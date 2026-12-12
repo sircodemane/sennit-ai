@@ -108,9 +108,7 @@ export async function fetchClaudeInfo(
     // Closing the job also kills whatever Claude left behind. Elsewhere the process group outlives its leader.
     if (job) job.close()
     else if (!gone || process.platform !== 'win32') await killTree(pid).catch(() => {})
-    if (!gone) {
-      await Promise.race([ended, new Promise<void>((resolve) => { wait = setTimeout(resolve, grace) })])
-      clearTimeout(wait)
-    }
+    // Killed (or already gone), so `ended` settles: 'close' once it and its streams are done, or a failed spawn. Return only then.
+    await ended
   }
 }
