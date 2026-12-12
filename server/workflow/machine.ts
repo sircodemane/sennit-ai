@@ -31,7 +31,7 @@ export type MachineEvent =
   | { type: 'clone_ready'; clone: CloneInfo; setupCommand?: string }
   | { type: 'push_finished'; commit: string; ok: boolean; error?: string }
   | { type: 'setup_finished'; ok: boolean; output: string }
-  | { type: 'prepare_failed'; error: string }
+  | { type: 'prepare_failed'; error: string; reason?: 'git_identity_missing' }
   | { type: 'restarted' }
   | { type: 'gates_changed' } // the person saved settings: a push waiting on the gate may go now
   | { type: 'dependencies_changed' } // an upstream task in another feature changed: a blocked task may go now
@@ -126,7 +126,7 @@ function handle(st: Step, e: MachineEvent): string | undefined {
     case 'clone_ready': return onCloneReady(st, e.clone, e.setupCommand)
     case 'push_finished': return onPushFinished(st, e.commit, e.ok, e.error)
     case 'setup_finished': return onSetupFinished(st, e.ok, e.output)
-    case 'prepare_failed': return onPrepareFailed(st, e.error)
+    case 'prepare_failed': return onPrepareFailed(st, e.error, e.reason)
     case 'restarted': return onRestarted(st)
     case 'gates_changed': return gatesChanged(st)
     // A waiting first task with nothing live: the edit that removed the blocked task before it.
@@ -645,10 +645,10 @@ function onSetupFinished(st: Step, ok: boolean, output: string): undefined {
   }
 }
 
-function onPrepareFailed(st: Step, error: string): undefined {
+function onPrepareFailed(st: Step, error: string, reason: 'git_identity_missing' | undefined): undefined {
   const f = st.s.feature
   if (f.phase !== 'preparing') return
-  f.blocked = { reason: 'setup_failed', detail: error, retry: 'prepare' }
+  f.blocked = { reason: reason ?? 'setup_failed', detail: error, retry: 'prepare' }
 }
 
 /**

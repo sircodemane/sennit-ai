@@ -5,7 +5,7 @@ import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { cloneDir, samePath, snapshotDir } from '../paths.ts'
+import { canonicalPath, cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
@@ -36,6 +36,11 @@ export type WorkflowSessions = {
 
 export type RunnerDeps = {
   home: string
+  /**
+   * The home as the person typed it, when `home` has been resolved: the leak check looks for both spellings. `load`
+   * resolves `home` itself and defaults this to `home` as given.
+   */
+  typedHome?: string
   db: Db
   projects: { get(id: string): ProjectInfo | undefined; list(): ProjectInfo[] }
   settings(): Settings
@@ -127,10 +132,13 @@ export function landingNotes(tasks: Task[]): LandingNote[] {
  * Sennit's folder (resolved) as the leak check looks for it: clones and snapshots live under it, so it covers every
  * local link. Windows paths are written with either slash; elsewhere a backslash is no separator.
  */
-export function homeNeedles(home: string, platform: NodeJS.Platform = process.platform): string[] {
-  if (platform !== 'win32') return [home]
-  return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
+export function homeNeedles(home: string, platform: NodeJS.Platform = process.platform, typed?: string): string[] {
+  const spellings = typed === undefined ? [home] : [home, typed] // a path written in the spelling it was typed is a leak too
+  if (platform !== 'win32') return [...new Set(spellings)]
+  return [...new Set(spellings.flatMap((h) => [h.replaceAll('/', '\\'), h.replaceAll('\\', '/')]))]
 }
+
+const GIT_IDENTITY_MISSING = `Git doesn't know who you are in this project, so Claude and Sennit can't commit. Set both, then Retry: git config --global user.name "Your Name" and git config --global user.email you@example.com (or without --global, in this project only).`
 
 export class WorkflowRunner {
   private readonly deps: RunnerDeps
@@ -155,6 +163,8 @@ export class WorkflowRunner {
    * at a time. The clean-up leaves a held folder alone; a link holds its folder until its result is applied.
    */
   private readonly snapshotHolds = new Map<string, { users: number; chain: Promise<unknown> }>()
+  /** Counts the work the runner took on: jobs, tracked effects, setup commands, pushes and review writes. `settled` compares it. */
+  private workTaken = 0
 
   private constructor(deps: RunnerDeps) {
     this.deps = deps
@@ -173,7 +183,10 @@ export class WorkflowRunner {
    * Then snapshots no task uses any more are deleted.
    */
   static async load(deps: RunnerDeps): Promise<WorkflowRunner> {
-    const r = new WorkflowRunner(deps)
+    // One real spelling of the home from here on, so clone and snapshot folders, the snapshot holds, the clean-up's
+    // listing and the leak check all agree. The leak check also looks for the spelling it was given.
+    const home = await canonicalPath(deps.home)
+    const r = new WorkflowRunner({ ...deps, home, typedHome: deps.typedHome ?? path.resolve(deps.home) })
     const entries = (await r.store.loadAll()).map(({ feature, tasks }) => newEntry(feature, tasks))
     for (const e of entries) r.features.set(e.feature.id, e)
     // No assessor runs after a restart: its messages go back to pending, to be assessed on Resume or with the next
@@ -360,11 +373,17 @@ export class WorkflowRunner {
   async shutdown(): Promise<void> {
     this.closing = true
     this.batcher.cancelAll()
+    const setups: Promise<unknown>[] = []
     for (const e of this.features.values()) {
       e.stopping = true
-      e.setup?.cancel()
+      if (e.setup) {
+        e.setup.cancel()
+        setups.push(e.setup.done)
+      }
       e.setup = undefined
     }
+    // A cancelled setup is only gone once its kill has finished (Windows locks the clone folder until then).
+    await Promise.allSettled(setups)
     await Promise.all([...this.features.values()].map(async (e) => {
       await e.pushChain
       await this.drain(e)
@@ -406,10 +425,31 @@ export class WorkflowRunner {
 
   // ---- the queue ----
 
-  /** Runs `job` after every earlier job on this feature. */
+  /**
+   * Resolves once the runner has nothing of its own left to do: every feature's queue is empty, no prepare, session
+   * start, link, setup command, push or review write is running, and no assessment batch waits (a waiting one starts
+   * now, as if its quiet period were over). Work that finishing work schedules is waited for too: it returns only once
+   * a whole pass took on nothing new. Claude's sessions are not waited for: what they do next is news from outside.
+   * For tests: product code never needs to wait for everything.
+   */
+  async settled(): Promise<void> {
+    for (;;) {
+      const taken = this.workTaken
+      this.batcher.flush()
+      await Promise.all([...this.features.values()].map(async (e) => {
+        await this.drain(e)
+        await e.setup?.done
+        await e.pushChain
+        await e.reviewWrites
+      }))
+      if (this.workTaken === taken && this.batcher.pending() === 0) return
+    }
+  }
+
   /** Runs `job` after every earlier job on this feature. Only `internal` jobs are taken while the feature is stopping. */
   private enqueue<T>(e: Entry, job: () => Promise<T>, internal = false): Promise<T> {
     if (!internal && (this.closing || e.stopping)) return Promise.reject(new Error(this.closing ? SHUTTING_DOWN : REMOVING))
+    this.workTaken += 1
     const p = e.queue.then(job)
     e.queue = p.catch(() => {})
     return p
@@ -436,6 +476,7 @@ export class WorkflowRunner {
       .catch((err) => console.error(`Sennit effect failed for feature ${e.feature.id}: ${errorText(err)}`))
       .then(() => { e.inflight.delete(p) })
     e.inflight.add(p)
+    this.workTaken += 1
   }
 
   /** Waits until no tracked effect is running and the queue is empty. */
@@ -517,7 +558,7 @@ export class WorkflowRunner {
   }
 
   private homeNeedles(): string[] {
-    return homeNeedles(path.resolve(this.deps.home))
+    return homeNeedles(this.deps.home, process.platform, this.deps.typedHome)
   }
 
   private async setTasks(e: Entry, edits: unknown, confirmRemove: boolean): Promise<void> {
@@ -748,17 +789,30 @@ export class WorkflowRunner {
    * and removed on the folder's own chain, so a link that starts meanwhile makes it again after. Errors are logged.
    */
   private async removeUnusedSnapshots(): Promise<void> {
-    const root = path.join(this.deps.home, 'snapshots')
-    const linked = (dir: string) => [...this.features.values()].some((e) => e.tasks.some((t) => t.links?.some((l) => l.path !== undefined && samePath(l.path, dir))))
+    const root = path.join(this.deps.home, 'snapshots') // the home is already real (see `load`)
+    // A link records the path as it was spelled when made, so both sides are compared by their real path. A stored
+    // path that can't be resolved (a link loop, no permission) is compared as written: it never stops a load or remove.
+    const real = (p: string) => canonicalPath(p).catch(() => path.resolve(p))
+    const linked = async (dir: string): Promise<boolean> => {
+      const realDir = await real(dir)
+      for (const e of this.features.values()) {
+        for (const t of e.tasks) {
+          for (const l of t.links ?? []) {
+            if (l.path !== undefined && samePath(await real(l.path), realDir)) return true
+          }
+        }
+      }
+      return false
+    }
     const list = (dir: string) => fs.readdir(dir, { withFileTypes: true }).then((d) => d.filter((x) => x.isDirectory()).map((x) => x.name), () => [] as string[])
     for (const featureDir of await list(root)) {
       for (const commit of await list(path.join(root, featureDir))) {
         const dir = path.join(root, featureDir, commit)
-        if (linked(dir) || this.snapshotHolds.has(path.resolve(dir))) continue // in use: never waited on
+        if (this.snapshotHolds.has(path.resolve(dir)) || await linked(dir)) continue // in use: never waited on
         const hold = this.holdSnapshot(dir)
         try {
           await hold.run(async (users) => {
-            if (users === 1 && !linked(dir)) await this.git.removeSnapshot(dir)
+            if (users === 1 && !(await linked(dir))) await this.git.removeSnapshot(dir)
           })
         } catch (err) {
           console.error(`Sennit could not remove the unused snapshot ${dir}: ${errorText(err)}`)
@@ -795,11 +849,13 @@ export class WorkflowRunner {
         this.runSetup(e, feature)
         return
       case 'push':
+        this.workTaken += 1
         e.pushChain = e.pushChain.then(() => this.push(e)).catch((err) => {
           console.error(`Sennit could not push feature ${e.feature.id}: ${errorText(err)}`)
         })
         return
       case 'write_review': {
+        this.workTaken += 1
         const write = this.store.writeReview(feature, effect.taskId, effect.review).then(() => {}, (err) => {
           console.error(`Sennit could not save a review for feature ${feature.id}: ${errorText(err)}`)
         })
@@ -1006,6 +1062,10 @@ export class WorkflowRunner {
       if (!clone) {
         const project = this.deps.projects.get(f.projectId)
         if (!project?.gitRoot) throw new Error('Features need a git project.')
+        const who = await this.git.identity(project.gitRoot)
+        if (!who.name || !who.email) {
+          return this.post(e, { type: 'prepare_failed', error: GIT_IDENTITY_MISSING, reason: 'git_identity_missing' }, { landing: true })
+        }
         clone = await this.git.createClone({
           projectPath: project.path, gitRoot: project.gitRoot, clonePath: cloneDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
         })
@@ -1166,6 +1226,7 @@ export class WorkflowRunner {
     e.setup?.cancel()
     const handle = this.git.runSetup(command, cwd)
     e.setup = handle
+    this.workTaken += 1
     void handle.done.then((r) => {
       if (e.setup === handle) e.setup = undefined
       this.post(e, { type: 'setup_finished', ok: r.ok, output: r.output })

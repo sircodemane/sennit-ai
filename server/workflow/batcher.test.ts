@@ -50,6 +50,18 @@ describe('Batcher', () => {
     expect(fired.map((f) => f.key)).toEqual(['b'])
   })
 
+  it('flush fires every waiting batch now, and pending counts them', () => {
+    const { b, fired } = make()
+    b.poke('a')
+    b.poke('b')
+    expect(b.pending()).toBe(2)
+    b.flush()
+    expect(fired).toEqual([{ key: 'a', at: 0 }, { key: 'b', at: 0 }])
+    expect(b.pending()).toBe(0)
+    vi.advanceTimersByTime(300_000)
+    expect(fired).toHaveLength(2)
+  })
+
   it('with a quiet period of 0 fires on the timer, never inside poke', () => {
     const fired: string[] = []
     const b = new Batcher({ quietMs: 0, maxWaitMs: 120_000, fire: (key) => fired.push(key) })

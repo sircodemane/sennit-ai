@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { Settings } from '../shared/types.ts'
 import { fakeLaunch, tmpHome } from '../test/helpers.ts'
+import { waitFor } from '../test/wait.ts'
 import { createSennit } from './app.ts'
 import { dbFile, openDb } from './db/db.ts'
 import { defaultSettings, loadSettings } from './store/settings.ts'
@@ -62,8 +63,7 @@ it('M1: a cache save racing gate saves does not bring back old gates; the stored
   }
   await created
   // Wait for the cache save to land rather than for a fixed time.
-  const deadline = Date.now() + 5_000
-  while (stored().cache.cliVersion !== '2.1.337' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
+  await waitFor(() => stored().cache.cliVersion === '2.1.337', 'the cache save')
 
   const row = stored()
   expect(row.gates.personal.map((r) => r.id)).toEqual(['three'])
@@ -89,8 +89,7 @@ it('a settings save keeps the cache Sennit saved, not the stale copy the page se
   expect(stale.cache.cliVersion).toBeNull()
 
   await post(sennit.port, '/api/sessions', { projectId: project.body.id, cwd: projectDir, model: 'm', permissionMode: 'default', prompt: 'hi' })
-  const deadline = Date.now() + 5_000
-  while (stored().cache.cliVersion !== '2.1.337' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
+  await waitFor(() => stored().cache.cliVersion === '2.1.337', 'the cache save')
   expect(stored().cache.cliVersion).toBe('2.1.337')
 
   const reply = await post(sennit.port, '/api/settings', { ...stale, gates: { personal: [], projects: {} } })

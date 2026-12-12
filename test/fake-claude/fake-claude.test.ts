@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { fakeLaunch, readTranscript, tmpHome } from '../helpers.ts';
+import { waitFor } from '../wait.ts';
 
 /** The environment without Claude's own variables, which are set when the suite runs from a Claude session (in Sennit or not). */
 function outerEnv(): NodeJS.ProcessEnv {
@@ -19,22 +20,17 @@ function run(launch: ReturnType<typeof fakeLaunch>, args: string[] = [], env: Re
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const frames: any[] = [];
-  const waiting: Array<() => void> = [];
   readline.createInterface({ input: child.stdout }).on('line', (l) => {
     frames.push(JSON.parse(l));
-    waiting.splice(0).forEach((w) => w());
   });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
   child.stdin.on('error', () => {});
   const exited = new Promise<number | null>((r) => child.on('close', r));
   const send = (f: unknown) => child.stdin.write(JSON.stringify(f) + '\n');
+  /** Waits until the frames so far satisfy `pred`; the test's timeout is the budget. */
   const until = async (pred: (f: any[]) => boolean) => {
-    const deadline = Date.now() + 10_000;
-    while (!pred(frames)) {
-      if (Date.now() > deadline) throw new Error('timeout; stderr: ' + stderr);
-      await new Promise<void>((r) => { waiting.push(r); setTimeout(r, 200); });
-    }
+    await waitFor(() => pred(frames), 'the frames the test expects');
   };
   const init = () => send({ type: 'control_request', request_id: 'i1', request: { subtype: 'initialize', hooks: {} } });
   return { child, frames, send, until, exited, init, stderr: () => stderr };
@@ -131,7 +127,9 @@ describe('fake claude', () => {
       await p.until((f) => f.some((x) => x.request?.subtype === 'hook_callback'));
       const hook = p.frames.find((f) => f.request?.subtype === 'hook_callback');
       expect(hook.request.callback_id).toBe('custom');
-      await new Promise((r) => setTimeout(r, 100));
+      // The fake handles frames in order: once it has acknowledged this one, it has had its chance to run past the await.
+      p.send({ type: 'control_request', request_id: 'barrier', request: { subtype: 'set_model' } });
+      await p.until((f) => f.some((x) => x.response?.request_id === 'barrier'));
       expect(p.frames.some((f) => f.subtype === 'after_await')).toBe(false);
       p.send({ type: 'control_response', response: { subtype: 'success', request_id: hook.request_id, response: {} } });
       await p.until((f) => f.some((x) => x.subtype === 'after_await'));
@@ -190,16 +188,15 @@ describe('fake claude', () => {
     const launch = fakeLaunch('no-init-reply.json');
     const p = run(launch);
     p.init();
-    const deadline = Date.now() + 10_000;
-    while ((await readTranscript(launch.transcript).catch(() => [])).length < 2 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 200));
-    expect(p.frames).toEqual([]);
+    await waitFor(async () => (await readTranscript(launch.transcript).catch(() => [])).length >= 2, 'the initialize request in the transcript');
+    // The fake handles frames in order: once it has acknowledged this one, it has had its chance to answer initialize.
+    p.send({ type: 'control_request', request_id: 'barrier', request: { subtype: 'set_model' } });
+    await p.until((f) => f.some((x) => x.response?.request_id === 'barrier'));
+    expect(p.frames.map((f) => f.response?.request_id)).toEqual(['barrier']);
     const t = await readTranscript(launch.transcript);
     expect(t[1].request.subtype).toBe('initialize');
     p.child.stdin.end();
-    await new Promise((r) => setTimeout(r, 200));
+    await waitFor(async () => (await readTranscript(launch.transcript)).some((f) => f.eof), 'the fake to see stdin close');
     expect(p.child.exitCode).toBeNull(); // the sleep step keeps it alive past EOF
     p.child.kill();
     await p.exited;

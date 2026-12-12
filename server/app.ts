@@ -1,22 +1,24 @@
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
 import { fetchClaudeInfo } from './claude/claude-info.ts'
 import { computeHealth } from './health.ts'
-import { claudeInfoDir, PRIVATE_DIR } from './paths.ts'
+import { canonicalPath, claudeInfoDir, PRIVATE_DIR } from './paths.ts'
 import type { App } from './http/routes.ts'
 import { defaultFolderPicker } from './pick-folder.ts'
 import { startHttpServer } from './http/server.ts'
 import { SseHub } from './http/sse.ts'
 import { Inbox } from './sessions/inbox.ts'
 import { SessionManager } from './sessions/manager.ts'
-import type { SessionManagerDeps } from './sessions/manager.ts'
+import type { ClaudeCommand } from './sessions/manager.ts'
 import { dbFile } from './db/db.ts'
 import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { ProjectStore } from './store/projects.ts'
+import type { SessionMeta } from './store/session-log.ts'
 import { WorkflowRunner } from './workflow/runner.ts'
 import { loadSettings, settingsWriter, validateSettings } from './store/settings.ts'
 
@@ -28,8 +30,11 @@ export type SennitOptions = {
   token: string
   staticDir: string | null
   devOrigin?: string
-  /** How to run `claude`. Default: what `resolveClaude(settings.claudePath)` finds, or its error text as the error. */
-  claudeCommand?: SessionManagerDeps['claudeCommand']
+  /**
+   * How to run `claude`: for the session `meta` describes, or with no meta for the read of Claude's models and account.
+   * Default: what `resolveClaude(settings.claudePath)` finds, or its error text as the error.
+   */
+  claudeCommand?: (meta?: SessionMeta) => Promise<ClaudeCommand>
   /** Finds `claude` for the health check and the default `claudeCommand`. Tests pass a fake so the real one never runs. */
   resolveClaude?: typeof defaultResolveClaude
   /**
@@ -51,7 +56,7 @@ export type SennitOptions = {
   assessQuietMs?: number
 }
 
-export type Sennit = { url: string; port: number; manager: SessionManager; shutdown(): Promise<void> }
+export type Sennit = { url: string; port: number; manager: SessionManager; runner: WorkflowRunner; shutdown(): Promise<void> }
 
 function loadValidSettings(home: string, db: Db): Settings {
   const settings = loadSettings(db)
@@ -81,7 +86,8 @@ function removeFailedImport(home: string, created: boolean, err: unknown): void 
 
 /** Join the store, the session manager, the inbox, the event hub and the HTTP server into one running Sennit. */
 export async function createSennit(opts: SennitOptions): Promise<Sennit> {
-  const { home } = opts
+  const typedHome = opts.home
+  let home = typedHome // resolved once the folder exists, before anything derives a path from it
   const resolve = opts.resolveClaude ?? defaultResolveClaude
   const inbox = new Inbox()
   // Replaced before the link is printed: nobody can connect before then without the token.
@@ -101,7 +107,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     return value
   }
   const currentSettings = (): Settings => loaded(settings, 'Settings are')
-  const claudeCommand: SessionManagerDeps['claudeCommand'] = opts.claudeCommand ?? (async () => {
+  const claudeCommand: (meta?: SessionMeta) => Promise<ClaudeCommand> = opts.claudeCommand ?? (async () => {
     const found = await resolve(currentSettings().claudePath)
     if ('error' in found) throw new Error(found.error)
     return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
@@ -234,6 +240,9 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   try {
     await opts.beforeLoad?.(server.port)
 
+    // The folder must exist to be resolved; from here every path derived from it (clones, snapshots, the leak check) is real.
+    fs.mkdirSync(home, { recursive: true, mode: PRIVATE_DIR })
+    home = await canonicalPath(home)
     const created = !fs.existsSync(dbFile(home))
     const store = openStore(home)
     db = store
@@ -272,6 +281,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     await sessions.load()
     runner = await WorkflowRunner.load({
       home,
+      typedHome: path.resolve(typedHome),
       db: store,
       projects: projectStore,
       settings: currentSettings,
@@ -285,7 +295,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       sessions.tick(Date.now()).catch((err: unknown) => console.warn(`Sennit could not put idle sessions to sleep: ${(err as Error).message}`))
     }, TICK_MS)
     tick.unref()
-    return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager: sessions, shutdown }
+    return { url: `http://127.0.0.1:${server.port}/?t=${opts.token}`, port: server.port, manager: sessions, runner, shutdown }
   } catch (err) {
     await shutdown().catch(() => {})
     throw err
