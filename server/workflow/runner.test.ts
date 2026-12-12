@@ -31,10 +31,20 @@ class FakeSessions implements WorkflowSessions {
   hold: Promise<void> | undefined
   private n = 0
   private all = new Map<string, SessionSummary>()
+  private holds: ReturnType<typeof gate>[] = []
+  private heldCount = 0
+
+  /** Settles once the `n`th create (counting from 1) to find `hold` set is waiting on it. */
+  holding(n: number): Promise<void> {
+    return (this.holds[n - 1] ??= gate()).promise
+  }
 
   async create(req: NewSessionRequest): Promise<SessionSummary> {
     this.created.push(req)
-    if (this.hold) await this.hold
+    if (this.hold) {
+      (this.holds[this.heldCount++] ??= gate()).open()
+      await this.hold
+    }
     if (this.failCreates > 0) {
       this.failCreates -= 1
       throw new Error('Claude could not start')
@@ -165,9 +175,22 @@ async function waitFor<T>(get: () => T | undefined | false | null | Promise<T | 
     await new Promise((r) => setTimeout(r, 10))
   }
 }
+/** Waits until every runner this test loaded has nothing of its own left to do. */
+async function settle(): Promise<void> {
+  await Promise.all(runners.map((r) => r.settled()))
+}
+/** Settles, then reads `get`: what the test waits for must hold once the runners have nothing left to do. */
+async function afterSettle<T>(get: () => T | undefined | false | null | Promise<T | undefined | false | null>, what: string): Promise<T> {
+  await settle()
+  const v = await get()
+  if (!v) throw new Error(`the runners settled without ${what}`)
+  return v
+}
 const view = (id: string, r: WorkflowRunner = runner): FeatureView => r.get(id)!
-const waitLive = (id: string, sessionId: string, r: WorkflowRunner = runner) =>
-  waitFor(() => view(id, r).live?.sessionId === sessionId, `live session ${sessionId}`)
+async function expectLive(id: string, sessionId: string, r: WorkflowRunner = runner): Promise<void> {
+  await settle()
+  expect(view(id, r).live?.sessionId).toBe(sessionId)
+}
 async function commitIn(dir: string, file: string) {
   await fs.writeFile(path.join(dir, file), `${file}\n`)
   await run('git', ['add', file], { cwd: dir })
@@ -181,33 +204,40 @@ function gate() {
   const promise = new Promise<void>((r) => (open = r))
   return { promise, open }
 }
-/** A GitOps whose createClone waits for the returned gate once `started` is set. */
+/** A GitOps whose createClone waits for the returned gate; `started` settles once it was called. */
 function heldClone() {
   const g = gate()
-  let started = false
+  const called = gate()
   let creates = 0
   const ops: GitOps = {
     ...git,
     async createClone(o) {
       creates += 1
-      started = true
+      called.open()
       await g.promise
       return git.createClone(o)
     },
   }
-  return { ops, open: g.open, started: () => started, creates: () => creates }
+  return { ops, open: g.open, started: called.promise, creates: () => creates }
 }
-/** A GitOps whose pushBack calls each wait for their own gate, logging when each starts and ends. */
+/**
+ * A GitOps whose pushBack calls each wait for their own gate, logging when each starts and ends. `started(i)` settles
+ * once call `i` began; `free()` opens every gate, and later calls no longer wait.
+ */
 function heldPush() {
-  const opens: (() => void)[] = []
+  const gates: ReturnType<typeof gate>[] = []
+  const starts: ReturnType<typeof gate>[] = []
+  const nth = (list: ReturnType<typeof gate>[], i: number) => (list[i] ??= gate())
+  let calls = 0
+  let freed = false
   const log: string[] = []
   const ops: GitOps = {
     ...git,
     async pushBack(o) {
+      const i = calls++
       log.push(`start ${o.commit}`)
-      const g = gate()
-      opens.push(g.open)
-      await g.promise
+      nth(starts, i).open()
+      if (!freed) await nth(gates, i).promise
       try {
         await git.pushBack(o)
       } finally {
@@ -215,7 +245,27 @@ function heldPush() {
       }
     },
   }
-  return { ops, log, calls: () => opens.length, open: (i: number) => opens[i]() }
+  return {
+    ops, log, calls: () => calls,
+    started: (i: number) => nth(starts, i).promise,
+    open: (i: number) => nth(gates, i).open(),
+    free: () => {
+      freed = true
+      for (const g of gates) g.open()
+    },
+  }
+}
+/** A GitOps over `base` whose `started` settles once it starts a setup command (the clone is recorded by then). */
+function watchedSetup(base: GitOps = git) {
+  const called = gate()
+  const ops: GitOps = {
+    ...base,
+    runSetup(command, cwd) {
+      called.open()
+      return base.runSetup(command, cwd)
+    },
+  }
+  return { ops, started: called.promise }
 }
 /** The commit `refs/heads/<branch>` is at in `dir`, or undefined. */
 const refIn = (dir: string, branch: string) =>
@@ -233,7 +283,7 @@ async function toPlanReview(title = 'CSV export') {
   const f = await runner.create(project.id, title, 'Export rows as CSV')
   expect(await tool('s1', 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
   await runner.act(f.id, { type: 'plan_it' })
-  await waitLive(f.id, 's2')
+  await expectLive(f.id, 's2')
   expect(await tool('s2', 'save_tasks', { tasks: [planned('a'), planned('b')] })).toEqual({ ok: true, text: 'Saved 2 tasks. Stop here.' })
   return f
 }
@@ -241,7 +291,7 @@ async function toPlanReview(title = 'CSV export') {
 async function toImplementer() {
   const f = await toPlanReview()
   await runner.act(f.id, { type: 'start' })
-  await waitLive(f.id, 's3')
+  await expectLive(f.id, 's3')
   return { f, clone: view(f.id).clone! }
 }
 /** Commits `file` in the clone and has `sessionId` finish its task; returns that commit (the end commit once approved). */
@@ -274,22 +324,9 @@ describe('WorkflowRunner.settled', { timeout: 30_000 }, () => {
   })
 
   it('settled waits for work scheduled by work it waited on', async () => {
-    // The first push waits for the test; later ones go straight through.
-    const first = gate()
-    const firstStarted = gate()
-    let pushes = 0
-    const ops: GitOps = {
-      ...git,
-      async pushBack(o) {
-        if (++pushes === 1) {
-          firstStarted.open()
-          await first.promise
-        }
-        return git.pushBack(o)
-      },
-    }
+    const held = heldPush()
     await runner.shutdown()
-    runner = await load(ops)
+    runner = await load(held.ops)
     const gates = (pushBack: 'auto' | 'ask') => {
       settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack, dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     }
@@ -301,7 +338,7 @@ describe('WorkflowRunner.settled', { timeout: 30_000 }, () => {
     await finishTask(f.id, 's4', 'b.txt')
     gates('auto')
     runner.gatesChanged() // the first push goes, for t1's end commit
-    await firstStarted.promise
+    await held.started(0)
     gates('ask')
     await runner.act(f.id, { type: 'approve', taskId: 't2' }) // the target moves on with no push of its own
     const tip = view(f.id).push!.target!
@@ -309,11 +346,11 @@ describe('WorkflowRunner.settled', { timeout: 30_000 }, () => {
     gates('auto')
     // The first push's landing queues a second push for the new target: settled waits for that one too.
     const settling = runner.settled()
-    first.open()
+    held.free()
     await settling
     expect(view(f.id).push).toEqual({ target: tip, pushed: tip })
     expect(await refIn(repo, 'sennit/csv-export')).toBe(tip)
-    expect(pushes).toBe(2)
+    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`, `start ${tip}`, `end ${tip}`])
   })
 })
 
@@ -332,46 +369,46 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(await tool('s1', 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
     expect(await runner.spec(f.id)).toEqual({ version: 1, markdown: '# Spec' })
     await runner.act(f.id, { type: 'plan_it' })
-    await waitLive(f.id, 's2')
+    await expectLive(f.id, 's2')
     expect(fake.created[1]).toMatchObject({ cwd: project.path, title: 'CSV export · planning', workflow: { role: 'planning', kind: 'planning' }, prompt: expect.stringContaining('# Spec') })
     expect(await tool('s2', 'save_tasks', { tasks: [planned('a'), planned('b')] })).toEqual({ ok: true, text: 'Saved 2 tasks. Stop here.' })
     expect(featureAttention(view(f.id))).toEqual({ kind: 'plan_review' })
 
     await runner.act(f.id, { type: 'start' })
-    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    const clone = await afterSettle(() => view(f.id).clone, 'clone')
     expect(clone.branch).toBe('sennit/csv-export')
     expect(clone.path).toBe(path.join(home, 'clones', project.id, 'csv-export'))
     expect(await currentBranch(clone.path)).toBe('sennit/csv-export')
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
     expect(fake.created[2]).toMatchObject({ cwd: clone.sessionCwd, title: 'CSV export · task 1 · implementer', workflow: { taskId: 't1', role: 'implementer', kind: 'implementer' } })
     expect(path.relative(clone.path, fake.created[2].cwd).startsWith('..')).toBe(false)
     // The first task starts from the new clone's HEAD.
     expect(view(f.id).tasks[0]).toMatchObject({ startCommit: clone.baseCommit, sessions: [{ sessionId: 's3', startHead: clone.baseCommit }] })
     await commitIn(clone.sessionCwd, 'a.txt')
     expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     expect(fake.created[3]).toMatchObject({ title: 'CSV export · task 1 · reviewer', workflow: { role: 'reviewer', kind: 'reviewer' }, prompt: expect.stringContaining('a.txt') })
     expect(await tool('s4', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
     expect(view(f.id).tasks[0].status).toBe('your_review')
     expect(featureAttention(view(f.id))).toEqual({ kind: 'task_review', taskId: 't1' })
     expect((await runner.diff(f.id, 't1')).map((d) => d.path)).toEqual(['a.txt'])
     expect(await runner.diff(f.id, 't2')).toEqual([])
-    await waitFor(async () => (await runner.reviews(f.id, 't1')).length === 1, 'review written')
+    await afterSettle(async () => (await runner.reviews(f.id, 't1')).length === 1, 'review written')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
 
-    await waitLive(f.id, 's5')
+    await expectLive(f.id, 's5')
     expect(fake.created[4].prompt).toContain('Task a: did a') // earlier tasks
     await commitIn(clone.sessionCwd, 'b.txt')
     expect(await tool('s5', 'finish_task', { summary: 'did b' })).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's6')
+    await expectLive(f.id, 's6')
     expect(await tool('s6', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
     await runner.act(f.id, { type: 'approve', taskId: 't2' })
     expect(view(f.id).phase).toBe('done')
     expect((await runner.diff(f.id, 't2')).map((d) => d.path)).toEqual(['b.txt'])
     // The finished work is in the person's checkout on Sennit's branch; their own branch is untouched.
     const tip = (await run('git', ['rev-parse', 'HEAD'], { cwd: clone.path })).stdout.trim()
-    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === tip, 'the final push')
-    await waitFor(() => view(f.id).push?.pushed === tip, 'the push recorded')
+    await afterSettle(async () => (await refIn(repo, 'sennit/csv-export')) === tip, 'the final push')
+    await afterSettle(() => view(f.id).push?.pushed === tip, 'the push recorded')
     expect(await currentBranch(project.path)).toBe('main')
     expect(await exists(path.join(repo, 'a.txt'))).toBe(false)
     expect(events.some((e) => e.type === 'feature.updated' && e.feature.phase === 'done')).toBe(true)
@@ -382,23 +419,32 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('reads turn.done during the finish_task check as part of the same step (Review Focus 4)', async () => {
-    let slow = false
-    const slowGit: GitOps = {
+    // Once `hold` is set, the next clean check waits for it, saying when it started.
+    let hold: { checking: ReturnType<typeof gate>; release: ReturnType<typeof gate> } | undefined
+    const heldGit: GitOps = {
       ...git,
       async isClean(dir) {
-        if (slow) await new Promise((r) => setTimeout(r, 200))
+        const h = hold
+        hold = undefined
+        if (h) {
+          h.checking.open()
+          await h.release.promise
+        }
         return git.isClean(dir)
       },
     }
     await runner.shutdown()
-    runner = await load(slowGit)
+    runner = await load(heldGit)
     const { f, clone } = await toImplementer()
     await commitIn(clone.sessionCwd, 'a.txt')
-    slow = true
+    const h = { checking: gate(), release: gate() }
+    hold = h
     const reply = tool('s3', 'finish_task', { summary: 'did a' })
+    await h.checking.promise // the finish_task step is checking the clone
     runner.observe(turnDone('s3'))
+    h.release.open()
     expect(await reply).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     expect(view(f.id).tasks[0].status).toBe('agent_review')
     const statuses = events.flatMap((e) => (e.type === 'feature.updated' ? e.feature.tasks.map((t) => t.status) : []))
     expect(statuses).not.toContain('needs_you')
@@ -409,72 +455,72 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const { f, clone } = await toImplementer()
     await commitIn(clone.sessionCwd, 'a.txt')
     expect(await tool('s3', 'finish_task', { summary: 'did a' })).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     const issue = (problem: string) => ({ file: 'a.txt', problem, severity: 'important' })
     expect(await tool('s4', 'report_review', { result: 'issues', issues: [issue('round one bug')] })).toMatchObject({ ok: true })
-    await waitLive(f.id, 's5')
+    await expectLive(f.id, 's5')
     expect(view(f.id).tasks[0]).toMatchObject({ status: 'fixing', round: 1 })
     expect(fake.created[4]).toMatchObject({ workflow: { kind: 'fixer' }, prompt: expect.stringContaining('round one bug') })
     await commitIn(clone.sessionCwd, 'fix1.txt')
     expect(await tool('s5', 'finish_task', { summary: 'fixed one' })).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's6')
+    await expectLive(f.id, 's6')
     expect(await tool('s6', 'report_review', { result: 'issues', issues: [issue('round two bug')] })).toMatchObject({ ok: true })
-    await waitLive(f.id, 's7')
+    await expectLive(f.id, 's7')
     // The second fixer answers the second review, never the first one again.
     expect(fake.created[6].prompt).toContain('round two bug')
     expect(fake.created[6].prompt).not.toContain('round one bug')
     await commitIn(clone.sessionCwd, 'fix2.txt')
     expect(await tool('s7', 'finish_task', { summary: 'fixed two' })).toEqual({ ok: true, text: FINISHED_REPLY })
-    await waitLive(f.id, 's8')
+    await expectLive(f.id, 's8')
     expect(await tool('s8', 'report_review', { result: 'clean', issues: [] })).toMatchObject({ ok: true })
     expect(view(f.id).tasks[0]).toMatchObject({ status: 'your_review', round: 3 })
     expect(view(f.id).tasks[0].needsYou).toBeUndefined()
-    await waitFor(async () => (await runner.reviews(f.id, 't1')).length === 3, 'three reviews written')
+    await afterSettle(async () => (await runner.reviews(f.id, 't1')).length === 3, 'three reviews written')
   })
 
   it('a retried fixer answers the latest review', async () => {
     const { f, clone } = await toImplementer()
     await commitIn(clone.sessionCwd, 'a.txt')
     await tool('s3', 'finish_task', { summary: 'did a' })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     await tool('s4', 'report_review', { result: 'issues', issues: [{ file: 'a.txt', problem: 'the bug', severity: 'important' }] })
-    await waitLive(f.id, 's5')
+    await expectLive(f.id, 's5')
     runner.observe({ type: 'session.updated', session: { ...fake.get('s5')!, state: 'error', error: 'Claude exited' } })
-    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await afterSettle(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     await runner.act(f.id, { type: 'retry', taskId: 't1' })
-    await waitLive(f.id, 's6')
+    await expectLive(f.id, 's6')
     expect(fake.created[5]).toMatchObject({ workflow: { kind: 'fixer' }, prompt: expect.stringContaining('the bug') })
   })
 
   it('treats turn.done without the tool call as stopped without finishing', async () => {
     const { f } = await toImplementer()
     runner.observe(turnDone('s3'))
-    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await afterSettle(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing', retry: 'implementer' })
     await runner.act(f.id, { type: 'nudge' })
-    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t.includes('finish_task') && mode === 'next'), 'nudge sent')
+    await afterSettle(() => fake.sent.some(([id, t, mode]) => id === 's3' && t.includes('finish_task') && mode === 'next'), 'nudge sent')
   })
 
   it('a quick pause and resume does not read the interrupted turn as a stop', async () => {
     const { f } = await toImplementer()
     await runner.act(f.id, { type: 'pause' })
-    await waitFor(() => fake.interrupted.includes('s3'), 's3 interrupted')
+    await afterSettle(() => fake.interrupted.includes('s3'), 's3 interrupted')
     await runner.act(f.id, { type: 'resume' })
-    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
+    await afterSettle(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
     // The interrupted turn ends only now, after the resume.
     runner.observe(stoppedTurnDone('s3'))
     await expect(runner.act(f.id, { type: 'nudge' })).rejects.toThrow('Nothing to nudge.')
     expect(view(f.id).tasks[0]).toMatchObject({ status: 'implementing' })
     // A later stop the person makes in the chat still counts.
     runner.observe(stoppedTurnDone('s3'))
-    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await afterSettle(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'stopped_without_finishing' })
   })
 
   it('a workflow interrupt asks to stop background tasks too', async () => {
     const { f } = await toImplementer()
     await runner.act(f.id, { type: 'pause' })
-    await waitFor(() => fake.interrupted.includes('s3'), 's3 interrupted')
+    await afterSettle(() => fake.interrupted.includes('s3'), 's3 interrupted')
     expect(fake.interruptOpts[fake.interrupted.indexOf('s3')]).toEqual({ stopTasks: true })
   })
 
@@ -482,7 +528,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const f = await runner.create(project.id, 'CSV export')
     await tool('s1', 'save_spec', { markdown: '# Spec' })
     await runner.act(f.id, { type: 'plan_it' })
-    await waitLive(f.id, 's2')
+    await expectLive(f.id, 's2')
     const empty = await tool('s2', 'save_tasks', { tasks: [] })
     expect(empty).toEqual({ ok: false, error: 'Sennit could not save these tasks:\n- Give at least one task.' })
     const bad = await tool('s2', 'save_tasks', { tasks: [{ ...planned('a'), want: '' }, { ...planned('a'), dependsOn: ['zz'] }] })
@@ -498,11 +544,11 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const f = await toPlanReview()
     fake.failCreates = 1
     await runner.act(f.id, { type: 'start' })
-    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await afterSettle(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'session_failed', detail: 'Claude could not start', retry: 'implementer' })
     const creates = fake.created.length
     await runner.act(f.id, { type: 'retry', taskId: 't1' })
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
     expect(fake.created).toHaveLength(creates + 1)
     expect(view(f.id).tasks[0]).toMatchObject({ status: 'implementing', sessions: [{ sessionId: 's3', kind: 'implementer' }] })
   })
@@ -516,8 +562,8 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await runner.act(f.id, { type: 'replan' })
     g.open()
     fake.hold = undefined
-    await waitLive(f.id, 's3')
-    await waitFor(() => fake.interrupted.includes('s2'), 'stale planner interrupted')
+    await expectLive(f.id, 's3')
+    await afterSettle(() => fake.interrupted.includes('s2'), 'stale planner interrupted')
     expect(view(f.id).planningSessionIds).toEqual(['s3'])
     expect(await tool('s2', 'save_tasks', { tasks: [planned('a')] })).toMatchObject({ ok: false })
   })
@@ -525,7 +571,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('a session that errors needs you', async () => {
     const { f } = await toImplementer()
     runner.observe({ type: 'session.updated', session: { ...fake.get('s3')!, state: 'error', error: 'Claude exited' } })
-    await waitFor(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
+    await afterSettle(() => view(f.id).tasks[0].status === 'needs_you', 'needs you')
     expect(view(f.id).tasks[0].needsYou).toMatchObject({ reason: 'session_failed', detail: 'Claude exited' })
   })
 
@@ -534,7 +580,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     // Made after create picked the slug (create skips a slug whose branch exists).
     await run('git', ['branch', 'sennit/csv-export'], { cwd: repo })
     await runner.act(f.id, { type: 'start' })
-    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    const blocked = await afterSettle(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
     expect(blocked.detail).toContain('sennit/csv-export')
     expect(view(f.id).clone).toBeUndefined()
@@ -551,7 +597,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load({ ...git, createClone: (o) => { creates += 1; return git.createClone(o) } })
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    const blocked = await afterSettle(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'git_identity_missing', retry: 'prepare' })
     expect(blocked.detail).toContain('git config --global user.name')
     expect(creates).toBe(0)
@@ -571,19 +617,21 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const again = await load()
     expect(view(f.id, again).paused).toEqual({ resume: { kind: 'message', sessionId: 's3' } })
     await again.act(f.id, { type: 'resume' })
-    await waitFor(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
+    await afterSettle(() => fake.sent.some(([id, t, mode]) => id === 's3' && t === RESUME_TEXT && mode === 'next'), 'resume sent')
     expect(view(f.id, again).paused).toBeUndefined()
   })
 
   it('a restart during setup needs you, and retry reuses the recorded clone (Review Focus 2)', async () => {
     let creates = 0
     const counting: GitOps = { ...git, createClone: (o) => { creates += 1; return git.createClone(o) } }
+    const setup = watchedSetup(counting)
     await runner.shutdown()
-    runner = await load(counting)
+    runner = await load(setup.ops)
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "setTimeout(() => {}, 60000)"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    await setup.started
+    const clone = view(f.id).clone!
     expect(view(f.id).setup?.status).toBe('running')
     await runner.shutdown()
 
@@ -591,7 +639,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id, again)).toMatchObject({ phase: 'preparing', setup: { status: 'failed' }, blocked: { reason: 'setup_failed', retry: 'prepare' } })
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "0"' }
     await again.act(f.id, { type: 'retry' })
-    await waitLive(f.id, 's3', again)
+    await expectLive(f.id, 's3', again)
     expect(view(f.id, again)).toMatchObject({ phase: 'running', clone, setup: { status: 'ok' } })
     expect(creates).toBe(1)
   })
@@ -609,7 +657,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load(failing)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    const blocked = await afterSettle(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'prepare' })
     expect(blocked.detail).toContain('disk full')
     expect(blocked.detail).not.toContain('could not remove')
@@ -619,7 +667,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
 
     failCopy = false
     await runner.act(f.id, { type: 'retry' })
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
     expect(view(f.id)).toMatchObject({ phase: 'running', clone: { branch: 'sennit/csv-export' } })
   })
 
@@ -633,7 +681,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load(failing)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    const blocked = await afterSettle(() => view(f.id).blocked, 'blocked')
     expect(blocked.detail).toBe('Sennit could not copy the .worktreeinclude files: disk full (Sennit could not remove the new clone: folder locked)')
     await git.removeClone(path.join(home, 'clones', project.id, 'csv-export'))
   })
@@ -644,7 +692,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "require(\'fs\').writeFileSync(\'setup.txt\',\'1\')"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
     const clone = view(f.id).clone!
     expect(view(f.id).setup).toMatchObject({ status: 'ok', command: settings.workflow.projects[project.id].setupCommand })
     expect(await fs.readFile(path.join(clone.sessionCwd, 'setup.txt'), 'utf8')).toBe('1')
@@ -655,11 +703,11 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "console.log(\'boom\'); process.exit(3)"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    const blocked = await afterSettle(() => view(f.id).blocked, 'blocked')
     expect(blocked).toMatchObject({ reason: 'setup_failed', retry: 'setup' })
     expect(blocked.detail).toContain('boom')
     await runner.act(f.id, { type: 'continue_anyway' })
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
   })
 
   it('set_tasks edits waiting tasks and marks them edited', async () => {
@@ -667,7 +715,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await tool('s1', 'save_spec', { markdown: '# Spec' })
     await runner.act(f.id, { type: 'plan_it' })
     await expect(runner.act(f.id, { type: 'set_tasks', tasks: [] })).rejects.toThrow('Wait for the planner to finish.')
-    await waitLive(f.id, 's2')
+    await expectLive(f.id, 's2')
     await tool('s2', 'save_tasks', { tasks: [planned('a'), planned('b')] })
 
     const edit = (id: string | undefined, title: string) => ({ ...(id ? { id } : {}), title, now: 'n', want: 'w', doneWhen: 'd' })
@@ -706,18 +754,18 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     await finishTask(f.id, 's3', 'a.txt')
-    await waitLive(f.id, 's4')
-    await waitFor(() => branchListed('sennit/csv-export'), 'the push')
+    await expectLive(f.id, 's4')
+    await afterSettle(() => branchListed('sennit/csv-export'), 'the push')
     await runner.remove(f.id, { removeClone: true })
     expect(await branchListed('sennit/csv-export')).toBe(true)
     const again = await runner.create(project.id, 'CSV export')
     expect(again.slug).toBe('csv-export-2')
     await tool('s5', 'save_spec', { markdown: '# Spec' })
     await runner.act(again.id, { type: 'plan_it' })
-    await waitLive(again.id, 's6')
+    await expectLive(again.id, 's6')
     await tool('s6', 'save_tasks', { tasks: [planned('a')] })
     await runner.act(again.id, { type: 'start' })
-    const live = await waitFor(() => view(again.id).live?.sessionId, 'implementer live')
+    const live = await afterSettle(() => view(again.id).live?.sessionId, 'implementer live')
     expect(view(again.id)).toMatchObject({ phase: 'running', clone: { branch: 'sennit/csv-export-2' } })
     expect(view(again.id).blocked).toBeUndefined()
     expect(fake.get(live)?.workflow?.kind).toBe('implementer')
@@ -768,7 +816,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load(held.ops)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitFor(() => held.started(), 'createClone called')
+    await held.started
     const down = runner.shutdown()
     held.open()
     await down
@@ -779,7 +827,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id, again)).toMatchObject({ phase: 'running', paused: { resume: { kind: 'start', session: 'implementer', taskId: 't1' } } })
     expect(fake.created).toHaveLength(2) // no implementer started while closing
     await again.act(f.id, { type: 'resume' })
-    await waitLive(f.id, 's3', again)
+    await expectLive(f.id, 's3', again)
     expect(fake.created[2].cwd).toBe(clone!.sessionCwd)
     expect(held.creates()).toBe(1)
   })
@@ -790,7 +838,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     runner = await load(held.ops)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitFor(() => held.started(), 'createClone called')
+    await held.started
     const removing = runner.remove(f.id, { removeClone: true })
     held.open()
     await removing
@@ -806,7 +854,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const g = gate()
     fake.hold = g.promise
     await runner.act(f.id, { type: 'plan_it' })
-    await waitFor(() => fake.created.length === 2, 'planner create called')
+    await fake.holding(1) // the planner's create is called
     const removing = runner.remove(f.id, { removeClone: false })
     fake.hold = undefined
     g.open()
@@ -836,10 +884,14 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
   })
 
   it('remove during setup stops the setup before removing the clone', async () => {
+    const setup = watchedSetup()
+    await runner.shutdown()
+    runner = await load(setup.ops)
     settings.workflow.projects[project.id] = { setupCommand: 'node -e "setTimeout(() => {}, 60000)"' }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    await setup.started
+    const clone = view(f.id).clone!
     expect(view(f.id).setup?.status).toBe('running')
     await runner.remove(f.id, { removeClone: true })
     expect(await exists(clone.path)).toBe(false)
@@ -850,9 +902,14 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.projects[project.id] = {
       setupCommand: 'node -e "require(\'fs\').writeFileSync(\'setup.pid\', String(process.pid)); setTimeout(() => {}, 60000)"',
     }
+    const setup = watchedSetup()
+    await runner.shutdown()
+    runner = await load(setup.ops)
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    await setup.started
+    const clone = view(f.id).clone!
+    // The setup command is its own process: only its pid file says it is running.
     const pid = Number(await waitFor(async () => {
       const text = await fs.readFile(path.join(clone.sessionCwd, 'setup.pid'), 'utf8').catch(() => '')
       return text === '' ? undefined : text
@@ -865,28 +922,36 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const { f, clone } = await toImplementer()
     await commitIn(clone.sessionCwd, 'a.txt')
     await tool('s3', 'finish_task', { summary: 'did a' })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     const g = gate()
+    const order: string[] = []
     const realWrite = FeatureStore.prototype.writeReview
-    let started = false
-    const spy = vi.spyOn(FeatureStore.prototype, 'writeReview').mockImplementation(async function (this: FeatureStore, ...args) {
-      started = true
+    const writeSpy = vi.spyOn(FeatureStore.prototype, 'writeReview').mockImplementation(async function (this: FeatureStore, ...args) {
       await g.promise
-      return realWrite.apply(this, args)
+      const written = await realWrite.apply(this, args)
+      order.push('review written')
+      return written
     })
-    try {
-      await tool('s4', 'report_review', { result: 'clean', issues: [] })
-      await waitFor(() => started, 'review write started')
-      let done = false
-      const removing = runner.remove(f.id, { removeClone: false }).then(() => { done = true })
-      await new Promise((r) => setTimeout(r, 50))
-      expect(done).toBe(false)
+    const realRemove = FeatureStore.prototype.remove
+    const removeSpy = vi.spyOn(FeatureStore.prototype, 'remove').mockImplementation(async function (this: FeatureStore, ...args) {
+      order.push('store removed')
+      return realRemove.apply(this, args)
+    })
+    // The write is let go only once remove is stopping the sessions, the step before it would wait for the write.
+    const removeSession = fake.remove.bind(fake)
+    fake.remove = async (id) => {
       g.open()
-      await removing
+      return removeSession(id)
+    }
+    try {
+      await tool('s4', 'report_review', { result: 'clean', issues: [] }) // the review write starts, and waits
+      await runner.remove(f.id, { removeClone: false })
     } finally {
       g.open()
-      spy.mockRestore()
+      writeSpy.mockRestore()
+      removeSpy.mockRestore()
     }
+    expect(order).toEqual(['review written', 'store removed'])
     expect(await exists(featureDir(home, project.id, f.id))).toBe(false)
   })
 
@@ -917,7 +982,7 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    await afterSettle(() => view(f.id).push?.pushed === end, 'the push recorded')
     const result = await runner.remove(f.id, { removeClone: true })
     expect(result.cloneError).toBe(
       `Sennit deleted the feature but couldn't remove its clone at ${clone.path}. Delete that folder yourself; the branch ${clone.branch} in your project folder is kept. (${osText})`,
@@ -939,15 +1004,15 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await store.create(feature, '')
     await store.save(feature, [])
     const again = await load()
-    await waitFor(async () => (await refIn(repo, 'sennit/old')) === target, 'the push on load')
-    await waitFor(() => view('stored', again).push?.pushed === target, 'the push recorded')
+    await afterSettle(async () => (await refIn(repo, 'sennit/old')) === target, 'the push on load')
+    await afterSettle(() => view('stored', again).push?.pushed === target, 'the push recorded')
   })
 
   it('remove deletes the store folder and the clone, keeps the branch in the project folder', async () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f, clone } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
+    await afterSettle(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
     const meta = metaOf('s1')
     expect(await runner.remove(f.id, { removeClone: true })).toEqual({})
     expect(await exists(clone.path)).toBe(false)
@@ -973,9 +1038,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const { f, clone } = await toImplementer()
     expect(await runner.unpushed(f.id)).toBe(0)
     const end = await finishTask(f.id, 's3', 'a.txt')
-    await waitLive(f.id, 's4')
-    await waitFor(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
-    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    await expectLive(f.id, 's4')
+    await afterSettle(async () => (await refIn(repo, 'sennit/csv-export')) === end, 'the push')
+    await afterSettle(() => view(f.id).push?.pushed === end, 'the push recorded')
     expect(view(f.id).push).toEqual({ target: end, pushed: end })
     expect(await runner.unpushed(f.id)).toBe(0)
     await commitIn(clone.sessionCwd, 'b.txt')
@@ -992,11 +1057,11 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const end = await finishTask(f.id, 's3', 'a.txt')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
     expect(view(f.id).tasks[0].endCommit).toBe(end)
-    await waitFor(() => held.calls() === 1, 'the push started')
-    await waitLive(f.id, 's4')
+    await held.started(0)
     await commitIn(clone.sessionCwd, 'b.txt') // the next implementer's work, not yet reviewed
     held.open(0)
-    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    await expectLive(f.id, 's4')
+    expect(view(f.id).push?.pushed).toBe(end)
     expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
     expect(await runner.unpushed(f.id)).toBe(1)
   })
@@ -1008,17 +1073,17 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await run('git', ['checkout', '-q', '-b', 'sennit/csv-export'], { cwd: repo })
     const end = await finishTask(f.id, 's3', 'a.txt')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
-    const error = await waitFor(() => view(f.id).push?.error, 'the push error')
+    const error = await afterSettle(() => view(f.id).push?.error, 'the push error')
     expect(error).toContain('checked out')
     expect(view(f.id)).toMatchObject({ phase: 'running', push: { target: end } })
     expect(view(f.id).push?.pushed).toBeUndefined()
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     expect(view(f.id).tasks[1].status).toBe('implementing')
     expect(featureAttention(view(f.id))).toEqual({ kind: 'push' })
 
     await run('git', ['checkout', '-q', 'main'], { cwd: repo })
     await runner.act(f.id, { type: 'push' })
-    await waitFor(() => view(f.id).push?.pushed === end, 'the retried push recorded')
+    await afterSettle(() => view(f.id).push?.pushed === end, 'the retried push recorded')
     expect(view(f.id).push).toEqual({ target: end, pushed: end })
     expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
     expect(featureAttention(view(f.id))).toBeUndefined()
@@ -1029,11 +1094,11 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const { f } = await toImplementer()
     const end = await finishTask(f.id, 's3', 'a.txt')
     await runner.act(f.id, { type: 'approve', taskId: 't1' })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     expect(view(f.id).push).toEqual({ target: end })
     settings.workflow.gates = { ...settings.workflow.gates, pushBack: 'auto', dependencyStart: 'auto' }
     runner.gatesChanged()
-    await waitFor(() => view(f.id).push?.pushed === end, 'the push recorded')
+    await afterSettle(() => view(f.id).push?.pushed === end, 'the push recorded')
     expect(await refIn(repo, 'sennit/csv-export')).toBe(end)
   })
 
@@ -1045,9 +1110,9 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     project = { ...project, id: 'gone' }
     try {
       await runner.act(f.id, { type: 'approve', taskId: 't1' })
-      expect(await waitFor(() => view(f.id).push?.error, 'the push error')).toBe("Sennit can't find this feature's project.")
+      expect(await afterSettle(() => view(f.id).push?.error, 'the push error')).toBe("Sennit can't find this feature's project.")
       // The approval also started the next implementer, which needs the project too: that task needs you.
-      await waitFor(() => view(f.id).tasks.find((t) => t.id === 't2')?.status === 'needs_you', 'the next task needs you')
+      await afterSettle(() => view(f.id).tasks.find((t) => t.id === 't2')?.status === 'needs_you', 'the next task needs you')
     } finally {
       project = real
     }
@@ -1057,21 +1122,27 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     const held = heldPush()
     await runner.shutdown()
     runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+    const gates = (pushBack: 'auto' | 'ask') => {
+      settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack, dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+    }
+    // Task 1 is approved with the push on ask, so its implementer can start with nothing held yet.
+    gates('ask')
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(() => held.calls() === 1, 'the first push started')
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
+    gates('auto')
+    runner.gatesChanged() // the first push goes, and is held
+    await held.started(0)
     await finishTask(f.id, 's4', 'b.txt') // the last task: done, and the target moves to HEAD
-    await waitFor(() => view(f.id).phase === 'done', 'done')
+    expect(view(f.id).phase).toBe('done')
     const tip = view(f.id).push!.target!
-    await new Promise((r) => setTimeout(r, 50))
     expect(held.calls()).toBe(1) // the second push waits for the first
     held.open(0)
-    await waitFor(() => held.calls() === 2, 'the second push started')
+    await held.started(1)
     expect(held.log).toEqual([`start ${end1}`, `end ${end1}`, `start ${tip}`])
     held.open(1)
-    await waitFor(() => view(f.id).push?.pushed === tip, 'the last push recorded')
+    await settle()
+    expect(view(f.id).push?.pushed).toBe(tip)
     expect(await refIn(repo, 'sennit/csv-export')).toBe(tip)
     expect(held.calls()).toBe(2)
   })
@@ -1083,33 +1154,45 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(() => held.calls() === 1, 'the first push started')
+    await held.started(0)
     runner.gatesChanged() // as the route does on every settings save, e.g. when a model default changed
-    await new Promise((r) => setTimeout(r, 50))
-    held.open(0)
-    await waitFor(() => view(f.id).push?.pushed === end1, 'the push recorded')
-    await new Promise((r) => setTimeout(r, 50))
+    // A call that changes nothing, queued behind the gates_changed event: once it returns, the event was applied
+    // while the push still ran.
+    await tool('s1', 'list_features', {}) // the requirements session's tools take it
+    held.free() // an extra push would now run, not wait
+    await settle()
+    expect(view(f.id).push?.pushed).toBe(end1)
     expect(held.calls()).toBe(1)
   })
 
   it('remove waits for a running push before deleting the clone, and starts no queued one', async () => {
     const held = heldPush()
+    const ops: GitOps = {
+      ...held.ops,
+      async removeClone(p) {
+        held.log.push('remove clone')
+        return git.removeClone(p)
+      },
+    }
     await runner.shutdown()
-    runner = await load(held.ops)
-    settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+    runner = await load(ops)
+    const gates = (pushBack: 'auto' | 'ask') => {
+      settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack, dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+    }
+    // Task 1 is approved with the push on ask, so its implementer can start with nothing held yet.
+    gates('ask')
     const { f, clone } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(() => held.calls() === 1, 'the first push started')
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
+    gates('auto')
+    runner.gatesChanged() // the first push goes, and is held
+    await held.started(0)
     await finishTask(f.id, 's4', 'b.txt') // queues a second push behind the first
-    let done = false
-    const removing = runner.remove(f.id, { removeClone: true }).then((r) => { done = true; return r })
-    await new Promise((r) => setTimeout(r, 50))
-    expect(done).toBe(false)
-    expect(await exists(clone.path)).toBe(true)
+    const removing = runner.remove(f.id, { removeClone: true })
     held.open(0)
     expect(await removing).toEqual({})
-    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`])
+    // The clone went only after the running push ended; the queued one never started.
+    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`, 'remove clone'])
     expect(await refIn(repo, 'sennit/csv-export')).toBe(end1)
     expect(await exists(clone.path)).toBe(false)
   })
@@ -1121,13 +1204,12 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
     const { f } = await toImplementer()
     const end1 = await finishTask(f.id, 's3', 'a.txt')
-    await waitFor(() => held.calls() === 1, 'the push started')
-    let down = false
-    const closing = runner.shutdown().then(() => { down = true })
-    await new Promise((r) => setTimeout(r, 50))
-    expect(down).toBe(false)
+    await held.started(0)
+    const closing = runner.shutdown()
     held.open(0)
     await closing
+    held.log.push('down')
+    expect(held.log).toEqual([`start ${end1}`, `end ${end1}`, 'down'])
     const again = await load()
     expect(view(f.id, again).push).toEqual({ target: end1, pushed: end1 })
   })
@@ -1160,13 +1242,13 @@ async function plannedFeature(projectId: string, title: string, tasks: unknown[]
   const f = await runner.create(projectId, title, 'x')
   expect(await tool(f.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
   await runner.act(f.id, { type: 'plan_it' })
-  const planner = await waitFor(() => view(f.id).live?.sessionId, `the planner of ${title}`)
+  const planner = await afterSettle(() => view(f.id).live?.sessionId, `the planner of ${title}`)
   expect(await tool(planner, 'save_tasks', { tasks })).toMatchObject({ ok: true })
   return view(f.id)
 }
 /** The live session of `kind` in the feature, once it has started. */
 const liveOf = (featureId: string, kind = 'implementer', r: WorkflowRunner = runner) =>
-  waitFor(() => {
+  afterSettle(() => {
     const live = view(featureId, r).live
     return live?.kind === kind && live.sessionId
   }, `the ${kind} of ${featureId}`)
@@ -1179,7 +1261,7 @@ async function upAndDown(downProject: string, downTasks: unknown[] = []) {
   const upImpl = await liveOf(up.id)
   const down = await plannedFeature(downProject, 'Down', [...downTasks, { ...planned('c'), dependsOn: [`${up.id}/t1`] }])
   await runner.act(down.id, { type: 'start' })
-  if (downTasks.length === 0) await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+  if (downTasks.length === 0) await afterSettle(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
   return { up: view(up.id), down: view(down.id), upImpl }
 }
 /** Commits `file` with `text` in the feature's clone and has `sessionId` finish its task. */
@@ -1262,9 +1344,9 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const { up, down, upImpl } = await upAndDown('p1', [planned('first')])
     const downImpl = await liveOf(down.id)
     await finishWith(down.id, downImpl, 'x.txt', 'down\n')
-    await waitFor(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
+    await afterSettle(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
     await finishWith(up.id, upImpl, 'x.txt', 'up\n')
-    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
+    const t = await afterSettle(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
     expect(t.needsYou).toEqual({
       reason: 'stack_conflict', retry: 'link',
       detail: `Merging sennit/up conflicts in: x.txt. Merge sennit/up from ${view(up.id).clone!.path} into ${view(down.id).clone!.path} yourself, resolve the conflicts and Retry, or remove the dependency.`,
@@ -1285,11 +1367,11 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     await runner.act(down.id, { type: 'start' })
     const downImpl = await liveOf(down.id)
     await finishWith(down.id, downImpl, 'x.txt', 'down\n')
-    await waitFor(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
+    await afterSettle(() => view(down.id).tasks[1].status === 'blocked', 'Down task 2 blocked')
     await finishWith(up.id, upImpl, 'a.txt', 'a\n')
-    await waitFor(() => view(up.id).tasks[0].status === 'approved', 'Up task 1 approved')
+    await afterSettle(() => view(up.id).tasks[0].status === 'approved', 'Up task 1 approved')
     await finishWith(up2.id, up2Impl, 'x.txt', 'up\n')
-    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
+    const t = await afterSettle(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'the conflict')
     expect(t.needsYou?.reason).toBe('stack_conflict')
     expect(t.needsYou?.detail).toBe(
       `Merging sennit/up-two conflicts in: x.txt. Merge sennit/up-two from ${view(up2.id).clone!.path} into ${view(down.id).clone!.path} yourself, `
@@ -1300,7 +1382,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
   it('deleting the upstream feature sends a blocked dependent to needs you, naming it (Review Focus 1)', async () => {
     const { up, down } = await upAndDown('p2')
     await runner.remove(up.id, { removeClone: true })
-    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
+    const t = await afterSettle(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
     expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: 'Up was deleted', retry: 'link' })
   })
 
@@ -1369,7 +1451,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const { up, down, upImpl } = await upAndDown('p2')
     const down2 = await plannedFeature('p2', 'Down two', [{ ...planned('d'), dependsOn: [`${up.id}/t1`] }])
     await runner.act(down2.id, { type: 'start' })
-    await waitFor(() => view(down2.id).tasks[0].status === 'blocked', 'Down two blocked')
+    await afterSettle(() => view(down2.id).tasks[0].status === 'blocked', 'Down two blocked')
     await finishTask(up.id, upImpl, 'a.txt')
     await liveOf(down.id)
     await liveOf(down2.id)
@@ -1409,7 +1491,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const down = await runner.create('p2', 'Down', 'x')
     await tool(down.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })
     await runner.act(down.id, { type: 'plan_it' })
-    const planner = await waitFor(() => view(down.id).live?.sessionId, 'the planner')
+    const planner = await afterSettle(() => view(down.id).live?.sessionId, 'the planner')
     expect(await tool(planner, 'save_tasks', { tasks: [{ ...planned('c'), dependsOn: [`${early.id}/t1`] }] })).toEqual({
       ok: false,
       error: 'Sennit could not save these tasks:\n- Early has no saved plan yet; request a task from it later, or add the dependency once it has one.',
@@ -1428,7 +1510,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const up = await plannedFeature('p1', 'Up', [planned('a'), planned('b')])
     const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }])
     await runner.act(down.id, { type: 'start' })
-    await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+    await afterSettle(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
     const t2 = up.tasks[1]
     const keep = [{ id: 't2', title: t2.title, now: t2.now, want: t2.want, doneWhen: t2.doneWhen }]
     await expect(runner.act(up.id, { type: 'set_tasks', tasks: keep }))
@@ -1436,7 +1518,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(view(up.id).tasks).toHaveLength(2)
     await runner.act(up.id, { type: 'set_tasks', tasks: keep, confirmRemove: true })
     expect(view(up.id).tasks.map((t) => t.id)).toEqual(['t2'])
-    const t = await waitFor(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
+    const t = await afterSettle(() => view(down.id).tasks.find((x) => x.status === 'needs_you'), 'dependency lost')
     expect(t.needsYou).toMatchObject({ reason: 'dependency_lost', detail: 'Up no longer has that task' })
   })
 
@@ -1472,7 +1554,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'ask', absorbChanges: 'auto', taskRequests: 'ask' }
     const { up, down, upImpl } = await upAndDown('p2')
     await finishTask(up.id, upImpl, 'a.txt')
-    await waitFor(() => featureAttention(view(down.id))?.kind === 'start_ready', 'start ready')
+    await afterSettle(() => featureAttention(view(down.id))?.kind === 'start_ready', 'start ready')
     expect(featureAttention(view(down.id))).toEqual({ kind: 'start_ready', taskId: 't1' })
     expect(createdFor(down.id, 'implementer')).toHaveLength(0)
     await runner.act(down.id, { type: 'start_task', taskId: 't1' })
@@ -1556,11 +1638,11 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     const upImpl = await liveOf(up.id)
     const down = await plannedFeature('p2', 'Down', [{ ...planned('c'), dependsOn: [`${up.id}/t1`] }, planned('d')])
     await runner.act(down.id, { type: 'start' })
-    await waitFor(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
+    await afterSettle(() => view(down.id).tasks[0].status === 'blocked', 'Down blocked')
     await finishTask(up.id, upImpl, 'a.txt')
     const downImpl = await liveOf(down.id)
     await finishTask(down.id, downImpl, 'c.txt')
-    await waitFor(() => view(down.id).tasks[0].status === 'approved', 'Down task 1 approved')
+    await afterSettle(() => view(down.id).tasks[0].status === 'approved', 'Down task 1 approved')
     await runner.remove(up.id, { removeClone: true })
     const [t1, t2] = view(down.id).tasks
     const same = (t: Task) => ({ id: t.id, title: t.title, now: t.now, want: t.want, doneWhen: t.doneWhen, areas: t.areas, dependsOn: t.dependsOn })
@@ -1591,7 +1673,7 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: true, text: HANDED_TO_PERSON })
     expect(view(f.id).tasks[0].needsYou?.reason).toBe('local_link_committed')
     await runner.act(f.id, { type: 'retry', taskId: 't1' })
-    await waitLive(f.id, 's4')
+    await expectLive(f.id, 's4')
     expect(await tool('s4', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: leak })
   })
 
@@ -1674,7 +1756,7 @@ describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, (
       { id: up.id, project: 'repo', projectPath: repo, title: 'Up', phase: 'running', progress: expect.stringMatching(/^task 2\/2 · /) },
     ])
     await runner.act(down.id, { type: 'plan_it' })
-    const planner = await waitFor(() => view(down.id).live?.sessionId, 'the planner of Down')
+    const planner = await afterSettle(() => view(down.id).live?.sessionId, 'the planner of Down')
     const r = await tool(planner, 'read_feature', { featureId: up.id })
     expect(r.ok).toBe(true)
     const read = JSON.parse((r as { text: string }).text)
@@ -1708,7 +1790,7 @@ describe('WorkflowRunner: tools that see other features', { timeout: 60_000 }, (
     project = { ...project, path: path.join(repo, 'sub') }
     const f = await toPlanReview()
     await runner.act(f.id, { type: 'start' })
-    await waitLive(f.id, 's3')
+    await expectLive(f.id, 's3')
     const { clone } = { clone: view(f.id).clone! }
     expect(clone.sessionCwd).not.toBe(clone.path)
     await fs.writeFile(path.join(clone.sessionCwd, 'go.work'), 'use ./x\n')
@@ -1722,8 +1804,9 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
   const offReview = () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
   }
+  /** Settles, then the feature's last broadcast inbound that had messages: a session started since may have taken them. */
   const inboundOf = (featureId: string, what: string) =>
-    waitFor(() => view(featureId).inbound.length > 0 && view(featureId).inbound, what)
+    afterSettle(() => events.flatMap((e) => (e.type === 'feature.updated' && e.feature.id === featureId && e.feature.inbound.length > 0 ? [e.feature.inbound] : [])).at(-1), what)
 
   it('an approved task sends its own files to dependents, which see them in their next session', async () => {
     offReview()
@@ -1770,7 +1853,7 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     await runner.act(b.id, { type: 'start' })
     await liveOf(b.id)
     await finishTask(a.id, aImpl, 'a.txt')
-    await waitFor(() => view(a.id).phase === 'done', 'A done')
+    await afterSettle(() => view(a.id).phase === 'done', 'A done')
     expect(view(b.id).inbound).toEqual([])
   })
 
@@ -1794,7 +1877,7 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     expect(await tool(upImpl, 'announce', { summary: 'The export now streams.' })).toEqual({ ok: true, text: 'Sent to 1 feature(s).' })
     expect(view(down.id).inbound).toMatchObject([{ from: { featureId: up.id }, body: { kind: 'announce', taskId: 't1', summary: 'The export now streams.' } }])
     await finishTask(up.id, upImpl, 'a.txt')
-    await waitFor(() => { const s = view(up.id).live?.sessionId; return s !== undefined && s !== upImpl }, 'the next implementer of Up')
+    await afterSettle(() => { const s = view(up.id).live?.sessionId; return s !== undefined && s !== upImpl }, 'the next implementer of Up')
     expect(await tool(upImpl, 'announce', { summary: 'Late news.' })).toEqual({ ok: false, error: NOT_LIVE })
   })
 
@@ -1811,7 +1894,7 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     await finishTask(up.id, upImpl, 'a.txt')
     const downImpl = await liveOf(down.id)
     await finishTask(down.id, downImpl, 'c.txt')
-    await waitFor(() => view(down.id).tasks[0].status === 'approved', 'Down task approved')
+    await afterSettle(() => view(down.id).tasks[0].status === 'approved', 'Down task approved')
     const r = await tool(view(up.id).planningSessionIds[0], 'read_feature', { featureId: down.id })
     expect(r.ok).toBe(true)
     expect(JSON.parse((r as { text: string }).text).changedFiles).toEqual(['c.txt'])
@@ -1824,7 +1907,7 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     const b = await runner.create('p1', 'B', 'x')
     expect(await tool(b.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
     await runner.act(b.id, { type: 'plan_it' })
-    await waitFor(() => view(b.id).live?.sessionId, 'the planner of B')
+    await afterSettle(() => view(b.id).live?.sessionId, 'the planner of B')
     const prompt = createdFor(b.id, 'planning')[0].prompt!
     expect(prompt).toContain('## Other work in this repo')
     expect(prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
@@ -1874,15 +1957,16 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     const g = gate()
     fake.hold = g.promise // keeps the first planner's session from existing yet
     await runner.act(down.id, { type: 'replan' })
-    await waitFor(() => createdFor(down.id, 'planning').length === 2, 'the first replacement planner asked for')
+    await fake.holding(1) // the first replacement planner asked for
     await runner.act(down.id, { type: 'replan' })
-    await waitFor(() => createdFor(down.id, 'planning').length === 3, 'the second replacement planner asked for')
+    await fake.holding(2) // the second replacement planner asked for
+    expect(createdFor(down.id, 'planning')).toHaveLength(3)
     // Both were handed the message.
     for (const p of createdFor(down.id, 'planning').slice(1)) expect(p.prompt).toContain('## From other features')
     g.open()
     fake.hold = undefined
-    const live = await waitFor(() => view(down.id).live?.sessionId, 'the newer planner of Down')
-    await waitFor(() => view(down.id).planningSessionIds.length === 2 && view(down.id).planningSessionIds, 'the newer planner recorded')
+    const live = await afterSettle(() => view(down.id).live?.sessionId, 'the newer planner of Down')
+    await afterSettle(() => view(down.id).planningSessionIds.length === 2 && view(down.id).planningSessionIds, 'the newer planner recorded')
     const row = db.prepare('SELECT delivered_session FROM message_recipients WHERE message_id = ? AND feature_id = ?').get(m.id, down.id) as { delivered_session: string | null }
     expect(row.delivered_session).toBe(live)
     expect(view(down.id).inbound).toEqual([])
@@ -1913,7 +1997,7 @@ describe('WorkflowRunner: messages between features', { timeout: 60_000 }, () =>
     expect(failNext).toBe(false)
     expect(createdFor(b.id, 'planning')[0].prompt).not.toContain('## Other work in this repo')
     await runner.act(b.id, { type: 'replan' })
-    await waitFor(() => { const s = view(b.id).live?.sessionId; return s !== first && s }, 'a new planner of B')
+    await afterSettle(() => { const s = view(b.id).live?.sessionId; return s !== first && s }, 'a new planner of B')
     expect(createdFor(b.id, 'planning')[1].prompt).toContain('- A (running). Plans: src/export.ts. Changed so far: nothing.')
   })
 })
@@ -1924,11 +2008,10 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
   }
   /** The feature's running assessor session, once it has started (other than `not`). */
   const assessorOf = (featureId: string, r: WorkflowRunner = runner, not?: string) =>
-    waitFor(() => {
+    afterSettle(() => {
       const a = view(featureId, r).assessor
       return a?.status === 'running' && a.sessionId !== not && a.sessionId
     }, `the assessor of ${featureId}`)
-  const settle = () => new Promise((r) => setTimeout(r, 100))
   /** Down (p2) runs its implementer on t1; its t2 waits on Up/t1. Up's implementer announces, and Down's assessor starts. */
   async function announced() {
     const { up, down, upImpl } = await upAndDown('p2', [planned('first')])
@@ -2002,7 +2085,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     expect(await tool(bAssessor, 'report_assessment', {
       result: 'absorbed', calls: [{ text: 'b2 follows A.', taskId: 't2' }], taskEdits: [{ id: 't2', now: 'follows A' }], reasoning: 'small',
     })).toEqual({ ok: true, text: ASSESSED_REPLY })
-    const inbound = await waitFor(() => view(a.id).inbound.find((m) => m.body.kind === 'plan_changed'), 'the plan change at A')
+    const inbound = await afterSettle(() => view(a.id).inbound.find((m) => m.body.kind === 'plan_changed'), 'the plan change at A')
     expect(inbound.trail).toEqual([a.id, b.id])
     await settle()
     expect(createdFor(a.id, 'assessor')).toHaveLength(0)
@@ -2022,7 +2105,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     expect(ask).toMatchObject({ kind: 'apply_calls', edits: [{ id: 't2', now: 'later' }] })
     expect(view(down.id).tasks.find((t) => t.id === 't2')!.now).toBe('nothing')
     await finishTask(down.id, downImpl, 'first.txt')
-    await waitFor(() => view(down.id).tasks.find((t) => t.id === 't2')!.status === 'implementing', 'second implementing')
+    await afterSettle(() => view(down.id).tasks.find((t) => t.id === 't2')!.status === 'implementing', 'second implementing')
     await expect(runner.act(down.id, { type: 'answer_ask', askId: ask.id, answer: 'accept' })).rejects.toThrow(/out of date/)
     expect(view(down.id).asks).toEqual([ask])
   })
@@ -2075,7 +2158,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     const { down, assessor } = await announced()
     const ids = view(down.id).assessor!.messageIds
     runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
-    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await afterSettle(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
     expect(featureAttention(view(down.id))).toEqual({ kind: 'needs_you', reason: 'assessor_failed' })
     expect(view(down.id).live?.kind).toBe('implementer')
     await runner.act(down.id, { type: 'retry' })
@@ -2090,7 +2173,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     const { down, upImpl, assessor } = await announced()
     const ids = view(down.id).assessor!.messageIds
     runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
-    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await afterSettle(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
     await runner.act(down.id, { type: 'dismiss_assessor' })
     expect(view(down.id).assessor).toBeUndefined()
     expect(featureAttention(view(down.id))?.reason).not.toBe('assessor_failed')
@@ -2129,7 +2212,7 @@ describe('WorkflowRunner: assessors', { timeout: 60_000 }, () => {
     const { down, assessor } = await announced()
     const ids = view(down.id).assessor!.messageIds
     runner.observe({ type: 'session.updated', session: { ...fake.get(assessor)!, state: 'error', error: 'Claude exited' } })
-    await waitFor(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
+    await afterSettle(() => view(down.id).assessor?.status === 'failed', 'the assessor failed')
     await runner.shutdown()
     const again = await load()
     expect(view(down.id, again).assessor).toMatchObject({ status: 'failed', messageIds: ids })
@@ -2159,15 +2242,14 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     settings.workflow.gates = { planReview: 'ask', taskReview: 'off', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests }
   }
   const assessorOf = (featureId: string) =>
-    waitFor(() => {
+    afterSettle(() => {
       const a = view(featureId).assessor
       return a?.status === 'running' && a.sessionId
     }, `the assessor of ${featureId}`)
   const proposed = { title: 'Add option', now: 'There is no option.', want: 'An option.', doneWhen: 'The option works.', areas: ['src/option.ts'] }
   const askOf = (featureId: string, kind: string) =>
-    waitFor(() => view(featureId).asks?.find((k) => k.kind === kind), `a ${kind} card on ${featureId}`)
+    afterSettle(() => view(featureId).asks?.find((k) => k.kind === kind), `a ${kind} card on ${featureId}`)
   const downTask = (id: string) => view(id).tasks.find((t) => t.id === 't1')!
-  const settle = () => new Promise((r) => setTimeout(r, 100))
 
   /** Up (p1, task a) runs its implementer; Down (p2, task c) runs its implementer, which requests a task from Up. */
   async function requested(o: { upTasks?: unknown[]; startUp?: boolean } = {}) {
@@ -2210,14 +2292,14 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     const added = v.tasks.find((t) => t.title === 'Add option')!
     expect(added).toMatchObject({ status: 'waiting', order: 2, requestedBy: { featureId: down.id, taskId: 't1', title: 'Down' }, areas: ['src/option.ts'] })
     const ref = `${up.id}/${added.id}`
-    await waitFor(() => downTask(down.id).dependsOn.includes(ref), 'Down depends on the new task')
+    await afterSettle(() => downTask(down.id).dependsOn.includes(ref), 'Down depends on the new task')
     expect(downTask(down.id).requested).toBeUndefined()
     expect(downTask(down.id).status).toBe('blocked')
     // Up runs task a, then the new task; once that is approved, Down links it and picks up in a new implementer.
     await finishTask(up.id, upImpl!, 'a.txt')
-    await waitFor(() => view(up.id).live?.taskId === added.id && view(up.id).live?.sessionId, 'the new task running')
+    await afterSettle(() => view(up.id).live?.taskId === added.id && view(up.id).live?.sessionId, 'the new task running')
     await finishTask(up.id, view(up.id).live!.sessionId!, 'option.txt')
-    await waitFor(() => {
+    await afterSettle(() => {
       const s = view(down.id).live?.sessionId
       return s !== undefined && s !== downImpl && s
     }, 'a new implementer on Down')
@@ -2248,9 +2330,9 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
     await runner.act(up.id, { type: 'start' })
     await finishTask(up.id, await liveOf(up.id), 'a.txt')
-    await waitFor(() => view(up.id).live?.taskId === 't2' && view(up.id).live?.sessionId, 'the new task running')
+    await afterSettle(() => view(up.id).live?.taskId === 't2' && view(up.id).live?.sessionId, 'the new task running')
     await finishTask(up.id, view(up.id).live!.sessionId!, 'option.txt')
-    const resumed = await waitFor(() => {
+    const resumed = await afterSettle(() => {
       const s = view(down.id).live?.kind === 'fixer' && view(down.id).live?.sessionId
       return s !== fixer && s
     }, 'a new fixer on Down')
@@ -2276,7 +2358,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(v.asks).toEqual([])
     const added = v.tasks.find((t) => t.title === 'Add option')!
     expect(added.requestedBy).toMatchObject({ featureId: down.id })
-    await waitFor(() => downTask(down.id).dependsOn.includes(`${up.id}/${added.id}`), 'Down depends on the new task')
+    await afterSettle(() => downTask(down.id).dependsOn.includes(`${up.id}/${added.id}`), 'Down depends on the new task')
   })
 
   it('an assessment must size every task request in its batch', async () => {
@@ -2316,7 +2398,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'decline', note: 'Out of scope for Up.' })
     expect(view(up.id).asks).toEqual([])
     expect(view(up.id).tasks).toHaveLength(1)
-    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    const t = await afterSettle(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
     expect(t.needsYou).toMatchObject({ reason: 'request_declined', declined: { featureId: up.id, targetTitle: 'Up', title: 'Add option', note: 'Out of scope for Up.' } })
     expect(t.needsYou!.detail).toContain('Out of scope for Up.')
   })
@@ -2327,7 +2409,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.act(up.id, { type: 'start' })
     const upImpl = await liveOf(up.id)
     await finishTask(up.id, upImpl, 'a.txt')
-    await waitFor(() => view(up.id).phase === 'done' && view(up.id).push?.pushed !== undefined, 'Up done and pushed')
+    await afterSettle(() => view(up.id).phase === 'done' && view(up.id).push?.pushed !== undefined, 'Up done and pushed')
     const clone = view(up.id).clone!
     const pushedBefore = view(up.id).push!.pushed!
     const down = await plannedFeature('p2', 'Down', [planned('c')])
@@ -2346,7 +2428,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     const added = view(up.id).tasks.find((t) => t.title === 'Add option')!
     expect(added.startCommit).toBe(pushedBefore)
     const end = await finishTask(up.id, impl, 'option.txt')
-    await waitFor(() => view(up.id).phase === 'done' && view(up.id).push?.pushed === end, 'Up pushed again')
+    await afterSettle(() => view(up.id).phase === 'done' && view(up.id).push?.pushed === end, 'Up pushed again')
     expect(view(up.id).push!.target).toBe(end)
     expect(await refIn(repo, clone.branch)).toBe(end)
     await liveOf(down.id).then((s) => expect(s).not.toBe(downImpl))
@@ -2367,7 +2449,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.act(up.id, { type: 'answer_ask', askId: card.id, answer: 'accept' })
     const tasks = [...view(up.id).tasks].sort((x, y) => x.order - y.order)
     expect(tasks.map((t) => t.title)).toEqual(['Task a', 'Add option', 'Task b'])
-    await waitFor(() => downTask(down.id).dependsOn.includes(`${up.id}/${tasks[1].id}`), 'Down depends on the new task')
+    await afterSettle(() => downTask(down.id).dependsOn.includes(`${up.id}/${tasks[1].id}`), 'Down depends on the new task')
   })
 
   it('deleting the target of a pending request sends the requester to needs you (Review Focus 1)', async () => {
@@ -2376,7 +2458,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await park(down.id, downImpl)
     await askOf(up.id, 'task_request')
     await runner.remove(up.id, { removeClone: true })
-    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    const t = await afterSettle(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
     expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
     expect(t.needsYou!.detail).toContain('Up was deleted.')
   })
@@ -2386,13 +2468,13 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     // Holds Down's task_requested step (its clone check) open while Up is deleted.
     const held = gate()
     let holdIn: string | undefined
-    let reached = false
+    const reached = gate()
     const ops: GitOps = {
       ...git,
       async isClean(dir) {
         if (holdIn !== undefined && dir === holdIn) {
           holdIn = undefined
-          reached = true
+          reached.open()
           await held.promise
         }
         return git.isClean(dir)
@@ -2405,11 +2487,11 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     const downImpl = await liveOf(down.id)
     holdIn = view(down.id).clone!.sessionCwd
     const call = tool(downImpl, 'request_task', { featureId: up.id, task: proposed, why: 'Down needs the option.' })
-    await waitFor(() => reached, "Down's step held")
+    await reached.promise // Down's step is held
     await runner.remove(up.id, { removeClone: true })
     held.open()
     expect(await call).toEqual({ ok: true, text: REQUESTED_REPLY('Up') })
-    await waitFor(() => downTask(down.id).requested?.[0].state === 'declined', 'the request declined')
+    await afterSettle(() => downTask(down.id).requested?.[0].state === 'declined', 'the request declined')
     expect(downTask(down.id).requested![0].note).toBe('Up was deleted.')
     expect(await tool(downImpl, 'finish_task', { summary: 'Waits on the option.' })).toEqual({ ok: true, text: HANDED_TO_PERSON })
     const t = downTask(down.id)
@@ -2422,7 +2504,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     const { up, down } = await requested()
     await askOf(up.id, 'task_request')
     await runner.remove(down.id, { removeClone: true })
-    await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
+    await afterSettle(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
   })
 
   it("deleting the requester takes its request out of the target's inbound and its next session", async () => {
@@ -2431,7 +2513,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await askOf(up.id, 'task_request')
     expect(view(up.id).inbound.map((m) => m.body.kind)).toContain('task_request')
     await runner.remove(down.id, { removeClone: true })
-    await waitFor(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
+    await afterSettle(() => (view(up.id).asks ?? []).length === 0, 'the card withdrawn')
     expect(view(up.id).inbound.filter((m) => m.body.kind === 'task_request')).toEqual([])
     await runner.act(up.id, { type: 'start' })
     await liveOf(up.id)
@@ -2457,7 +2539,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
       'Down asked for this work: Down needs the option.\n\nProposed task: Add option\nNow: There is no option.\nWant: An option.\nDone when: The option works.',
     )
     const requestId = downTask(down.id).requested![0].id
-    await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
+    await afterSettle(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
     expect(view(nf.id).fromRequest).toEqual({ requestId, featureId: down.id, taskId: 't1', title: 'Down' })
     // The new feature's start text is its whole purpose: it gets no request message and no card.
     await settle()
@@ -2466,11 +2548,11 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     // Once its planner saves a plan, Down waits on the plan's last task.
     expect(await tool(nf.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
     await runner.act(nf.id, { type: 'plan_it' })
-    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    const planner = await afterSettle(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
     expect(createdFor(nf.id, 'planning')[0].prompt).not.toContain("Don't plan them yourself")
     expect(await tool(planner, 'save_tasks', { tasks: [planned('x'), planned('y')] })).toMatchObject({ ok: true })
     expect(view(nf.id).fromRequest).toBeUndefined()
-    await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/t2`), 'Down depends on the last task of the new feature')
+    await afterSettle(() => downTask(down.id).dependsOn.includes(`${nf.id}/t2`), 'Down depends on the last task of the new feature')
     expect(downTask(down.id).requested).toBeUndefined()
     expect(downTask(down.id).status).toBe('blocked')
   })
@@ -2484,7 +2566,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await park(down.id, downImpl)
     await runner.act(down.id, { type: 'answer_ask', askId: view(down.id).asks![0].id, answer: 'accept' })
     const nf = runner.list().find((f) => f.id !== down.id)!
-    await waitFor(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
+    await afterSettle(() => downTask(down.id).requested?.[0].featureId === nf.id, "Down's request names the new feature")
     expect(await tool(nf.requirementsSessionId!, 'save_spec', { markdown: '# Spec' })).toMatchObject({ ok: true })
     return { down, nf }
   }
@@ -2493,9 +2575,9 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     gates('ask')
     const { down, nf } = await newFeatureRequested()
     await runner.act(nf.id, { type: 'plan_it' })
-    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    const planner = await afterSettle(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
     expect(await tool(planner, 'save_tasks', { tasks: [{ ...planned('x'), dependsOn: [`${down.id}/t1`] }] })).toMatchObject({ ok: true })
-    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    const t = await afterSettle(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
     expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
     expect(t.needsYou!.detail).toContain("Add option depends on this task, so this task can't wait on it.")
     expect(t.dependsOn).toEqual([])
@@ -2516,7 +2598,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     })
     cleanups.push(async () => spy.mockRestore())
     await runner.act(nf.id, { type: 'plan_it' })
-    const planner = await waitFor(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
+    const planner = await afterSettle(() => view(nf.id).live?.sessionId, 'the planner of the new feature')
     const r = await tool(planner, 'save_tasks', { tasks: [planned('x')] })
     expect(r).toMatchObject({ ok: false })
     expect(failed).toBe(true)
@@ -2525,10 +2607,10 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     expect(downTask(down.id).dependsOn).toEqual([])
     expect(downTask(down.id).requested).toMatchObject([{ state: 'pending', featureId: nf.id }])
     await runner.act(nf.id, { type: 'replan' })
-    const again = await waitFor(() => { const s = view(nf.id).live?.sessionId; return s !== planner && s }, 'a new planner')
+    const again = await afterSettle(() => { const s = view(nf.id).live?.sessionId; return s !== planner && s }, 'a new planner')
     expect(await tool(again, 'save_tasks', { tasks: [planned('x')] })).toMatchObject({ ok: true })
     const last = view(nf.id).tasks.at(-1)!.id
-    await waitFor(() => downTask(down.id).dependsOn.includes(`${nf.id}/${last}`), 'Down depends on the new feature')
+    await afterSettle(() => downTask(down.id).dependsOn.includes(`${nf.id}/${last}`), 'Down depends on the new feature')
     expect(view(nf.id).fromRequest).toBeUndefined()
   })
 
@@ -2542,7 +2624,7 @@ describe('WorkflowRunner: task requests between features', { timeout: 60_000 }, 
     await runner.act(down.id, { type: 'answer_ask', askId: view(down.id).asks![0].id, answer: 'accept' })
     const nf = runner.list().find((f) => f.id !== down.id)!
     await runner.remove(nf.id, { removeClone: true })
-    const t = await waitFor(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
+    const t = await afterSettle(() => downTask(down.id).status === 'needs_you' && downTask(down.id), 'Down needs you')
     expect(t.needsYou).toMatchObject({ reason: 'request_declined' })
     expect(t.needsYou!.detail).toContain('Add option was deleted.')
   })

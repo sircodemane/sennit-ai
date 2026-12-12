@@ -160,7 +160,7 @@ export class WorkflowRunner {
    * at a time. The clean-up leaves a held folder alone; a link holds its folder until its result is applied.
    */
   private readonly snapshotHolds = new Map<string, { users: number; chain: Promise<unknown> }>()
-  /** Counts the work the runner took on: jobs, tracked effects, pushes and review writes. `settled` compares it. */
+  /** Counts the work the runner took on: jobs, tracked effects, setup commands, pushes and review writes. `settled` compares it. */
   private workTaken = 0
 
   private constructor(deps: RunnerDeps) {
@@ -421,10 +421,10 @@ export class WorkflowRunner {
 
   /**
    * Resolves once the runner has nothing of its own left to do: every feature's queue is empty, no prepare, session
-   * start, link, push or review write is running, and no assessment batch waits (a waiting one starts now, as if its
-   * quiet period were over). Work that finishing work schedules is waited for too: it returns only once a whole pass
-   * took on nothing new. Outside processes are not waited for: Claude's sessions, and a running setup command (its end
-   * is applied as news, like a session's). For tests: product code never needs to wait for everything.
+   * start, link, setup command, push or review write is running, and no assessment batch waits (a waiting one starts
+   * now, as if its quiet period were over). Work that finishing work schedules is waited for too: it returns only once
+   * a whole pass took on nothing new. Claude's sessions are not waited for: what they do next is news from outside.
+   * For tests: product code never needs to wait for everything.
    */
   async settled(): Promise<void> {
     for (;;) {
@@ -432,6 +432,7 @@ export class WorkflowRunner {
       this.batcher.flush()
       await Promise.all([...this.features.values()].map(async (e) => {
         await this.drain(e)
+        await e.setup?.done
         await e.pushChain
         await e.reviewWrites
       }))
@@ -1217,6 +1218,7 @@ export class WorkflowRunner {
     e.setup?.cancel()
     const handle = this.git.runSetup(command, cwd)
     e.setup = handle
+    this.workTaken += 1
     void handle.done.then((r) => {
       if (e.setup === handle) e.setup = undefined
       this.post(e, { type: 'setup_finished', ok: r.ok, output: r.output })
