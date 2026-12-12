@@ -380,15 +380,20 @@ describe('createSennit', () => {
       await waitFor(async () => (await snapshot(sennit.port)).settings.cache.cliVersion ?? undefined, 'the first fetch')
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 1, 'one fetch')
 
+      const events = await watchSettings(sennit.port)
       expect((await post(sennit.port, '/api/health/refresh', {})).status).toBe(200)
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 2, 'a fetch on Re-check')
+      // The Re-check's read has saved its result (and broadcast it): none is running when the next change comes.
+      await waitFor(() => events.seen.find((x) => x.type === 'settings'), 'the Re-check read to finish')
+      events.close()
 
+      // A change to another setting starts no read: the handler starts one before it answers, so it has not by now.
       const settings = (await snapshot(sennit.port)).settings
       expect((await post(sennit.port, '/api/settings', { ...settings, sleepAfterMinutes: 7 })).status).toBe(200)
+      expect(cmd.launches()).toBe(2)
+
       expect((await post(sennit.port, '/api/settings', { ...settings, claudePath: path.join(home, 'claude.exe') })).status).toBe(200)
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 3, 'a fetch after the path changed')
-      await new Promise((r) => setTimeout(r, 300))
-      expect(await fetches(cmd.fake.transcript)).toBe(3) // the unrelated change ran none
       expect(cmd.launches()).toBe(3)
     })
   })

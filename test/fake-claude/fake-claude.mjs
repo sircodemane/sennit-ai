@@ -1,7 +1,7 @@
 // Scriptable fake `claude` for protocol tests. Run as `node fake-claude.mjs <claude args>` with
 //   FAKE_CLAUDE_SCENARIO=<scenario json>  FAKE_CLAUDE_TRANSCRIPT=<file>
 // Every frame received on stdin is appended to the transcript (first line: argv, pid, cwd and env as
-// seen; unset env vars are recorded as null).
+// seen; unset env vars are recorded as null), and { eof: true } when stdin closes.
 //
 // Scenario `"noInitReply": true` records initialize but never answers it (no system/init either);
 // the steps still run, so `[{ "sleep": 60000 }]` makes a CLI that hangs in start-up.
@@ -255,6 +255,7 @@ if (scenario) {
   })
   rl.on('close', () => {
     eof = true
+    record({ eof: true })
     if (stepsDone) return process.stdout.write('', () => process.exit(0))
     if (!initialized) return fail('stdin closed before initialize')
     // Reject waits still pending; running sleep/stderr/exit steps are left alone.

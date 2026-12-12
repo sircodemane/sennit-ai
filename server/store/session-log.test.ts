@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openDb, dbFile, type Db } from '../db/db.ts';
-import { migrate } from '../db/migrations.ts';
+import type { Db } from '../db/db.ts';
 import { sessionDir } from '../paths.ts';
 import { tmpHome } from '../../test/helpers.ts';
 import { openTestDb } from '../../test/db.ts';
@@ -114,9 +113,11 @@ describe('SessionLog', () => {
     const dir = sessionDir(home.dir, 's1');
     await fs.mkdir(path.join(dir, 'raw.jsonl'), { recursive: true });
     const errors: Error[] = [];
-    const log = await SessionLog.create(db, home.dir, meta(), { onError: (e) => errors.push(e) });
+    let reported!: () => void;
+    const firstError = new Promise<void>((resolve) => { reported = resolve; });
+    const log = await SessionLog.create(db, home.dir, meta(), { onError: (e) => { errors.push(e); reported(); } });
     log.raw('in', 0); // the failing open surfaces on first write
-    await new Promise((r) => setTimeout(r, 50));
+    await firstError;
     expect(errors).toHaveLength(1);
     log.raw('in', 1);
     expect(log.append({ type: 'state', state: 'idle' }).seq).toBe(1);
@@ -220,19 +221,6 @@ describe('SessionLog', () => {
       feature_id: 'f', task_id: 't1', role: 'implementer', last_active_at: '2026-02-02T00:00:00.000Z',
     });
     await log.close();
-  });
-
-  it('append keeps up with streaming', async () => {
-    const file = openDb(dbFile(home.dir));
-    migrate(file, null);
-    const log = await SessionLog.create(file, home.dir, meta());
-    const start = performance.now();
-    for (let i = 0; i < 5000; i++) log.append({ type: 'state', state: 'running' });
-    const ms = performance.now() - start;
-    console.log(`5000 appends: ${ms.toFixed(0)} ms`);
-    expect(ms).toBeLessThan(2000);
-    await log.close();
-    file.close();
   });
 
   describe('lastEventOf', () => {

@@ -59,7 +59,8 @@ describe('fake claude', () => {
     const t = await readTranscript(launch.transcript);
     expect(t[0].argv).toEqual(['-p', '--model', 'haiku']);
     expect(t[0].env).toEqual({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: null, CLAUDECODE: '1' });
-    expect(t.map((x) => x.type).slice(1)).toEqual(['control_request', 'user']);
+    expect(t.map((x) => x.type).slice(1)).toEqual(['control_request', 'user', undefined]);
+    expect(t.at(-1)).toEqual({ eof: true }); // the host closed stdin
   });
 
   it('uses the --resume id as session id', async () => {
@@ -127,7 +128,9 @@ describe('fake claude', () => {
       await p.until((f) => f.some((x) => x.request?.subtype === 'hook_callback'));
       const hook = p.frames.find((f) => f.request?.subtype === 'hook_callback');
       expect(hook.request.callback_id).toBe('custom');
-      await new Promise((r) => setTimeout(r, 100));
+      // The fake handles frames in order: once it has acknowledged this one, it has had its chance to run past the await.
+      p.send({ type: 'control_request', request_id: 'barrier', request: { subtype: 'set_model' } });
+      await p.until((f) => f.some((x) => x.response?.request_id === 'barrier'));
       expect(p.frames.some((f) => f.subtype === 'after_await')).toBe(false);
       p.send({ type: 'control_response', response: { subtype: 'success', request_id: hook.request_id, response: {} } });
       await p.until((f) => f.some((x) => x.subtype === 'after_await'));
@@ -187,12 +190,14 @@ describe('fake claude', () => {
     const p = run(launch);
     p.init();
     await waitFor(async () => (await readTranscript(launch.transcript).catch(() => [])).length >= 2, 'the initialize request in the transcript');
-    await new Promise((r) => setTimeout(r, 200));
-    expect(p.frames).toEqual([]);
+    // The fake handles frames in order: once it has acknowledged this one, it has had its chance to answer initialize.
+    p.send({ type: 'control_request', request_id: 'barrier', request: { subtype: 'set_model' } });
+    await p.until((f) => f.some((x) => x.response?.request_id === 'barrier'));
+    expect(p.frames.map((f) => f.response?.request_id)).toEqual(['barrier']);
     const t = await readTranscript(launch.transcript);
     expect(t[1].request.subtype).toBe('initialize');
     p.child.stdin.end();
-    await new Promise((r) => setTimeout(r, 200));
+    await waitFor(async () => (await readTranscript(launch.transcript)).some((f) => f.eof), 'the fake to see stdin close');
     expect(p.child.exitCode).toBeNull(); // the sleep step keeps it alive past EOF
     p.child.kill();
     await p.exited;
