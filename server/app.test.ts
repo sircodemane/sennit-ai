@@ -82,7 +82,8 @@ describe('createSennit', () => {
     const sennit = await start()
     const snap = await snapshot(sennit.port)
     expect(snap.health.claude).toMatchObject({ status: 'ok', path: 'fake-claude', version: '2.1.337' })
-    expect(snap.health.store).toEqual({ path: home, writable: true })
+    // Sennit resolves its home; a temp folder may be reached through a link (macOS /var, Windows 8.3 names).
+    expect(snap.health.store).toEqual({ path: await fs.realpath(home), writable: true })
     expect(snap.settings.sleepAfterMinutes).toBe(30)
     expect(snap.sessions).toEqual([])
     expect(snap.features).toEqual([])
@@ -156,7 +157,7 @@ describe('createSennit', () => {
     const db = openStore(home)
     db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?)').run(JSON.stringify({ sleepAfterMinutes: -1 }))
     db.close()
-    await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(home)} are not valid: sleepAfterMinutes must be a positive number`)
+    await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(await fs.realpath(home))} are not valid: sleepAfterMinutes must be a positive number`)
   })
 
   it('createSennit imports an old home', async () => {
@@ -199,8 +200,10 @@ describe('createSennit', () => {
     await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
     const err = (await start().then(() => undefined, (e: unknown) => e)) as Error
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toMatch(new RegExp(`^Sennit could not import your existing data from ${home.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: `))
-    expect(err.message).toContain(path.join(home, 'settings.json'))
+    // The message names the resolved home, as the import's own detail and every other message about the home do.
+    const real = await fs.realpath(home)
+    expect(err.message).toMatch(new RegExp(`^Sennit could not import your existing data from ${real.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: `))
+    expect(err.message).toContain(path.join(real, 'settings.json'))
     expect(err.message).toMatch(/Nothing was changed; your files are as they were\.$/)
     expect((await fs.readdir(home)).filter((n) => n.startsWith('sennit.db'))).toEqual([])
   })

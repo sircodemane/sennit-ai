@@ -52,7 +52,7 @@ describe('HTTP API', { timeout: 60_000 }, () => {
 
     const project = await addProject(s)
     expect(project).toMatchObject({ name: 'project' })
-    expect(samePath(project.path, s.projectDir)).toBe(true)
+    expect(samePath(project.path, await fs.realpath(s.projectDir))).toBe(true) // projects store their real path
     const projectsEvent = await sse.next(is('projects'), 'projects event')
     expect(projectsEvent.projects).toEqual([project])
 
@@ -259,12 +259,15 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     const wts = res.body as { path: string; branch?: string }[]
     expect(wts).toHaveLength(2)
     expect(wts[0].path).toBe(project.path)
-    expect(wts.some((w) => samePath(w.path, repo))).toBe(true)
-    const wt = wts.find((w) => samePath(w.path, wtDir))
+    // git and Sennit report real paths; the temp folder may be reached through a link (macOS /var, Windows 8.3 names).
+    const realRepo = await fs.realpath(repo)
+    const realWt = await fs.realpath(wtDir)
+    expect(wts.some((w) => samePath(w.path, realRepo))).toBe(true)
+    const wt = wts.find((w) => samePath(w.path, realWt))
     expect(wt?.branch).toBe('feature')
 
     const inWorktree = await newSession(s, project.id, wt!.path)
-    expect(samePath(inWorktree.cwd, wtDir)).toBe(true)
+    expect(samePath(inWorktree.cwd, realWt)).toBe(true)
     const wtLink = path.join(tmp.dir, 'wt-link')
     await fs.symlink(wtDir, wtLink, 'junction')
     await newSession(s, project.id, wtLink)
