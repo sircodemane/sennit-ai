@@ -41,7 +41,7 @@ export async function fetchClaudeInfo(
   const { child, pid, job } = spawnClaude({ ...launch, args: CLAUDE_INFO_ARGS }, opts.createJob)
   let stderr = ''
   let code: number | null = null
-  // Settles once Claude has gone: on 'close', a grace after 'exit' (a grandchild may hold the streams open), or a failed spawn.
+  // Settles once Claude has gone (its exit plus its streams ending, which a grandchild can delay; `grace` bounds that wait): on 'close', a grace after 'exit' (a grandchild may hold the streams open), or a failed spawn.
   const ended = new Promise<void>((resolve) => {
     child.on('close', (c) => { code = c; resolve() })
     child.on('exit', (c) => { code = c; setTimeout(resolve, grace).unref() })

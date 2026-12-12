@@ -54,11 +54,20 @@ describe('fetchClaudeInfo', () => {
     expect(pidAlive(t[0].pid)).toBe(false)
   })
 
-  it('fetchClaudeInfo returns only after the process has exited', async () => {
-    const { fake, launch } = await launchFor('info.json')
-    await fetchClaudeInfo(launch)
-    const t = await readTranscript(fake.transcript)
-    expect(pidAlive(t[0].pid)).toBe(false)
+  it('returns only after the process has exited, even when the kill takes effect late', async () => {
+    const { launch } = await launchFor('ignore-eof.json') // replies, then sleeps a minute whatever stdin does
+    let pid = -1
+    let closeCalled!: () => void
+    const closed = new Promise<void>((r) => { closeCalled = r })
+    // A job whose close() is only followed by the kill once the test lets it, after the grace has already passed.
+    const createJob = () => ({ assign: (p: number) => { pid = p; return true }, close: () => closeCalled() })
+    const p = fetchClaudeInfo(launch, { exitGraceMs: 0, createJob })
+    const aliveOnReturn = p.then(() => pidAlive(pid))
+    await closed
+    await new Promise<void>((r) => setTimeout(r, 0)) // queued after fetchClaudeInfo's own zero-length grace timer
+    process.kill(pid, 'SIGKILL')
+    await p
+    expect(await aliveOnReturn).toBe(false)
   })
 
   it('refuses a Claude Code older than the minimum', async () => {
