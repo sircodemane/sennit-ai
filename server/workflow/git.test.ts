@@ -5,6 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CloneExists, copyConfig, git, gitEnv, makeDeletable, PushRefused } from './git.ts'
+import { killTree } from '../claude/kill-tree.ts'
 
 // Lets a test make `git merge --abort` fail; every other git call runs for real.
 const failAbort = vi.hoisted(() => ({ on: false }))
@@ -513,11 +514,19 @@ describe('git', () => {
     expect(cancelled.output.trimEnd().split('\n').pop()).toMatch(/cancel/)
   }, 20_000)
 
-  it('runSetup takes the kill grace as an option and still reports the timeout', async () => {
+  it('runSetup stops waiting for the child once the kill grace has passed', async () => {
     const { repo } = await setup()
-    const timed = await git.runSetup('node -e "setTimeout(() => {}, 60000)"', repo, { timeoutMs: 50, killGraceMs: 50 }).done
-    expect(timed.ok).toBe(false)
-    expect(timed.output.trimEnd().split('\n').pop()).toMatch(/timed out/)
+    let pid: number | undefined
+    // A kill that returns but never takes effect: the child's 'close' never comes, so only the grace timer can end the run.
+    const ineffectiveKill = async (p: number) => { pid = p }
+    const timed = await git.runSetup('node -e "setTimeout(() => {}, 60000)"', repo, { timeoutMs: 50, killGraceMs: 50, killTree: ineffectiveKill }).done
+    try {
+      expect(pid).toBeDefined()
+      expect(timed.ok).toBe(false)
+      expect(timed.output.trimEnd().split('\n').pop()).toMatch(/timed out/)
+    } finally {
+      if (pid !== undefined) await killTree(pid)
+    }
   })
 
   describe('linking', () => {

@@ -44,7 +44,7 @@ export type GitOps = {
   createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
   /** Relative paths copied (directories end with '/'); single files are made read-only. */
   copyIncludes(gitRoot: string, cloneRoot: string): Promise<string[]>
-  runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
+  runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
   /** Deletes the clone folder, read-only files included; a missing folder is fine. */
   removeClone(clonePath: string): Promise<void>
@@ -223,7 +223,7 @@ async function readInclude(gitRoot: string): Promise<string | undefined> {
   }
 }
 
-function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGraceMs?: number } = {}) {
+function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> } = {}) {
   let output = ''
   const append = (s: string) => {
     output += s
@@ -249,7 +249,7 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
     const pid = child?.pid
     const fallback = () => setTimeout(() => finish(false, reason), o.killGraceMs ?? KILL_GRACE_MS).unref()
     if (pid === undefined) finish(false, reason)
-    else void killTree(pid).then(fallback, fallback)
+    else void (o.killTree ?? killTree)(pid).then(fallback, fallback)
   }
 
   try {

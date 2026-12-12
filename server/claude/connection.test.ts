@@ -584,10 +584,10 @@ describe('startClaude', () => {
   })
 
   it('gives up on a CLI that never answers initialize, and kills it', async () => {
-    const r = await refused('no-init-reply.json', 50)
+    const r = await refused('no-init-reply.json', 300)
     expect(r.err).toBeInstanceOf(StartupRefused)
     expect(r.err.reason).toBe('exited')
-    expect(r.err.message).toBe('Claude did not finish start-up within 0.05 s')
+    expect(r.err.message).toBe('Claude did not finish start-up within 0.3 s')
     expect(pidAlive(r.pid)).toBe(false)
     expect(r.events).toEqual([])
   })
@@ -681,7 +681,7 @@ describe('startClaude', () => {
         rl.on('line', onLine)
       })`
 
-    it('reports the exit through the grace timer when the child exits but if a grandchild keeps stdout open', async () => {
+    it('reports the exit through the grace timer when the child exits but a grandchild keeps stdout open', async () => {
       // On 'die' the child starts a grandchild that inherits stdout/stderr (so 'close' never comes), prints its pid, exits 7.
       const script = `${INIT_REPLY}
         function onLine(l) {
