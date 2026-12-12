@@ -253,6 +253,70 @@ async function finishTask(featureId: string, sessionId: string, file: string): P
   return commit
 }
 
+describe('WorkflowRunner.settled', { timeout: 30_000 }, () => {
+  it('settled resolves at once on an idle runner', async () => {
+    await expect(runner.settled()).resolves.toBeUndefined()
+    expect(fake.created).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it("settled resolves once every feature's queue and effects are empty", async () => {
+    const f = await runner.create(project.id, 'CSV export', 'Export rows as CSV')
+    await tool('s1', 'save_spec', { markdown: '# Spec' })
+    const held = gate()
+    fake.hold = held.promise
+    await runner.act(f.id, { type: 'plan_it' }) // its planner start is held open
+    const settling = runner.settled()
+    fake.hold = undefined
+    held.open()
+    await settling
+    expect(view(f.id).live).toMatchObject({ kind: 'planning', sessionId: 's2' })
+  })
+
+  it('settled waits for work scheduled by work it waited on', async () => {
+    // The first push waits for the test; later ones go straight through.
+    const first = gate()
+    const firstStarted = gate()
+    let pushes = 0
+    const ops: GitOps = {
+      ...git,
+      async pushBack(o) {
+        if (++pushes === 1) {
+          firstStarted.open()
+          await first.promise
+        }
+        return git.pushBack(o)
+      },
+    }
+    await runner.shutdown()
+    runner = await load(ops)
+    const gates = (pushBack: 'auto' | 'ask') => {
+      settings.workflow.gates = { planReview: 'ask', taskReview: 'human', pushBack, dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }
+    }
+    gates('ask')
+    const { f } = await toImplementer()
+    const end1 = await finishTask(f.id, 's3', 'a.txt')
+    await runner.act(f.id, { type: 'approve', taskId: 't1' })
+    await runner.settled()
+    await finishTask(f.id, 's4', 'b.txt')
+    gates('auto')
+    runner.gatesChanged() // the first push goes, for t1's end commit
+    await firstStarted.promise
+    gates('ask')
+    await runner.act(f.id, { type: 'approve', taskId: 't2' }) // the target moves on with no push of its own
+    const tip = view(f.id).push!.target!
+    expect(tip).not.toBe(end1)
+    gates('auto')
+    // The first push's landing queues a second push for the new target: settled waits for that one too.
+    const settling = runner.settled()
+    first.open()
+    await settling
+    expect(view(f.id).push).toEqual({ target: tip, pushed: tip })
+    expect(await refIn(repo, 'sennit/csv-export')).toBe(tip)
+    expect(pushes).toBe(2)
+  })
+})
+
 describe('WorkflowRunner', { timeout: 30_000 }, () => {
   it('runs a feature from requirements to done', async () => {
     settings.workflow.gates = { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }

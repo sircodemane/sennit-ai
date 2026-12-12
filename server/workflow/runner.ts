@@ -160,6 +160,8 @@ export class WorkflowRunner {
    * at a time. The clean-up leaves a held folder alone; a link holds its folder until its result is applied.
    */
   private readonly snapshotHolds = new Map<string, { users: number; chain: Promise<unknown> }>()
+  /** Counts the work the runner took on: jobs, tracked effects, pushes and review writes. `settled` compares it. */
+  private workTaken = 0
 
   private constructor(deps: RunnerDeps) {
     this.deps = deps
@@ -417,10 +419,30 @@ export class WorkflowRunner {
 
   // ---- the queue ----
 
-  /** Runs `job` after every earlier job on this feature. */
+  /**
+   * Resolves once the runner has nothing of its own left to do: every feature's queue is empty, no prepare, session
+   * start, link, push or review write is running, and no assessment batch waits (a waiting one starts now, as if its
+   * quiet period were over). Work that finishing work schedules is waited for too: it returns only once a whole pass
+   * took on nothing new. Outside processes are not waited for: Claude's sessions, and a running setup command (its end
+   * is applied as news, like a session's). For tests: product code never needs to wait for everything.
+   */
+  async settled(): Promise<void> {
+    for (;;) {
+      const taken = this.workTaken
+      this.batcher.flush()
+      await Promise.all([...this.features.values()].map(async (e) => {
+        await this.drain(e)
+        await e.pushChain
+        await e.reviewWrites
+      }))
+      if (this.workTaken === taken && this.batcher.pending() === 0) return
+    }
+  }
+
   /** Runs `job` after every earlier job on this feature. Only `internal` jobs are taken while the feature is stopping. */
   private enqueue<T>(e: Entry, job: () => Promise<T>, internal = false): Promise<T> {
     if (!internal && (this.closing || e.stopping)) return Promise.reject(new Error(this.closing ? SHUTTING_DOWN : REMOVING))
+    this.workTaken += 1
     const p = e.queue.then(job)
     e.queue = p.catch(() => {})
     return p
@@ -447,6 +469,7 @@ export class WorkflowRunner {
       .catch((err) => console.error(`Sennit effect failed for feature ${e.feature.id}: ${errorText(err)}`))
       .then(() => { e.inflight.delete(p) })
     e.inflight.add(p)
+    this.workTaken += 1
   }
 
   /** Waits until no tracked effect is running and the queue is empty. */
@@ -817,11 +840,13 @@ export class WorkflowRunner {
         this.runSetup(e, feature)
         return
       case 'push':
+        this.workTaken += 1
         e.pushChain = e.pushChain.then(() => this.push(e)).catch((err) => {
           console.error(`Sennit could not push feature ${e.feature.id}: ${errorText(err)}`)
         })
         return
       case 'write_review': {
+        this.workTaken += 1
         const write = this.store.writeReview(feature, effect.taskId, effect.review).then(() => {}, (err) => {
           console.error(`Sennit could not save a review for feature ${feature.id}: ${errorText(err)}`)
         })

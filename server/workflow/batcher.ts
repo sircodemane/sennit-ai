@@ -33,4 +33,17 @@ export class Batcher {
   cancelAll(): void {
     for (const key of [...this.batches.keys()]) this.cancel(key)
   }
+
+  /** How many keys have a batch waiting. */
+  pending(): number {
+    return this.batches.size
+  }
+
+  /** Fires every waiting batch now, as if its quiet period were over. */
+  flush(): void {
+    for (const key of [...this.batches.keys()]) {
+      this.cancel(key)
+      this.o.fire(key)
+    }
+  }
 }
