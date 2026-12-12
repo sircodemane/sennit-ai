@@ -27,6 +27,8 @@ export class PushRefused extends Error {}
 /** Set as the clone's push address, so a plain `git push` there goes nowhere. */
 const BLOCKED_PUSH_URL = 'sennit-blocks-pushes-from-this-clone'
 const HOOKS_KEY = 'core.hooksPath'
+/** Set in each clone (`git clone -c` keeps it in the clone's config): `gc.auto=0` would not stop git's detached maintenance. */
+const NO_MAINTENANCE = 'maintenance.auto=false'
 /**
  * Settings the clone takes from the checkout: where the value git uses in the checkout differs from what the clone
  * resolves on its own (a work identity from an includeIf on the checkout's path, say), it goes in the clone's config.
@@ -78,10 +80,18 @@ export type GitOps = {
 
 type GitError = Error & { code?: number | string; stderr?: string }
 
+/**
+ * The environment for every git run. `git status` and other readers take `index.lock` opportunistically to refresh
+ * the index, which can make a commit Claude is making at that moment fail; with optional locks off they skip it.
+ */
+export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, GIT_OPTIONAL_LOCKS: '0' }
+}
+
 async function runGit(cwd: string, args: string[], o: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   try {
     const { stdout } = await execFileP('git', args, {
-      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: o.env,
+      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: gitEnv(o.env),
     })
     return stdout
   } catch (err) {
@@ -152,6 +162,28 @@ async function configValue(dir: string, key: string): Promise<string | undefined
     if ((err as GitError).code === 1) return undefined
     throw err
   }
+}
+
+/**
+ * Every value git uses in `dir` for `keys`, from one `git config --list -z`: the last value wins, as for `--get`.
+ * Keys are matched the way git reports them (section and name in lower case).
+ */
+async function configValues(dir: string, keys: string[]): Promise<Map<string, string>> {
+  const want = new Map(keys.map((k) => [k.toLowerCase(), k]))
+  const found = new Map<string, string>()
+  for (const record of splitZ(await runGit(dir, ['config', '--list', '-z']))) {
+    const nl = record.indexOf('\n')
+    const listed = (nl === -1 ? record : record.slice(0, nl)).toLowerCase()
+    const key = want.get(listed)
+    if (key !== undefined) found.set(key, nl === -1 ? '' : record.slice(nl + 1).trimEnd()) // a key with no `=` reads as empty
+  }
+  return found
+}
+
+/** Sets in the clone each of `keys` whose value in the checkout is set and differs from what the clone resolves. */
+export async function copyConfig(gitRoot: string, clonePath: string, keys: string[]): Promise<void> {
+  const [from, have] = await Promise.all([configValues(gitRoot, keys), configValues(clonePath, keys)])
+  for (const [key, value] of from) if (value !== have.get(key)) await runGit(clonePath, ['config', '--local', key, value])
 }
 
 /**
@@ -256,19 +288,14 @@ export const git: GitOps = {
     await fs.mkdir(path.dirname(clonePath), { recursive: true })
     try {
       // A plain path already clones locally, hardlinking objects where it can and copying where it can't (another
-      // drive). An explicit --local makes a failed hardlink fatal instead, so it is left out.
-      await runGit(gitRoot, ['clone', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
+      // drive). An explicit --local makes a failed hardlink fatal instead, so it is left out. git ≥ 2.47 starts
+      // maintenance detached after a commit, and its maintenance.lock in the clone races the clone's removal.
+      await runGit(gitRoot, ['clone', '--no-checkout', '-c', NO_MAINTENANCE, '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
       // The checkout's settings go in first: core.autocrlf and core.eol decide how files are written out.
-      const copyConfig = async (keys: string[]) => {
-        for (const key of keys) {
-          const value = await configValue(gitRoot, key)
-          if (value !== undefined && value !== (await configValue(clonePath, key))) await runGit(clonePath, ['config', '--local', key, value])
-        }
-      }
-      await copyConfig(COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
+      await copyConfig(gitRoot, clonePath, COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
       await runGit(clonePath, ['remote', 'set-url', '--push', 'origin', BLOCKED_PUSH_URL])
       await runGit(clonePath, ['checkout', '-q', '-b', branch, baseCommit], { timeout: CLONE_TIMEOUT_MS })
-      await copyConfig([HOOKS_KEY]) // after the checkout, so its post-checkout hook does not fire
+      await copyConfig(gitRoot, clonePath, [HOOKS_KEY]) // after the checkout, so its post-checkout hook does not fire
     } catch (err) {
       await removeClone(clonePath).catch(() => {})
       throw err
@@ -358,7 +385,7 @@ export const git: GitOps = {
     }
     await fs.mkdir(path.dirname(dir), { recursive: true })
     try {
-      await runGit(source, ['clone', '--no-checkout', '--', source, dir], { timeout: CLONE_TIMEOUT_MS })
+      await runGit(source, ['clone', '--no-checkout', '-c', NO_MAINTENANCE, '--', source, dir], { timeout: CLONE_TIMEOUT_MS })
       await runGit(dir, ['checkout', '-q', '--detach', commit], { timeout: CLONE_TIMEOUT_MS })
       for (const rel of splitZ(await runGit(dir, ['ls-files', '-z']))) {
         const file = under(dir, rel)
