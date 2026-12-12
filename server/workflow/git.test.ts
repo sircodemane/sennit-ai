@@ -67,7 +67,8 @@ afterEach(async () => {
   for (const dir of made.splice(0)) await git.removeClone(dir)
 })
 
-describe('git', () => {
+// These tests run real git, whose per-process cost varies a lot by machine (Windows CI runners are several times slower).
+describe('git', { timeout: 30_000 }, () => {
   it('identity reads the checkout\'s resolved name and email', async () => {
     const { repo } = await setup()
     expect(await git.identity(repo)).toEqual({})
@@ -576,7 +577,7 @@ describe('git', () => {
       expect(await exists(dir)).toBe(false)
     })
 
-    it('stack-merges an upstream commit, and reports conflicts without leaving a merge', async () => {
+    it('stack-merges an upstream commit as a merge commit', async () => {
       const { repo, clone, clone2 } = await setup()
       await cloneOf(repo, clone, 'up')
       await cloneOf(repo, clone2, 'dep')
@@ -586,10 +587,24 @@ describe('git', () => {
       expect(await fs.readFile(path.join(clone2, 'a2.txt'), 'utf8')).toBe('up\n')
       const parents = (await run('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { cwd: clone2 })).stdout.trim().split(' ')
       expect(parents).toHaveLength(3) // a merge commit
+    })
+
+    it('a stack-merge of an already merged commit makes no new commit', async () => {
+      const { repo, clone, clone2 } = await setup()
+      await cloneOf(repo, clone, 'up')
+      await cloneOf(repo, clone2, 'dep')
+      const upCommit = await commitIn(clone, 'a2.txt', 'up\n')
+      await commitIn(clone2, 'own.txt', 'own\n')
+      expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).toEqual({ ok: true })
       const head = await git.head(clone2)
       expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).toEqual({ ok: true })
       expect(await git.head(clone2)).toBe(head) // already merged: no new commit
+    })
 
+    it('reports a stack-merge conflict without leaving a merge', async () => {
+      const { repo, clone, clone2 } = await setup()
+      await cloneOf(repo, clone, 'up')
+      await cloneOf(repo, clone2, 'dep')
       const up2 = await commitIn(clone, 'b.txt', 'one\n')
       await commitIn(clone2, 'b.txt', 'two\n')
       expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: up2, message: 'Merge up 2' })).toEqual({ ok: false, files: ['b.txt'] })
