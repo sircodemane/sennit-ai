@@ -46,6 +46,8 @@ async function startSennit(scenarios: string[], gates: Partial<WorkflowGates>) {
   await fs.mkdir(projectDir)
   await git(projectDir, 'init', '-q', '-b', 'main')
   await git(projectDir, 'config', 'core.autocrlf', 'false')
+  await git(projectDir, 'config', 'user.name', 't') // no global identity in tests: the checkout carries its own
+  await git(projectDir, 'config', 'user.email', 't@example.invalid')
   await fs.writeFile(path.join(projectDir, 'README.md'), 'project\n')
   await git(projectDir, 'add', '-A')
   await git(projectDir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'initial')

@@ -132,6 +132,8 @@ export function homeNeedles(home: string, platform: NodeJS.Platform = process.pl
   return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
 }
 
+const GIT_IDENTITY_MISSING = `Git doesn't know who you are in this project, so Claude and Sennit can't commit. Set both, then Retry: git config --global user.name "Your Name" and git config --global user.email you@example.com (or without --global, in this project only).`
+
 export class WorkflowRunner {
   private readonly deps: RunnerDeps
   private readonly git: GitOps
@@ -1006,6 +1008,10 @@ export class WorkflowRunner {
       if (!clone) {
         const project = this.deps.projects.get(f.projectId)
         if (!project?.gitRoot) throw new Error('Features need a git project.')
+        const who = await this.git.identity(project.gitRoot)
+        if (!who.name || !who.email) {
+          return this.post(e, { type: 'prepare_failed', error: GIT_IDENTITY_MISSING, reason: 'git_identity_missing' }, { landing: true })
+        }
         clone = await this.git.createClone({
           projectPath: project.path, gitRoot: project.gitRoot, clonePath: cloneDir(this.deps.home, f.projectId, f.slug), branch: `sennit/${f.slug}`,
         })

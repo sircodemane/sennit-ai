@@ -41,7 +41,7 @@ export function setupCommandFor(s: WorkflowSettings, projectId: string): string 
 export type FeaturePhase = 'requirements' | 'planning' | 'plan_review' | 'preparing' | 'running' | 'done'
 export type TaskStatus = 'waiting' | 'implementing' | 'agent_review' | 'fixing' | 'your_review' | 'approved' | 'skipped' | 'needs_you' | 'blocked'
 export type NeedsYouReason =
-  | 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed' | 'started_in_worktree'
+  | 'review_limit' | 'nothing_committed' | 'session_failed' | 'stopped_without_finishing' | 'setup_failed' | 'git_identity_missing' | 'started_in_worktree'
   | 'dependency_lost' | 'stack_conflict' | 'link_failed' | 'local_link_committed'
   | 'assessor_failed' | 'request_declined'
 /**
@@ -211,7 +211,7 @@ export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
 
 export const REASON_LABEL: Record<NeedsYouReason, string> = {
   review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
-  stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed',
+  stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', git_identity_missing: 'git name and email missing',
   started_in_worktree: 'started in a worktree',
   dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed',
   local_link_committed: 'local link committed',

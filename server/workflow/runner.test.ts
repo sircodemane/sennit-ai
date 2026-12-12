@@ -103,10 +103,14 @@ async function load(gitOps?: GitOps): Promise<WorkflowRunner> {
   return r
 }
 
-async function newRepo(prefix: string): Promise<string> {
+async function newRepo(prefix: string, o: { identity?: boolean } = {}): Promise<string> {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
   await run('git', ['init', '-q', '-b', 'main'], { cwd: dir })
   await run('git', ['config', 'core.autocrlf', 'false'], { cwd: dir })
+  if (o.identity !== false) { // tests run with no global identity, so the checkout carries its own
+    await run('git', ['config', 'user.name', 't'], { cwd: dir })
+    await run('git', ['config', 'user.email', 't@example.invalid'], { cwd: dir })
+  }
   await fs.writeFile(path.join(dir, 'readme.txt'), 'hi\n')
   await fs.writeFile(path.join(dir, '.gitignore'), '*.env\n')
   await run('git', ['add', '.'], { cwd: dir })
@@ -469,6 +473,28 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     expect(view(f.id).phase).toBe('preparing')
     expect(await exists(path.join(home, 'clones', project.id, 'csv-export'))).toBe(false)
     expect(featureAttention(view(f.id))).toEqual({ kind: 'needs_you', reason: 'setup_failed' })
+  })
+
+  it('a feature in a project with no git identity stops at prepare with git_identity_missing and creates no clone', async () => {
+    await run('git', ['config', '--unset', 'user.name'], { cwd: repo })
+    await run('git', ['config', '--unset', 'user.email'], { cwd: repo })
+    let creates = 0
+    await runner.shutdown()
+    runner = await load({ ...git, createClone: (o) => { creates += 1; return git.createClone(o) } })
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    const blocked = await waitFor(() => view(f.id).blocked, 'blocked')
+    expect(blocked).toMatchObject({ reason: 'git_identity_missing', retry: 'prepare' })
+    expect(blocked.detail).toContain('git config --global user.name')
+    expect(creates).toBe(0)
+    expect(view(f.id).clone).toBeUndefined()
+    expect(await exists(path.join(home, 'clones', project.id, 'csv-export'))).toBe(false)
+  })
+
+  it('identity set only in the checkout passes the check', async () => {
+    const { f, clone } = await toImplementer() // the repo's identity is local-only: the global config is empty
+    expect(clone.branch).toBe('sennit/csv-export')
+    expect(view(f.id).blocked).toBeUndefined()
   })
 
   it('comes back paused after a restart and resumes the same session (Review Focus 2)', async () => {

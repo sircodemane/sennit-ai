@@ -35,6 +35,8 @@ const COPIED_CONFIG_KEYS = ['user.name', 'user.email', 'user.signingkey', 'commi
 
 export type GitOps = {
   head(dir: string): Promise<string>
+  /** The `user.name` and `user.email` git resolves in `dir` (the checkout's own, an includeIf's, or the global one); a missing one is undefined. */
+  identity(dir: string): Promise<{ name?: string; email?: string }>
   /** `git status --porcelain` is empty. */
   isClean(dir: string): Promise<boolean>
   createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
@@ -389,6 +391,11 @@ export const git: GitOps = {
       if (files.length === 0) throw err // not a conflict
       return { ok: false, files }
     }
+  },
+
+  async identity(dir) {
+    const [name, email] = await Promise.all([configValue(dir, 'user.name'), configValue(dir, 'user.email')])
+    return { ...(name ? { name } : {}), ...(email ? { email } : {}) }
   },
 
   async remoteUrl(gitRoot) {

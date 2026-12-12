@@ -63,6 +63,13 @@ afterEach(async () => {
 })
 
 describe('git', () => {
+  it('identity reads the checkout\'s resolved name and email', async () => {
+    expect(await git.identity(repo)).toEqual({})
+    await run('git', ['config', 'user.name', 'Test'], { cwd: repo })
+    await run('git', ['config', 'user.email', 'test@example.com'], { cwd: repo })
+    expect(await git.identity(repo)).toEqual({ name: 'Test', email: 'test@example.com' })
+  })
+
   it('clones the repo on a new branch from HEAD, in the matching subfolder', async () => {
     const info = await git.createClone({ projectPath: path.join(repo, 'pkg'), gitRoot: repo, clonePath: clone, branch: 'sennit/csv' })
     expect(info).toEqual({ branch: 'sennit/csv', path: clone, sessionCwd: path.join(clone, 'pkg'), baseCommit: await git.head(repo) })
@@ -455,6 +462,15 @@ describe('git', () => {
       await run('git', [...ident, 'commit', '-q', '-m', 'c'], { cwd: dir })
       return git.head(dir)
     }
+
+    it('stackMerge works in a clone of a checkout with only a local identity', async () => {
+      await run('git', ['config', 'user.name', 'Test'], { cwd: repo })
+      await run('git', ['config', 'user.email', 'test@example.com'], { cwd: repo })
+      for (const [dir, branch] of [[clone, 'up'], [clone2, 'dep']]) await git.createClone({ projectPath: repo, gitRoot: repo, clonePath: dir, branch })
+      const upCommit = await commitIn(clone, 'a2.txt', 'up\n')
+      await commitIn(clone2, 'own.txt', 'own\n')
+      expect(await git.stackMerge({ clonePath: clone2, source: clone, commit: upCommit, message: 'Merge up' })).toEqual({ ok: true })
+    })
 
     it('snapshots a commit read-only, and reuses it', async () => {
       const commit = await git.head(repo)

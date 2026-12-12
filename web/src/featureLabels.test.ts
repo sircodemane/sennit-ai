@@ -18,7 +18,7 @@ describe('label tables', () => {
     })
     expect(REASON_LABEL).toEqual({
       review_limit: 'review limit reached', nothing_committed: 'nothing committed', session_failed: 'session failed',
-      stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', started_in_worktree: 'started in a worktree',
+      stopped_without_finishing: 'stopped without finishing', setup_failed: 'setup failed', git_identity_missing: 'git name and email missing', started_in_worktree: 'started in a worktree',
       dependency_lost: 'dependency lost', stack_conflict: 'merge conflict', link_failed: 'linking failed', local_link_committed: 'local link committed',
       assessor_failed: 'assessment failed', request_declined: 'request declined',
     })

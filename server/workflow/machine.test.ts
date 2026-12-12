@@ -375,6 +375,11 @@ describe('table rows', () => {
     })
   })
 
+  it('prepare_failed with a reason blocks with that reason', () => {
+    const r = step(state({ phase: 'preparing' }), { type: 'prepare_failed', error: 'who?', reason: 'git_identity_missing' }, ctx())
+    expect(r.state.feature.blocked).toEqual({ reason: 'git_identity_missing', detail: 'who?', retry: 'prepare' })
+  })
+
   it('row 13: prepare_failed blocks with retry prepare', () => {
     const r = step(state({ phase: 'preparing' }), { type: 'prepare_failed', error: 'no git' }, ctx())
     expect(r.state.feature.blocked).toEqual({ reason: 'setup_failed', detail: 'no git', retry: 'prepare' })
