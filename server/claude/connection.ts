@@ -47,7 +47,8 @@ export interface ClaudeConnection {
   taskOutput(taskId: string): Promise<TaskOutput>
   answer(decisionId: string, answer: DecisionAnswer): void
   stop(graceMs?: number): Promise<void>
-  readonly exited: Promise<{ code: number | null; stderrTail: string }>
+  /** `via` says what ended the wait: the child's streams closing, or the grace timer after its 'exit'. */
+  readonly exited: Promise<{ code: number | null; stderrTail: string; via: 'close' | 'grace' }>
 }
 
 type Deps = {
@@ -61,6 +62,8 @@ type Deps = {
   controlTimeoutMs?: number
   /** How long after the child's 'exit' to wait for its streams to close before reporting the exit anyway. Default 2 s. */
   exitGraceMs?: number
+  /** How long `stop()` waits for the child to end on its own (after closing stdin) before killing it, when no grace is passed. Default 3 s. */
+  stopGraceMs?: number
   /** Test seam: makes the kill-on-close job (default `createKillOnCloseJob`). */
   createJob?: () => KillOnCloseJob | null
   /** Sennit's own tools, hosted as the in-process MCP server `sennit`. Without it nothing is registered. */
@@ -230,7 +233,7 @@ type Pending = { resolve(v: unknown): void; reject(e: Error): void }
 class Connection implements ClaudeConnection {
   readonly pid: number
   info: ConnectionInfo = { claudeSessionId: '', cliVersion: '', account: null, models: [] }
-  readonly exited: Promise<{ code: number | null; stderrTail: string }>
+  readonly exited: Promise<{ code: number | null; stderrTail: string; via: 'close' | 'grace' }>
 
   private readonly launch: ClaudeLaunch
   private readonly deps: Deps
@@ -238,7 +241,7 @@ class Connection implements ClaudeConnection {
   /** Windows only: kills everything Claude started when closed, even after Claude itself has gone. */
   private job: KillOnCloseJob | null
   private readonly lines = createLineBuffer((line) => this.onLine(line))
-  private resolveExited!: (v: { code: number | null; stderrTail: string }) => void
+  private resolveExited!: (v: { code: number | null; stderrTail: string; via: 'close' | 'grace' }) => void
   private closed = false
   private ready = false
   private stopping = false
@@ -278,9 +281,9 @@ class Connection implements ClaudeConnection {
     this.child.on('error', (err) => {
       if (this.child.pid !== undefined) return
       this.stderr += `${err.message}\n`
-      this.finish(null, null)
+      this.finish(null, null, 'close')
     })
-    this.child.on('close', (code, signal) => this.finish(code, signal))
+    this.child.on('close', (code, signal) => this.finish(code, signal, 'close'))
     // 'close' waits for every stdio stream to end; a grandchild that inherited them can hold them open long after
     // Claude itself has gone. So once the child has exited, give the streams a short grace, then report the exit.
     this.child.on('exit', (code, signal) => {
@@ -289,7 +292,7 @@ class Connection implements ClaudeConnection {
         this.child.stdin.destroy()
         this.child.stdout.destroy()
         this.child.stderr.destroy()
-        this.finish(code, signal)
+        this.finish(code, signal, 'grace')
       }, this.deps.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS)
     })
   }
@@ -424,7 +427,7 @@ class Connection implements ClaudeConnection {
     this.emit({ type: 'decision.closed', id: decisionId, how: 'answered', outcome })
   }
 
-  async stop(graceMs = 3000): Promise<void> {
+  async stop(graceMs = this.deps.stopGraceMs ?? 3000): Promise<void> {
     if (!this.closed) {
       this.stopping = true
       this.child.stdin.end()
@@ -725,7 +728,7 @@ class Connection implements ClaudeConnection {
   }
 
   /** Runs once, on 'close', 2 s after 'exit', or on a failed spawn: flush output, withdraw decisions, report the exit. */
-  private finish(code: number | null, signal: NodeJS.Signals | null): void {
+  private finish(code: number | null, signal: NodeJS.Signals | null, via: 'close' | 'grace'): void {
     if (this.closed) return
     clearTimeout(this.exitTimer)
     this.lines.end()
@@ -747,7 +750,7 @@ class Connection implements ClaudeConnection {
       if (!this.stopping && code !== 0 && why) reason += `: ${why}`
       this.emit({ type: 'session.exited', code, reason })
     }
-    this.resolveExited({ code, stderrTail })
+    this.resolveExited({ code, stderrTail, via })
   }
 }
 

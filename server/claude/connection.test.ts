@@ -552,13 +552,11 @@ describe('startClaude', () => {
     const { fake, launch } = launchFor(scenario)
     const events: NormalizedEvent[] = []
     const raw: unknown[] = []
-    const t0 = Date.now()
     const err = await startClaude(launch, {
-      gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's', startupTimeoutMs,
+      gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's', startupTimeoutMs, stopGraceMs: 50,
     }).catch((e) => e)
-    const elapsed = Date.now() - t0
     const [head] = await readTranscript(fake.transcript)
-    return { err, events, raw, elapsed, pid: head.pid as number }
+    return { err, events, raw, pid: head.pid as number }
   }
 
   it('refuses a CLI that cannot guarantee blocking hooks, and stops it', async () => {
@@ -586,14 +584,13 @@ describe('startClaude', () => {
   })
 
   it('gives up on a CLI that never answers initialize, and kills it', async () => {
-    const r = await refused('no-init-reply.json', 300)
+    const r = await refused('no-init-reply.json', 50)
     expect(r.err).toBeInstanceOf(StartupRefused)
     expect(r.err.reason).toBe('exited')
-    expect(r.err.message).toBe('Claude did not finish start-up within 0.3 s')
-    expect(r.elapsed).toBeLessThan(300 + 3000 + 2500)
+    expect(r.err.message).toBe('Claude did not finish start-up within 0.05 s')
     expect(pidAlive(r.pid)).toBe(false)
     expect(r.events).toEqual([])
-  }, 15_000)
+  })
 
   it('emits session.ready before any event from frames that follow the init reply', async () => {
     const s = await start('early-frames.json')
@@ -684,7 +681,7 @@ describe('startClaude', () => {
         rl.on('line', onLine)
       })`
 
-    it('reports the exit 2 s after the child exits even if a grandchild keeps stdout open', async () => {
+    it('reports the exit through the grace timer when the child exits but if a grandchild keeps stdout open', async () => {
       // On 'die' the child starts a grandchild that inherits stdout/stderr (so 'close' never comes), prints its pid, exits 7.
       const script = `${INIT_REPLY}
         function onLine(l) {
@@ -693,18 +690,15 @@ describe('startClaude', () => {
         }`
       const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
       const events: NormalizedEvent[] = []
-      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), sessionId: 's' })
+      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), sessionId: 's', exitGraceMs: 50 })
       live.push(conn)
       conn.send('m1', 'die', 'next')
       const note = await waitFor(() => events.find((e) => e.type === 'notice'), 'grandchild pid')
       const grandchild = Number((note as { text: string }).text.split(' ')[1])
       try {
-        const t0 = Date.now()
-        const exit = await Promise.race([conn.exited, new Promise<null>((r) => setTimeout(() => r(null), 6000))])
-        expect(exit).not.toBeNull()
-        expect(exit!.code).toBe(7)
-        expect(Date.now() - t0).toBeLessThan(5000)
-        expect(Date.now() - t0).toBeGreaterThan(1500) // 'close' could not fire while the grandchild held the streams: this was the 2 s timer
+        const exit = await conn.exited
+        expect(exit.code).toBe(7)
+        expect(exit.via).toBe('grace') // 'close' could not fire while the grandchild held the streams: the grace timer ended the wait
         await waitFor(() => !pidAlive(grandchild), 'grandchild cleaned up once Claude is gone', 5000) // finish() now kills what Claude left
         expect(events[events.length - 1]).toMatchObject({ type: 'session.exited', code: 7 })
         expect(events.filter((e) => e.type === 'session.exited')).toHaveLength(1)
@@ -712,18 +706,22 @@ describe('startClaude', () => {
       } finally {
         try { process.kill(grandchild) } catch { /* already gone */ }
       }
-    }, 15_000)
+    })
+
+    it('reports the exit through close when the streams end with the child', async () => {
+      const s = await start('hello.json')
+      await s.conn.stop()
+      expect((await s.conn.exited).via).toBe('close')
+    })
 
     it('interrupt and cancelMessage give up when Claude never answers', async () => {
       const script = `${INIT_REPLY}
         function onLine() {}`
       const launch: ClaudeLaunch = { command: process.execPath, prefixArgs: ['-e', script, '--'], cwd: process.cwd(), model: 'haiku', permissionMode: 'default' }
-      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's', controlTimeoutMs: 300 })
+      const conn = await startClaude(launch, { gate: () => ({ action: 'allow' }), onEvent: () => {}, sessionId: 's', controlTimeoutMs: 50 })
       live.push(conn)
-      const t0 = Date.now()
-      await expect(conn.interrupt()).rejects.toThrow('Claude did not answer the interrupt within 0.3 s')
-      await expect(conn.cancelMessage('m1')).rejects.toThrow('Claude did not answer the cancel request within 0.3 s')
-      expect(Date.now() - t0).toBeLessThan(3000)
+      await expect(conn.interrupt()).rejects.toThrow('Claude did not answer the interrupt within 0.05 s')
+      await expect(conn.cancelMessage('m1')).rejects.toThrow('Claude did not answer the cancel request within 0.05 s')
       expect(pidAlive(conn.pid)).toBe(true) // giving up does not kill the process
     })
   })
@@ -736,15 +734,13 @@ describe('startClaude', () => {
     expect(err.detail).toContain('ENOENT')
   })
 
-  it('stop() kills a child that ignores EOF within graceMs + 3 s', async () => {
+  it('stop() kills a child that ignores EOF once graceMs has passed', async () => {
     const s = await start('ignore-eof.json')
-    const t0 = Date.now()
-    await s.conn.stop(500)
-    expect(Date.now() - t0).toBeLessThan(3500)
+    await s.conn.stop(50)
     expect(pidAlive(s.conn.pid)).toBe(false)
     expect(s.events[s.events.length - 1]).toMatchObject({ type: 'session.exited', reason: 'stopped' })
     await s.conn.stop()
-  }, 10_000)
+  })
 })
 
 describe('process cleanup', () => {
@@ -773,13 +769,12 @@ describe('process cleanup', () => {
       live.push(conn)
       expect(closed).toBe(1)
       expect(warn).toHaveBeenCalledOnce()
-      const t0 = Date.now()
-      await conn.stop(300) // ignores EOF: only killTree ends it
-      expect(Date.now() - t0).toBeLessThan(8000)
+      await conn.stop(50) // ignores EOF: only killTree ends it
+      expect(pidAlive(conn.pid)).toBe(false)
     } finally {
       warn.mockRestore()
     }
-  }, 15_000)
+  })
 })
 
 describe('sennit tools', () => {

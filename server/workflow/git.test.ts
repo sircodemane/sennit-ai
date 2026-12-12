@@ -513,6 +513,13 @@ describe('git', () => {
     expect(cancelled.output.trimEnd().split('\n').pop()).toMatch(/cancel/)
   }, 20_000)
 
+  it('runSetup takes the kill grace as an option and still reports the timeout', async () => {
+    const { repo } = await setup()
+    const timed = await git.runSetup('node -e "setTimeout(() => {}, 60000)"', repo, { timeoutMs: 50, killGraceMs: 50 }).done
+    expect(timed.ok).toBe(false)
+    expect(timed.output.trimEnd().split('\n').pop()).toMatch(/timed out/)
+  })
+
   describe('linking', () => {
     const ident = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
     async function cloneOf(repo: string, dir: string, branch: string) {
