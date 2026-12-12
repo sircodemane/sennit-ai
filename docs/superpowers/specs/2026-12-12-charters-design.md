@@ -116,7 +116,8 @@ Renamed from `pull-requests` because picking up and filing issues is the same wo
 - Picking up an issue: comment the likely cause (file and line) and the test that should fail before the fix; remove `triage`; add `in progress`.
 - Pull request title: `<type>(<scope>): <summary>` in the conventional-commit style the history already uses (`fix(github): …`, `docs(manual-checks): …`). Body says `Fixes #<n>` when it fixes an issue.
 - Before opening: follow `verification`.
-- Merging: the maintainer's own PRs (including ones an agent opens for the maintainer) merge automatically once CI is green; PRs from anyone else wait for the maintainer's review. `main` is protected; nothing is pushed to it directly.
+- Charter changes wait for the maintainer (decided by the user): a PR that touches `docs/charters/`, `AGENTS.md` or `CLAUDE.md` is never set to auto-merge, whoever opens it; it waits for the maintainer's review. `.github/CODEOWNERS` names the maintainer for those paths so colleagues' PRs request their review. Branch protection is unchanged (GitHub doesn't let the maintainer approve their own PRs, so the rule is the charter's, not GitHub's). This first PR waits too.
+- Merging otherwise: the maintainer's own PRs (including ones an agent opens for the maintainer) merge automatically once CI is green; PRs from anyone else wait for the maintainer's review. `main` is protected; nothing is pushed to it directly.
 - Work decided against is closed as not planned, with the reason in a comment.
 - Check: CI's required checks; title and `Fixes #` by eye.
 
