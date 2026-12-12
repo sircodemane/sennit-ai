@@ -32,10 +32,10 @@ This is what to run before you report a change done or open a pull request, and 
 
 1. Before you report a change to code or tests done, run `npm run typecheck` and `npm test` and confirm both pass.
 2. Before you open a pull request, also run `npm run build` and confirm it passes.
-3. On Windows, run a single test file from a path whose drive letter is upper-case (`D:\…`, not `d:\…`). With a lower-case drive letter, vitest loads itself twice and every file reports "no tests". That result means this, not a broken test. The whole suite (`npm test`) is not affected. This rule is Windows only.
+3. On Windows, run a single test file with the shell's current folder on an upper-case drive letter (`cd D:\…`, not `cd d:\…`). With a lower-case drive letter, vitest loads itself twice and every file reports "no tests". That result means this, not a broken test. The whole suite (`npm test`) is not affected. This rule is Windows only.
 4. A timing-dependent test is a design flaw. Fix the design, for example by waiting on a signal or injecting the timer. Never make it pass by waiting longer or raising its timeout.
 5. A test that always gives the same result but does a lot of real work, such as running many real git processes, may declare a suite budget. Split it first so each test checks one thing, and say in the pull request why the budget is needed.
-6. A UI change needs a browser check before you report it done. Build the web app into a temporary folder, never into `dist/`. Run it on a Sennit server with a scratch home, a spare port and the fake Claude. Follow the `local-environment` charter for what you must not touch.
+6. A UI change needs a browser check before you report it done. Build the web app into a temporary folder, never into `dist/`. Serve it from a small launcher script that calls `createSennit` from `server/app.ts` with `staticDir` set to that folder, `home` set to a scratch home, a spare `port`, any `token`, and `claudeCommand` and `resolveClaude` that never run the real Claude (for live cards, a `claudeCommand` that runs `node test/fake-claude/fake-claude.mjs` with `FAKE_CLAUDE_SCENARIO` set, as `test/helpers.ts` does). Look at it in a headless browser and take screenshots. Never use `npm run dev:web` for this: it sends API calls to the live port. Follow the `local-environment` charter for what you must not touch.
 7. A protocol change lists, in its pull request, the rows of `docs/manual-checks.md` it affects, so a person can run them against the real Claude CLI.
 8. The Claude Agent SDK's type definitions are the protocol contract. A gap of a patch version between them and the Claude CLI needs no extra checking. A minor-version gap is a low risk: note it. A major-version gap needs real testing against that CLI.
 
@@ -46,7 +46,7 @@ This is what to run before you report a change done or open a pull request, and 
 -   Raising a timeout or adding a wait to make a timing-dependent test pass (rule 4).
 -   Raising a timeout with no reason given in the pull request (rule 5).
 -   Reporting a UI change done on the strength of jsdom tests alone (rule 6).
--   Building into `dist/` for a browser check (rule 6).
+-   Building into `dist/`, or using `npm run dev:web`, for a browser check (rule 6).
 
 ## Commands
 
@@ -58,6 +58,8 @@ Run each command from the repo root.
 | `npm test`                 | Runs every test once with vitest.                                                    |
 | `npm run build`            | Builds the server and the web app into `dist/`. Only for rule 2, never for rule 6.   |
 | `npx vitest run <file>`    | Runs one test file. On Windows, see rule 3.                                          |
+| `npx vite build --outDir <temp folder>/web --emptyOutDir` | Builds the web app into a temporary folder for a browser check (rule 6). |
+| `node <launcher script>`   | Starts the browser-check server (rule 6). The launcher is yours to write, outside the repo; no committed one exists yet. |
 
 ## Steps
 

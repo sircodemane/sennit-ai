@@ -27,7 +27,7 @@ This is how to work on a machine where someone also uses Sennit, without breakin
 
 ## Rules
 
-1. Never stop, restart or kill the running Sennit, or node processes in general, on your own. When a change needs a restart, say so and let the person choose when.
+1. Never stop, restart or kill the running Sennit, or any process you did not start, on your own. When a change needs a restart, say so and let the person choose when.
 2. The running Sennit serves the built copy in `dist/`. Source edits, tests and branches do not change it. `npm run build` rewrites `dist/` under it: that is allowed, but say that reloading the page picks up web changes and that server changes need a restart.
 3. Never point a test, screenshot or experiment at the live home or the live port. Use a scratch home and a spare port.
 4. On Windows, start a long-running process from PowerShell, not from Git Bash. Killing a Git Bash background job leaves its child processes running and the port still taken; a process started from PowerShell stops with its whole tree.
@@ -41,7 +41,12 @@ This is how to work on a machine where someone also uses Sennit, without breakin
 
 ## Commands
 
-This charter has no commands of its own.
+Run each command from the repo root.
+
+| Command                        | What it does                                                                   |
+| ------------------------------ | ------------------------------------------------------------------------------ |
+| `npm run build`                | Rewrites `dist/`, which the running Sennit serves (rule 2).                    |
+| `git worktree remove <path>`   | Removes a worktree. Move your shells out of it first (rule 5).                 |
 
 ## Steps
 

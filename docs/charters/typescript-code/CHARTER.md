@@ -23,7 +23,7 @@ This is how TypeScript is written in this repo, so it runs without a compile ste
 
 ## Rules
 
-1. A relative import names the file with its extension: `.ts` or `.tsx`.
+1. A relative import names the file with its extension, such as `.ts`, `.tsx` or `.css`.
 2. Use only erasable syntax: no `enum`, no `namespace`, no constructor parameter properties.
 3. Import anything used only as a type with a type-only import.
 4. Keep `strict` on in every `tsconfig`.

@@ -34,7 +34,7 @@ This is how Sennit's domain is written down (a glossary and decision records) an
 | `terms`        | The glossary terms a decision touches, comma-separated, in its front matter.                                                                                  |
 | Three-part test | A decision deserves a record only when it is hard to reverse, would surprise a reader without context, and came from a real trade-off between alternatives. |
 | `ANSWERED`     | Verdict: an active decision or a glossary entry settles the question.                                                                                         |
-| `DERIVED`      | Verdict: nothing settles it, but an answer follows from the records, the specs or the code. The answer is recorded with `decided-by: agent`.                  |
+| `DERIVED`      | Verdict: nothing settles it, but an answer follows from the records, the specs or the code. A decision it produces is recorded with `decided-by: agent`.       |
 | `ESCALATE`     | Verdict: the question needs a new rule, a trade-off or a judgment nothing settles. A person decides.                                                          |
 | Main checkout  | The repo's first checkout, as opposed to a worktree: the first `worktree` line of `git worktree list --porcelain`.                                           |
 
@@ -101,37 +101,37 @@ Boundaries:
 
 ## Commands
 
-Run each command from the repo root. Each prints nothing when there is nothing to find, including when `docs/domain/` does not exist. Git's default path matching lets `*` cross folders, so `docs/domain/*decisions/` covers both the single context and every area. Do not write `**/` there: it misses `docs/domain/decisions/`.
+Run each command from the repo root. They are plain `git` commands, so they work in any shell. Each prints nothing when there is nothing to find, including when `docs/domain/` does not exist. They also find records written but not committed yet (`--others`, `--untracked`), so a lookup sees what an earlier lookup in the same task wrote. Git's default path matching lets `*` cross folders, so `docs/domain/*decisions/` covers both the single context and every area. Do not write `**/` there: it misses `docs/domain/decisions/`.
 
-All decisions, newest first (sorted by file name, which starts with the date):
+All decisions. Read the newest first: the file name starts with the date, so order by the last part of the path, latest date first.
 
 ```sh
-git ls-files "docs/domain/*decisions/*.md" | awk -F/ '{print $NF" "$0}' | sort -r | cut -d' ' -f2
+git ls-files --cached --others --exclude-standard "docs/domain/*decisions/*.md"
 ```
 
 Active decisions:
 
 ```sh
-git grep -l "^status: active" -- "docs/domain/*decisions/*.md"
+git grep --untracked -l "^status: active" -- "docs/domain/*decisions/*.md"
 ```
 
 Shortlist by summary and terms (replace `<word>`):
 
 ```sh
-git grep -n -i -E "^(summary|terms):.*<word>" -- "docs/domain/*decisions/*.md"
+git grep --untracked -n -i -E "^(summary|terms):.*<word>" -- "docs/domain/*decisions/*.md"
 ```
 
 Decisions no person has confirmed yet:
 
 ```sh
-git grep -l "^decided-by: agent" -- "docs/domain/*decisions/*.md"
+git grep --untracked -l "^decided-by: agent" -- "docs/domain/*decisions/*.md"
 ```
 
 The main checkout (the first `worktree` line), and the same searches there:
 
 ```sh
 git worktree list --porcelain
-git -C <main checkout> grep -l "^status: active" -- "docs/domain/*decisions/*.md"
+git -C <main checkout> grep --untracked -l "^status: active" -- "docs/domain/*decisions/*.md"
 ```
 
 ## Steps
@@ -143,8 +143,8 @@ Answering a question:
 3. Open only the shortlisted decisions.
 4. If they do not settle it, read the specs in `docs/superpowers/specs/`, then `spikes/stream-json/FINDINGS.md`, then the code. Stop as soon as something settles it.
 5. Pick the verdict: `ANSWERED`, `DERIVED` or `ESCALATE` (Terms). A suggestion or a preference is `ESCALATE` (rule 12).
-6. For `DERIVED`: write the decision with `decided-by: agent` (rules 7 to 10), or the glossary entry. If the knowledge base is empty, write it in the single context (rule 1).
-7. Reply as Return says.
+6. For `DERIVED`: write the decision with `decided-by: agent` if it passes the three-part test (rules 7 to 10), or the glossary entry if the answer is what a term means. If it is neither, write nothing: the sources you cite are the record. If the knowledge base is empty, write in the single context (rule 1).
+7. Reply as Return says. If you follow this charter yourself rather than as a subagent, you are the caller: tell or ask the user directly.
 8. When information is missing, ask (a subagent returns the question). Never guess.
 
 Changing the model, while a term or a decision is being discussed:
@@ -169,5 +169,5 @@ The reply:
 
 1. The verdict word, `ANSWERED`, `DERIVED` or `ESCALATE`, alone on the first line.
 2. The answer in about 15 lines or fewer, with a file path for every claim and a quote of only the sentence that matters.
-3. For `DERIVED`: the path of the file written, and the records it follows from. The caller tells the user what was derived and where.
+3. For `DERIVED`: the records, specs or code it follows from, and the path of the file written, if one was (Steps, answering, step 6). The caller tells the user what was derived and where.
 4. For `ESCALATE`: the options, and a recommendation. The caller asks the user. When the user answers, the answer is recorded with `decided-by: user` if it passes the three-part test.
