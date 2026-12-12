@@ -60,6 +60,8 @@ type Deps = {
   startupTimeoutMs?: number
   /** How long interrupt and cancelMessage wait for Claude's answer before giving up (the process is left alone). Default 10 s. */
   controlTimeoutMs?: number
+  /** Test seam: arms the start-up timeout (default `setTimeout`), so a test can fire it when it chooses. */
+  startupTimer?: (fire: () => void, ms: number) => NodeJS.Timeout | undefined
   /** How long after the child's 'exit' to wait for its streams to close before reporting the exit anyway. Default 2 s. */
   exitGraceMs?: number
   /** How long `stop()` waits for the child to end on its own (after closing stdin) before killing it, when no grace is passed. Default 3 s. */
@@ -304,7 +306,8 @@ class Connection implements ClaudeConnection {
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
       const ms = this.deps.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
-      const timer = setTimeout(() => this.failStartup('exited', () => `Claude did not finish start-up within ${ms / 1000} s`), ms)
+      const fire = () => this.failStartup('exited', () => `Claude did not finish start-up within ${ms / 1000} s`)
+      const timer = this.deps.startupTimer ? this.deps.startupTimer(fire, ms) : setTimeout(fire, ms)
       this.startup = { resolve, reject, timer }
       this.initRequestId = `sennit-${++this.reqN}`
       this.write({ type: 'control_request', request_id: this.initRequestId, request: { subtype: 'initialize', perTaskStopAffordance: true, hooks: GATE_HOOKS, ...(this.deps.tools ? { sdkMcpServers: [SENNIT_SERVER] } : {}) } })

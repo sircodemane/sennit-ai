@@ -547,14 +547,24 @@ describe('startClaude', () => {
     })
   })
 
-  /** Start a scenario expected to be refused; returns the error, every onEvent call, and the fake's pid. */
-  async function refused(scenario: string, startupTimeoutMs?: number) {
+  /**
+   * Start a scenario expected to be refused; returns the error, every onEvent call, and the fake's pid.
+   * With `giveUp`, the start-up timeout never runs on its own: the test fires it once the fake has started.
+   */
+  async function refused(scenario: string, giveUp = false) {
     const { fake, launch } = launchFor(scenario)
     const events: NormalizedEvent[] = []
     const raw: unknown[] = []
-    const err = await startClaude(launch, {
-      gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's', startupTimeoutMs, stopGraceMs: 50,
+    let fire: (() => void) | undefined
+    const started = startClaude(launch, {
+      gate: () => ({ action: 'allow' }), onEvent: (e) => events.push(e), onRaw: (_d, f) => raw.push(f), sessionId: 's', stopGraceMs: 50,
+      ...(giveUp ? { startupTimer: (f: () => void) => { fire = f; return undefined } } : {}),
     }).catch((e) => e)
+    if (giveUp) {
+      await waitFor(async () => (await readTranscript(fake.transcript).catch(() => []))[0], 'the fake to start')
+      fire!()
+    }
+    const err = await started
     const [head] = await readTranscript(fake.transcript)
     return { err, events, raw, pid: head.pid as number }
   }
@@ -584,10 +594,10 @@ describe('startClaude', () => {
   })
 
   it('gives up on a CLI that never answers initialize, and kills it', async () => {
-    const r = await refused('no-init-reply.json', 300)
+    const r = await refused('no-init-reply.json', true)
     expect(r.err).toBeInstanceOf(StartupRefused)
     expect(r.err.reason).toBe('exited')
-    expect(r.err.message).toBe('Claude did not finish start-up within 0.3 s')
+    expect(r.err.message).toBe('Claude did not finish start-up within 60 s')
     expect(pidAlive(r.pid)).toBe(false)
     expect(r.events).toEqual([])
   })
