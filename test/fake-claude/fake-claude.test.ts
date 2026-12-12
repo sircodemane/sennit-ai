@@ -59,8 +59,7 @@ describe('fake claude', () => {
     const t = await readTranscript(launch.transcript);
     expect(t[0].argv).toEqual(['-p', '--model', 'haiku']);
     expect(t[0].env).toEqual({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: null, CLAUDECODE: '1' });
-    expect(t.map((x) => x.type).slice(1)).toEqual(['control_request', 'user', undefined]);
-    expect(t.at(-1)).toEqual({ eof: true }); // the host closed stdin
+    expect(t.map((x) => x.type).slice(1)).toEqual(['control_request', 'user']);
   });
 
   it('uses the --resume id as session id', async () => {

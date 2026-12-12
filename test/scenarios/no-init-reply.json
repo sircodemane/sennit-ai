@@ -1,4 +1,5 @@
 {
   "noInitReply": true,
+  "recordEof": true,
   "steps": [{ "sleep": 60000 }]
 }

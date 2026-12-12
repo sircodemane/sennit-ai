@@ -44,7 +44,8 @@ export type GitOps = {
   createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
   /** Relative paths copied (directories end with '/'); single files are made read-only. */
   copyIncludes(gitRoot: string, cloneRoot: string): Promise<string[]>
-  runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
+  /** `started` settles once the command's process exists (its pid), or rejects when it could not start. */
+  runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> }): { done: Promise<{ ok: boolean; output: string }>; started: Promise<number>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
   /** Deletes the clone folder, read-only files included; a missing folder is fine. */
   removeClone(clonePath: string): Promise<void>
@@ -235,6 +236,10 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
   let resolveDone!: (r: { ok: boolean; output: string }) => void
   const done = new Promise<{ ok: boolean; output: string }>((resolve) => (resolveDone = resolve))
   let timer: NodeJS.Timeout | undefined
+  let resolveStarted!: (pid: number) => void
+  let rejectStarted!: (err: Error) => void
+  const started = new Promise<number>((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject })
+  started.catch(() => {}) // a caller that never awaits it must not hear of a failed start as an unhandled rejection
 
   const finish = (ok: boolean, reason?: string) => {
     if (settled) return
@@ -255,12 +260,17 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
   try {
     child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32' })
   } catch (err) {
+    rejectStarted(err as Error)
     finish(false, `setup could not start: ${(err as Error).message}`)
-    return { done, cancel() {} }
+    return { done, started, cancel() {} }
   }
   child.stdout?.setEncoding('utf8').on('data', append)
   child.stderr?.setEncoding('utf8').on('data', append)
-  child.on('error', (err) => finish(false, `setup could not start: ${err.message}`))
+  child.on('spawn', () => resolveStarted(child!.pid!))
+  child.on('error', (err) => {
+    rejectStarted(err)
+    finish(false, `setup could not start: ${err.message}`)
+  })
   child.on('close', (code, signal) => {
     if (stopReason !== undefined) finish(false, stopReason)
     else if (code === 0) finish(true)
@@ -268,7 +278,7 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGra
   })
   const timeoutMs = o.timeoutMs ?? SETUP_TIMEOUT_MS
   timer = setTimeout(() => stop(`setup timed out after ${Math.round(timeoutMs / 1000)} s`), timeoutMs)
-  return { done, cancel: () => stop('setup cancelled') }
+  return { done, started, cancel: () => stop('setup cancelled') }
 }
 
 export const git: GitOps = {

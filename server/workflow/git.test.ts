@@ -501,18 +501,26 @@ describe('git', () => {
     expect(r.output).toContain('END')
   })
 
-  it('runSetup times out and can be cancelled', async () => {
+  it('runSetup times out', async () => {
     const { repo } = await setup()
-    const slow = 'node -e "setTimeout(() => {}, 60000)"'
-    const timed = await git.runSetup(slow, repo, { timeoutMs: 300 }).done
+    // 1 ms: whenever the timer fires, the run is stopped and says why; nothing here depends on how long that takes.
+    const timed = await git.runSetup('node -e "setTimeout(() => {}, 60000)"', repo, { timeoutMs: 1 }).done
     expect(timed.ok).toBe(false)
     expect(timed.output.trimEnd().split('\n').pop()).toMatch(/timed out/)
-    const s = git.runSetup(slow, repo)
-    setTimeout(() => s.cancel(), 300)
+  })
+
+  it('cancel after started kills the setup command', async () => {
+    const { repo } = await setup()
+    const killed: number[] = []
+    const s = git.runSetup('node -e "setTimeout(() => {}, 60000)"', repo, { killTree: async (pid) => { killed.push(pid); await killTree(pid) } })
+    const pid = await s.started
+    expect(pid).toBeGreaterThan(0)
+    s.cancel()
     const cancelled = await s.done
+    expect(killed).toEqual([pid])
     expect(cancelled.ok).toBe(false)
     expect(cancelled.output.trimEnd().split('\n').pop()).toMatch(/cancel/)
-  }, 20_000)
+  })
 
   it('runSetup stops waiting for the child once the kill grace has passed', async () => {
     const { repo } = await setup()

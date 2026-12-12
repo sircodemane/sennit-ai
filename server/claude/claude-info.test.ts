@@ -79,7 +79,12 @@ describe('fetchClaudeInfo', () => {
 
   it('gives up after the timeout and kills Claude', async () => {
     const { fake, launch } = await launchFor('no-init-reply.json')
-    await expect(fetchClaudeInfo(launch, { timeoutMs: 500, exitGraceMs: 100 })).rejects.toThrow('Claude did not answer within 0.5 s')
+    let giveUp!: () => void
+    const p = fetchClaudeInfo(launch, { timeoutMs: 500, exitGraceMs: 100, startupTimer: (fire) => { giveUp = fire; return undefined } })
+    const answered = expect(p).rejects.toThrow('Claude did not answer within 0.5 s')
+    await waitFor(async () => (await readTranscript(fake.transcript).catch(() => []))[0], 'Claude to start')
+    giveUp()
+    await answered
     const t = await readTranscript(fake.transcript)
     expect(pidAlive(t[0].pid)).toBe(false)
   })

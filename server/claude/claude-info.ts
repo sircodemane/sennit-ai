@@ -35,7 +35,7 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
  */
 export async function fetchClaudeInfo(
   launch: { command: string; prefixArgs?: string[]; cwd: string; baseEnv?: NodeJS.ProcessEnv },
-  opts: { timeoutMs?: number; exitGraceMs?: number; createJob?: () => KillOnCloseJob | null; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; exitGraceMs?: number; createJob?: () => KillOnCloseJob | null; signal?: AbortSignal; startupTimer?: (fire: () => void, ms: number) => NodeJS.Timeout | undefined } = {},
 ): Promise<ClaudeInfo> {
   const grace = opts.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS
   const { child, pid, job } = spawnClaude({ ...launch, args: CLAUDE_INFO_ARGS }, opts.createJob)
@@ -73,7 +73,8 @@ export async function fetchClaudeInfo(
       })
       child.stdout.on('data', (chunk: string) => lines.push(chunk))
       const ms = opts.timeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
-      timer = setTimeout(() => reject(new Error(`Claude did not answer within ${ms / 1000} s`)), ms)
+      const fire = () => reject(new Error(`Claude did not answer within ${ms / 1000} s`))
+      timer = opts.startupTimer ? opts.startupTimer(fire, ms) : setTimeout(fire, ms) // startupTimer: a test seam, so a test fires the give-up when it chooses
       onAbort = () => reject(new Error("Sennit stopped reading Claude's details"))
       if (opts.signal?.aborted) return onAbort()
       opts.signal?.addEventListener('abort', onAbort)

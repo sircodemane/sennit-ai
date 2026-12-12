@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision } from '../../../shared/types.ts'
@@ -214,8 +214,11 @@ describe('DecisionCard', () => {
   it('409 shows "Already answered elsewhere" and drops the decision if no close arrives', async () => {
     mockPost.mockRejectedValue(new ApiError(409, 'already answered or withdrawn'))
     open(decision({}))
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    // Plain fake timers. user-event cannot be used here: Testing Library's asyncWrapper waits on a setTimeout(0) that
+    // only a jest global would advance, so under vitest's fake timers every userEvent call hangs (even with
+    // setup({ advanceTimers: vi.advanceTimersByTime })). A fireEvent inside act() needs no timers.
+    vi.useFakeTimers()
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
     expect(screen.getByText('Already answered elsewhere')).toBeTruthy()
     expect(useSennit.getState().decisions).toHaveLength(1)
     await act(async () => void vi.advanceTimersByTime(3100))

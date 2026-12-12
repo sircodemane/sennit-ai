@@ -67,6 +67,10 @@ export async function importCheck(home: string, log: (line: string) => void = co
   try {
     const file = dbFile(tmp)
     db = openDb(file)
+    // Nothing else opens this database: no waiting on a lock another process holds (the driver would busy-wait the event
+    // loop), and no -wal/-shm files for the temp folder's scanners to hold.
+    db.exec('PRAGMA busy_timeout = 0')
+    db.exec('PRAGMA journal_mode = DELETE')
     migrate(db, file)
     log(formatImportSummary(await importLegacy(db, home), home, { dryRun: true }))
     return 0
