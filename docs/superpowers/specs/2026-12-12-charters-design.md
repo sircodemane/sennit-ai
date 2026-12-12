@@ -8,7 +8,7 @@ Sennit has grown big enough that the rules for working on it no longer fit in an
 
 Charters fix that. A charter is a plain Markdown file in the repo that says "when you do this kind of task here, this is how". It is the same idea as a skill, with two differences that matter: it is portable (no harness features, nothing to install; any agent that can read a file can follow it) and it is the repo's, not the person's.
 
-The design comes from the charters pilot in SpecterOps/BloodHound (branch `bed-10914-ai-agent-charters-pilot`, `docs/charters/`), which the user designed.
+The design comes from the user's charters ADR (Dec 4, 2026, "Charters: house rules that ship with the repo") and its pilot in SpecterOps/BloodHound (branch `bed-10914-ai-agent-charters-pilot`, `docs/charters/`). Where this document and the ADR's standard differ, the standard wins. Its principles that bind this work: nothing to install; guests leave no trace (a charter never asks an agent to install anything, change its settings or write to its own memory); plain reading is enough (every charter works inline, accelerators only speed things up); checks earn their place (CI first, a new check only for a rule broken in practice); the repo wins over personal skills; charters are reviewed like code.
 
 ## Goals
 
@@ -75,17 +75,20 @@ Then a table: Charter, Path, When it applies.
 
 ### Charter shape
 
-Each charter follows BloodHound's sections, in this order:
+Each charter follows the ADR's standard (as BloodHound's charters do), in this order:
 
-1. Frontmatter: `name`, `description` (starts "Use when…"), optional `run-as: subagent`.
+1. Front matter in the Agent Skills format: `name` (matches the folder name), `description` (starts "Use when…"), and `metadata` (a string-to-string map) holding `run-as: subagent` only for a subagent charter.
 2. `# Title`, then one sentence on what it is.
-3. **Where it applies**: bullets.
-4. **Terms**: a table of terms used in the rules.
-5. **Rules**: numbered.
+3. **Where it applies**: the files, folders or actions it covers, and how to tell a real one from a stray.
+4. **Terms**: a table of every term the charter gives a specific meaning.
+5. **Rules**: numbered, each stated so a check could verify it.
 6. **Not allowed**: each bullet names its rule number.
-7. **Commands**: table, or a line saying there are none.
-8. **Steps**: numbered; the last step is "When information is missing, ask. Never guess."
-9. **Check**: which command or CI job catches which rule, and what has to be checked by eye.
+7. **Commands**: every command, written to run from the repo root; or a line saying there are none.
+8. **Steps**: numbered; the last step is "When information is missing, ask (a subagent returns the question). Never guess."
+9. **Check**: the CI job or check command that catches which rule; with neither, check the result against the Rules before reporting done.
+10. **Return**: only for a subagent charter: what the caller passes in, and the shape of the reply.
+
+No check scripts in part 1: every rule here is covered by the existing CI job or is checked against the Rules. A script beside a `CHARTER.md` comes later, only for a rule broken in practice.
 
 Charters point at each other instead of repeating content (for example, `issues-and-pull-requests` says "before opening a pull request, follow the `verification` charter").
 
@@ -108,7 +111,8 @@ When it applies: you finish a change to code or tests and are about to report it
 
 Renamed from `pull-requests` because picking up and filing issues is the same workflow. When it applies: you file, pick up or close an issue, or open, name or merge a pull request.
 
-- Work is tracked as GitHub issues on this repo, filed through the forms (Bug, Enhancement, QA test). `docs/tickets/` is a read-only archive.
+- `CONTRIBUTING.md` stays the people-facing page and the one place the forms and labels are described; the charter points to it rather than repeating it, and carries only what an agent does.
+- Work is tracked as GitHub issues on this repo, filed through the forms. `docs/tickets/` is a read-only archive.
 - Picking up an issue: comment the likely cause (file and line) and the test that should fail before the fix; remove `triage`; add `in progress`.
 - Pull request title: `<type>(<scope>): <summary>` in the conventional-commit style the history already uses (`fix(github): …`, `docs(manual-checks): …`). Body says `Fixes #<n>` when it fixes an issue.
 - Before opening: follow `verification`.
@@ -133,13 +137,13 @@ When it applies: you write or review TypeScript in `server/`, `shared/`, `web/`,
 The builder drafts this from what the code already does and the tsconfig enforces; the user reviews the rules before merge (see Calls). Starting points:
 
 - Node runs `.ts` files directly (type stripping): relative imports end in `.ts`; only erasable syntax (no `enum`, no `namespace`, no constructor parameter properties); type-only imports use `import type`.
-- `strict` is on; no `any` without a comment saying why.
+- `strict` is on.
 - Tests sit beside the file they test as `<name>.test.ts`; end-to-end tests and the fake Claude live in `test/`.
 - Command: `npm run typecheck`.
 
 ### `sme`
 
-Frontmatter carries `run-as: subagent`. When it applies:
+Front matter carries `metadata: run-as: subagent`. Adapted from the user's portable `sme` procedure (the ADR's appendix), with the glossary from Pocock and the verdict `SME-CALL` renamed `DERIVED`. When it applies:
 
 - A question about how Sennit is meant to work comes up during a task (what a term means, why something is built the way it is, what should happen in a case nobody wrote down). Hand the question to a subagent running this charter if you can.
 - You are changing the domain model: a term is being defined or redefined, or a decision is being made that passes the three-part test below.
@@ -156,6 +160,10 @@ docs/domain/
 ```
 
 Areas are Sennit's domain contexts (likely candidates: Claude protocol, sessions, workflow, workstreams, store, web UI; part 2 settles them). Cross-area decisions go in `docs/domain/decisions/`. Files and folders are created only when there is something to write.
+
+Until a `GLOSSARY-MAP.md` exists, the knowledge base is a single context: `docs/domain/GLOSSARY.md` and `docs/domain/decisions/`. An agent never creates an area folder or the map on its own; splitting into areas is the user's call (part 2).
+
+In a git worktree, also search the same folders in the main checkout (the first `worktree` line of `git worktree list --porcelain`), read only. If the record to supersede exists only there, don't edit it: name it in the reply so whoever merges supersedes it.
 
 Glossary format: Pocock's. Context name, one or two sentences on what the area is, then `**Term**:` with a one-or-two-sentence definition of what it is (not what it does) and `_Avoid_:` for the other words people use. Only terms specific to Sennit, no general programming terms, no implementation details.
 
@@ -200,6 +208,17 @@ The reply opens with exactly one verdict:
 
 Keep the reply short (about 15 lines after the verdict), every claim with a path.
 
+Rules carried from the `sme` procedure:
+
+- Only `active` decisions are answers; a `superseded` one is mentioned only as history.
+- When the code or a spec disagrees with an active decision, the decision says what was decided; report the disagreement instead of picking one.
+- A suggestion, a default that seems obvious, or the agent's own preference is not a decision. Escalate it; never record it.
+- Write only under `docs/domain/`. Commit only when asked. Records may be public: no personal names, emails, home-directory paths, tokens or user data.
+
+#### Return
+
+The caller passes in: the question, and any area or files it already knows are relevant. The subagent sees only the charter and this request, not the conversation, so the caller includes whatever context the question needs. The reply: the verdict word on the first line, then the answer with a path for every claim, then (for `DERIVED`) the path of the file it wrote, or (for `ESCALATE`) the options and a recommendation.
+
 #### Modeling while working
 
 From Pocock's domain-modeling discipline, for when the model is being changed: challenge a term that conflicts with the glossary; propose one canonical term for a fuzzy one; test boundaries with concrete scenarios; check the code agrees with what's being said; update the glossary the moment a term is settled.
@@ -214,8 +233,11 @@ Listing every decision with `decided-by: agent` shows what the user hasn't confi
 - `CLAUDE.md` is only `@AGENTS.md` (BloodHound's also imports `CLAUDE.local.md`; Sennit has none).
 - Verdict words: `ANSWERED`, `DERIVED`, `ESCALATE`, upper-case, opening the reply.
 - Knowledge base at `docs/domain/`.
-- `typescript-code` starts from the enforced conventions only; any style rules beyond them (pure functions, error handling) are the user's to add.
-- The rules now in agent memory that move into charters stay in memory as one-line pointers to the charter, so the two can't drift apart.
+- `typescript-code` starts from the enforced conventions only; any style rules beyond them (pure functions, error handling, `any`) are the user's to add.
+- `CONTRIBUTING.md` stays as is, for people; the issues charter points to it.
+- Before part 2 the knowledge base is one context; agents don't create areas.
+- No check scripts in part 1.
+- After merge, the main session (not the PR) turns these agent-memory notes into one-line pointers to their charter: vitest drive letter, UI browser check, never touch the live Sennit, PowerShell for servers, leave a worktree before removing it, test budget vs timeout fix. CLI version compatibility keeps its memory note until part 2 records it as a decision.
 
 ## Left to the builder
 
