@@ -1478,6 +1478,39 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(await exists(path.join(view(down.id).tasks[0].links![0].path!, 'a.txt'))).toBe(true)
   })
 
+  it('clean-up never deletes a snapshot a link is still making, when the home is reached through a link', async () => {
+    const link = path.join(path.dirname(home), `link-${path.basename(home)}`)
+    await fs.symlink(home, link, 'junction')
+    try {
+      offReview()
+      const made = gate()
+      const release = gate()
+      const ops: GitOps = {
+        ...git,
+        async snapshot(o) {
+          const dir = await git.snapshot(o)
+          made.open()
+          await release.promise
+          return dir
+        },
+      }
+      await runner.shutdown()
+      runner = await WorkflowRunner.load({ ...depsWith(ops), home: link })
+      runners.push(runner)
+      const { up, down, upImpl } = await upAndDown('p2')
+      const other = await runner.create('p1', 'Other', 'x')
+      await finishTask(up.id, upImpl, 'a.txt')
+      await made.promise
+      await runner.remove(other.id, { removeClone: true }) // runs the snapshot clean-up mid-link
+      release.open()
+      await liveOf(down.id)
+      expect(await exists(path.join(view(down.id).tasks[0].links![0].path!, 'a.txt'))).toBe(true)
+    } finally {
+      for (const r of runners.splice(0)) await r.shutdown()
+      await fs.rm(link, { force: true })
+    }
+  })
+
   it('refuses a plan that names a feature without a saved plan, or a deadlock', async () => {
     const early = await runner.create('p1', 'Early', 'x')
     const down = await runner.create('p2', 'Down', 'x')
@@ -1607,6 +1640,37 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     }
   })
 
+  it('a stored link whose path cannot be resolved does not stop the runner loading', async () => {
+    // Two links pointing at each other: resolving a path through them fails with ELOOP, not ENOENT, on every OS.
+    const a = path.join(home, 'loop-a')
+    const b = path.join(home, 'loop-b')
+    await fs.symlink(b, a, 'junction')
+    await fs.symlink(a, b, 'junction')
+    try {
+      const orphan = path.join(home, 'snapshots', 'x', 'y')
+      await fs.mkdir(orphan, { recursive: true })
+      await fs.writeFile(path.join(orphan, 'f.txt'), 'f')
+      const now = '2026-12-08T00:00:00Z'
+      const feature = {
+        id: 'stored', projectId: 'p1', title: 'Stored', slug: 'stored', createdAt: now, updatedAt: now,
+        phase: 'plan_review' as const, specVersion: 1, tasksEdited: false, planningSessionIds: [],
+      }
+      const task = {
+        id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: ['u/t1'], status: 'waiting' as const,
+        pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [],
+        links: [{ ref: 'u/t1', mode: 'snapshot' as const, commit: 'v', upstreamTitle: 'U', upstreamBranch: 'sennit/u', path: path.join(a, 'snapshots', 'u', 'v') }],
+      }
+      const store = new FeatureStore(db)
+      await store.create(feature, '')
+      await store.save(feature, [task])
+      await expect(load()).resolves.toBeInstanceOf(WorkflowRunner)
+      expect(await exists(orphan)).toBe(false) // the clean-up still ran
+    } finally {
+      await fs.rm(a, { force: true })
+      await fs.rm(b, { force: true })
+    }
+  })
+
   it('an edit that drops a blocked task\'s dependency starts the task', async () => {
     const { down } = await upAndDown('p2')
     const t = down.tasks[0]
@@ -1678,22 +1742,35 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(view(f.id).tasks[0].status).toBe('implementing')
   })
 
-  it('the leak check catches a committed real-path occurrence when the home is reached through a link', async () => {
-    const link = `${home}-link`
+  /** Loads a runner whose home is given through a link to the real one, has it reach an implementer, commits `text`. */
+  async function leakThroughLink(text: (link: string) => string): Promise<{ link: string; reply: unknown; featureId: string }> {
+    // Not `${home}-link`: the real home must not be a prefix of the link's spelling, or either needle would match.
+    const link = path.join(path.dirname(home), `link-${path.basename(home)}`)
     await fs.symlink(home, link, 'junction')
-    try {
-      await runner.shutdown()
-      runner = await WorkflowRunner.load({ ...depsWith(), home: link })
-      runners.push(runner)
-      const { f, clone } = await toImplementer()
-      await fs.writeFile(path.join(clone.sessionCwd, 'link.txt'), path.join(home, 'snapshots', 'x'))
-      await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
-      await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
-      expect(await tool('s3', 'finish_task', { summary: 'did it' })).toMatchObject({ ok: false })
-      expect(view(f.id).tasks[0].status).toBe('implementing')
-    } finally {
+    cleanups.push(async () => {
+      for (const r of runners.splice(0)) await r.shutdown()
       await fs.rm(link, { force: true })
-    }
+    })
+    await runner.shutdown()
+    runner = await WorkflowRunner.load({ ...depsWith(), home: link })
+    runners.push(runner)
+    const { f, clone } = await toImplementer()
+    await fs.writeFile(path.join(clone.sessionCwd, 'link.txt'), text(link))
+    await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+    await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
+    return { link, reply: await tool('s3', 'finish_task', { summary: 'did it' }), featureId: f.id }
+  }
+
+  it('the leak check catches a committed real-path occurrence when the home is reached through a link', async () => {
+    const { reply, featureId } = await leakThroughLink(() => path.join(home, 'snapshots', 'x'))
+    expect(reply).toEqual({ ok: false, error: LINK_LEAK(home) })
+    expect(view(featureId).tasks[0].status).toBe('implementing')
+  })
+
+  it('the leak check catches a committed occurrence of the home as typed, when that spelling is a link', async () => {
+    const { link, reply, featureId } = await leakThroughLink((l) => path.join(l, 'snapshots', 'x'))
+    expect(reply).toEqual({ ok: false, error: LINK_LEAK(link) })
+    expect(view(featureId).tasks[0].status).toBe('implementing')
   })
 })
 

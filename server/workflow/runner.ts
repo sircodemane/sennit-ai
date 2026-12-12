@@ -5,7 +5,7 @@ import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { canonicalPath, canonicalPathSync, cloneDir, samePath, snapshotDir } from '../paths.ts'
+import { canonicalPath, cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
@@ -36,7 +36,10 @@ export type WorkflowSessions = {
 
 export type RunnerDeps = {
   home: string
-  /** The home as the person typed it, when `home` has been resolved: the leak check looks for both spellings. */
+  /**
+   * The home as the person typed it, when `home` has been resolved: the leak check looks for both spellings. `load`
+   * resolves `home` itself and defaults this to `home` as given.
+   */
   typedHome?: string
   db: Db
   projects: { get(id: string): ProjectInfo | undefined; list(): ProjectInfo[] }
@@ -180,7 +183,10 @@ export class WorkflowRunner {
    * Then snapshots no task uses any more are deleted.
    */
   static async load(deps: RunnerDeps): Promise<WorkflowRunner> {
-    const r = new WorkflowRunner(deps)
+    // One real spelling of the home from here on, so clone and snapshot folders, the snapshot holds, the clean-up's
+    // listing and the leak check all agree. The leak check also looks for the spelling it was given.
+    const home = await canonicalPath(deps.home)
+    const r = new WorkflowRunner({ ...deps, home, typedHome: deps.typedHome ?? path.resolve(deps.home) })
     const entries = (await r.store.loadAll()).map(({ feature, tasks }) => newEntry(feature, tasks))
     for (const e of entries) r.features.set(e.feature.id, e)
     // No assessor runs after a restart: its messages go back to pending, to be assessed on Resume or with the next
@@ -552,7 +558,7 @@ export class WorkflowRunner {
   }
 
   private homeNeedles(): string[] {
-    return homeNeedles(canonicalPathSync(this.deps.home), process.platform, this.deps.typedHome ?? path.resolve(this.deps.home))
+    return homeNeedles(this.deps.home, process.platform, this.deps.typedHome)
   }
 
   private async setTasks(e: Entry, edits: unknown, confirmRemove: boolean): Promise<void> {
@@ -783,14 +789,16 @@ export class WorkflowRunner {
    * and removed on the folder's own chain, so a link that starts meanwhile makes it again after. Errors are logged.
    */
   private async removeUnusedSnapshots(): Promise<void> {
-    const root = path.join(await canonicalPath(this.deps.home), 'snapshots')
-    // A link records the path as it was spelled when made, so both sides are compared by their real path.
+    const root = path.join(this.deps.home, 'snapshots') // the home is already real (see `load`)
+    // A link records the path as it was spelled when made, so both sides are compared by their real path. A stored
+    // path that can't be resolved (a link loop, no permission) is compared as written: it never stops a load or remove.
+    const real = (p: string) => canonicalPath(p).catch(() => path.resolve(p))
     const linked = async (dir: string): Promise<boolean> => {
-      const realDir = await canonicalPath(dir)
+      const realDir = await real(dir)
       for (const e of this.features.values()) {
         for (const t of e.tasks) {
           for (const l of t.links ?? []) {
-            if (l.path !== undefined && samePath(await canonicalPath(l.path), realDir)) return true
+            if (l.path !== undefined && samePath(await real(l.path), realDir)) return true
           }
         }
       }
