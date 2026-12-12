@@ -365,11 +365,17 @@ export class WorkflowRunner {
   async shutdown(): Promise<void> {
     this.closing = true
     this.batcher.cancelAll()
+    const setups: Promise<unknown>[] = []
     for (const e of this.features.values()) {
       e.stopping = true
-      e.setup?.cancel()
+      if (e.setup) {
+        e.setup.cancel()
+        setups.push(e.setup.done)
+      }
       e.setup = undefined
     }
+    // A cancelled setup is only gone once its kill has finished (Windows locks the clone folder until then).
+    await Promise.allSettled(setups)
     await Promise.all([...this.features.values()].map(async (e) => {
       await e.pushChain
       await this.drain(e)

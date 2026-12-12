@@ -71,6 +71,7 @@ let repo: string
 let repo2: string
 let home: string
 let db: Db
+let dbOpen = false // only a db this test opened is closed (a beforeEach that timed out opened none)
 let project: ProjectInfo
 let project2: ProjectInfo
 /** Projects `projects.get` resolves besides `project` and `project2`; a test may add more. */
@@ -119,6 +120,7 @@ async function newRepo(prefix: string, o: { identity?: boolean } = {}): Promise<
 }
 
 beforeEach(async () => {
+  dbOpen = false
   repo = await newRepo('sennit-runner-repo-')
   repo2 = await newRepo('sennit-runner-repo2-')
   home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-runner-home-')))
@@ -127,6 +129,7 @@ beforeEach(async () => {
   moreProjects = []
   settings = defaultSettings()
   db = openTestDb()
+  dbOpen = true
   fake = new FakeSessions()
   events = []
   runner = await load()
@@ -135,7 +138,8 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const c of cleanups.splice(0)) await c()
   for (const r of runners.splice(0)) await r.shutdown()
-  db.close()
+  if (dbOpen) db.close()
+  dbOpen = false
   await fs.rm(home, { recursive: true, force: true })
   await fs.rm(repo, { recursive: true, force: true })
   await fs.rm(repo2, { recursive: true, force: true })
@@ -776,6 +780,21 @@ describe('WorkflowRunner', { timeout: 30_000 }, () => {
     await runner.remove(f.id, { removeClone: true })
     expect(await exists(clone.path)).toBe(false)
     expect(runner.get(f.id)).toBeUndefined()
+  })
+
+  it('shutdown waits for a running setup command to be killed', async () => {
+    settings.workflow.projects[project.id] = {
+      setupCommand: 'node -e "require(\'fs\').writeFileSync(\'setup.pid\', String(process.pid)); setTimeout(() => {}, 60000)"',
+    }
+    const f = await toPlanReview()
+    await runner.act(f.id, { type: 'start' })
+    const clone = await waitFor(() => view(f.id).clone, 'clone')
+    const pid = Number(await waitFor(async () => {
+      const text = await fs.readFile(path.join(clone.sessionCwd, 'setup.pid'), 'utf8').catch(() => '')
+      return text === '' ? undefined : text
+    }, 'the setup to start'))
+    await runner.shutdown()
+    expect(() => process.kill(pid, 0)).toThrow() // gone as soon as shutdown returns
   })
 
   it('waits for a pending review write before deleting the feature folder', async () => {
