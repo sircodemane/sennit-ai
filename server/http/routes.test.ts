@@ -252,16 +252,21 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     await git(['worktree', 'add', '-b', 'feature', wtDir])
 
     const project = await addProject(s, repo)
+    expect(project.path).toBe(await fs.realpath(repo))
     const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
     expect(res.status).toBe(200)
     const wts = res.body as { path: string; branch?: string }[]
     expect(wts).toHaveLength(2)
+    expect(wts[0].path).toBe(project.path)
     expect(wts.some((w) => samePath(w.path, repo))).toBe(true)
     const wt = wts.find((w) => samePath(w.path, wtDir))
     expect(wt?.branch).toBe('feature')
 
     const inWorktree = await newSession(s, project.id, wt!.path)
     expect(samePath(inWorktree.cwd, wtDir)).toBe(true)
+    const wtLink = path.join(tmp.dir, 'wt-link')
+    await fs.symlink(wtDir, wtLink, 'junction')
+    await newSession(s, project.id, wtLink)
     const elsewhere = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: tmp.dir, model: 'haiku', permissionMode: 'default' })
     expect(elsewhere).toMatchObject({ status: 400, body: { error: "Pick the project folder, one of its worktrees, or a feature's clone." } })
   })

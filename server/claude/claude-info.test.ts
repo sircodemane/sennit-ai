@@ -48,7 +48,7 @@ describe('fetchClaudeInfo', () => {
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config',
     ])
-    expect(t[0].cwd).toBe(launch.cwd)
+    expect(await fs.realpath(t[0].cwd)).toBe(await fs.realpath(launch.cwd))
     // Only a plain initialize: no gate hooks, no Sennit MCP server, and no message.
     expect(t.slice(1)).toEqual([{ type: 'control_request', request_id: expect.any(String), request: { subtype: 'initialize' } }])
     await waitFor(() => !pidAlive(t[0].pid), 'Claude to exit')

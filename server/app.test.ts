@@ -347,7 +347,7 @@ describe('createSennit', () => {
       // Run in an empty folder of Sennit's own, with only a plain initialize.
       const t = await readTranscript(cmd.fake.transcript)
       expect(t[0].argv).toEqual(expect.arrayContaining(['--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config']))
-      expect(path.dirname(t[0].cwd)).toBe(home)
+      expect(await fs.realpath(path.dirname(t[0].cwd))).toBe(await fs.realpath(home))
       expect(await fs.readdir(t[0].cwd)).toEqual([])
       expect(t[1].request).toEqual({ subtype: 'initialize' })
     })

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { DecisionAnswer, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
-import { samePath } from '../paths.ts'
+import { canonicalPath, samePath } from '../paths.ts'
 import { PickerBusy, PickerUnavailable } from '../pick-folder.ts'
 import type { FolderPicker } from '../pick-folder.ts'
 import { InboxGone } from '../sessions/inbox.ts'
@@ -402,8 +402,13 @@ function apiRoutes(app: App): Route[] {
       const effort = optionalText(o, 'effort')
       const prompt = optionalText(o, 'prompt')
       const p = project(projectId)
-      const folders = samePath(cwd, p.path) ? [p.path] : (await projectFolders(p.id)).map((w) => w.path)
-      const folder = folders.find((f) => samePath(f, cwd))
+      const real = await canonicalPath(cwd)
+      const folders = samePath(real, p.path) ? [p.path] : (await projectFolders(p.id)).map((w) => w.path)
+      // A clone's folder is not stored resolved, so compare real paths and keep the folder as listed.
+      let folder: string | undefined
+      for (const f of folders) {
+        if (samePath(f, real) || samePath(await canonicalPath(f), real)) { folder = f; break }
+      }
       if (!folder) throw bad("Pick the project folder, one of its worktrees, or a feature's clone.")
       const request: NewSessionRequest = {
         projectId, cwd: folder, model, permissionMode, ...(effort ? { effort } : {}), ...(prompt !== undefined ? { prompt } : {}),

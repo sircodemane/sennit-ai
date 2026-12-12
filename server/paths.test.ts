@@ -1,7 +1,9 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { sennitHome, sessionDir, samePath } from './paths.ts';
+import { tmpHome } from '../test/helpers.ts';
+import { sennitHome, sessionDir, samePath, canonicalPath } from './paths.ts';
 
 describe('sennitHome', () => {
   it('uses SENNIT_HOME resolved', () => {
@@ -28,5 +30,22 @@ describe('samePath', () => {
   it('ignores trailing separators everywhere', () => {
     expect(samePath('/repo/a/', '/repo/a', 'linux')).toBe(true);
     expect(samePath('/repo/a', '/repo/a/', 'darwin')).toBe(true);
+  });
+});
+
+describe('canonicalPath', () => {
+  it('resolves a link to its target, and returns a missing path resolved', async () => {
+    const h = await tmpHome();
+    try {
+      const target = path.join(h.dir, 'target');
+      const link = path.join(h.dir, 'link');
+      await fs.mkdir(target);
+      await fs.symlink(target, link, 'junction');
+      expect(await canonicalPath(link)).toBe(await fs.realpath(target));
+      const missing = path.join(h.dir, 'nope', '..', 'gone');
+      expect(await canonicalPath(missing)).toBe(path.resolve(missing));
+    } finally {
+      await h.cleanup();
+    }
   });
 });
