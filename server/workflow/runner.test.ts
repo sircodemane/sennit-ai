@@ -1422,6 +1422,34 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(await exists(used)).toBe(true)
   })
 
+  it('a linked snapshot survives a restart under another spelling of the home', async () => {
+    const link = `${home}-link`
+    await fs.symlink(home, link, 'junction')
+    try {
+      const used = path.join(home, 'snapshots', 'u', 'v')
+      await fs.mkdir(used, { recursive: true })
+      await fs.writeFile(path.join(used, 'f.txt'), 'f')
+      const now = '2026-12-08T00:00:00Z'
+      const feature = {
+        id: 'stored', projectId: 'p1', title: 'Stored', slug: 'stored', createdAt: now, updatedAt: now,
+        phase: 'plan_review' as const, specVersion: 1, tasksEdited: false, planningSessionIds: [],
+      }
+      const task = {
+        id: 't1', order: 1, title: 'T', now: 'n', want: 'w', doneWhen: 'd', areas: [], dependsOn: ['u/t1'], status: 'waiting' as const,
+        pass: 1, round: 0, roundBase: 0, sessions: [], reviews: [],
+        // recorded when the home was reached through the link
+        links: [{ ref: 'u/t1', mode: 'snapshot' as const, commit: 'v', upstreamTitle: 'U', upstreamBranch: 'sennit/u', path: path.join(link, 'snapshots', 'u', 'v') }],
+      }
+      const store = new FeatureStore(db)
+      await store.create(feature, '')
+      await store.save(feature, [task])
+      await load() // now started with the real spelling
+      expect(await exists(used)).toBe(true)
+    } finally {
+      await fs.rm(link, { force: true })
+    }
+  })
+
   it('an edit that drops a blocked task\'s dependency starts the task', async () => {
     const { down } = await upAndDown('p2')
     const t = down.tasks[0]
@@ -1492,9 +1520,33 @@ describe('WorkflowRunner: dependencies across features', { timeout: 60_000 }, ()
     expect(await tool('s3', 'finish_task', { summary: 'did it' })).toEqual({ ok: false, error: LINK_LEAK(path.resolve(home)) })
     expect(view(f.id).tasks[0].status).toBe('implementing')
   })
+
+  it('the leak check catches a committed real-path occurrence when the home is reached through a link', async () => {
+    const link = `${home}-link`
+    await fs.symlink(home, link, 'junction')
+    try {
+      await runner.shutdown()
+      runner = await WorkflowRunner.load({ ...depsWith(), home: link })
+      runners.push(runner)
+      const { f, clone } = await toImplementer()
+      await fs.writeFile(path.join(clone.sessionCwd, 'link.txt'), path.join(home, 'snapshots', 'x'))
+      await run('git', ['add', 'link.txt'], { cwd: clone.sessionCwd })
+      await run('git', [...commitArgs, '-m', 'link'], { cwd: clone.sessionCwd })
+      expect(await tool('s3', 'finish_task', { summary: 'did it' })).toMatchObject({ ok: false })
+      expect(view(f.id).tasks[0].status).toBe('implementing')
+    } finally {
+      await fs.rm(link, { force: true })
+    }
+  })
 })
 
 describe('homeNeedles', () => {
+  it('keeps the typed spelling beside the real one, when they differ', () => {
+    expect(homeNeedles('/real/.sennit', 'linux', '/typed/.sennit')).toEqual(['/real/.sennit', '/typed/.sennit'])
+    expect(homeNeedles('/real/.sennit', 'linux', '/real/.sennit')).toEqual(['/real/.sennit'])
+    expect(homeNeedles('C:\\real', 'win32', 'S:\\typed')).toEqual(['C:\\real', 'C:/real', 'S:\\typed', 'S:/typed'])
+  })
+
   it('has both slash styles on Windows, and only the path itself elsewhere', () => {
     expect(homeNeedles('C:\\Users\\x\\.sennit', 'win32')).toEqual(['C:\\Users\\x\\.sennit', 'C:/Users/x/.sennit'])
     expect(homeNeedles('/home/x/.sennit', 'linux')).toEqual(['/home/x/.sennit'])

@@ -5,7 +5,7 @@ import type { Db } from '../db/db.ts'
 import type { ToolHost, ToolResult } from '../claude/connection.ts'
 import type { WorkflowLaunch } from '../sessions/manager.ts'
 import type { SessionMeta } from '../store/session-log.ts'
-import { cloneDir, samePath, snapshotDir } from '../paths.ts'
+import { canonicalPath, canonicalPathSync, cloneDir, samePath, snapshotDir } from '../paths.ts'
 import type { NewSessionRequest, ProjectInfo, SendMode, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import {
   ROLE_OF, featureProgress, formatRef, isExternalRef, parseRef, pushPending, setupCommandFor, workflowGatesFor,
@@ -36,6 +36,8 @@ export type WorkflowSessions = {
 
 export type RunnerDeps = {
   home: string
+  /** The home as the person typed it, when `home` has been resolved: the leak check looks for both spellings. */
+  typedHome?: string
   db: Db
   projects: { get(id: string): ProjectInfo | undefined; list(): ProjectInfo[] }
   settings(): Settings
@@ -127,9 +129,10 @@ export function landingNotes(tasks: Task[]): LandingNote[] {
  * Sennit's folder (resolved) as the leak check looks for it: clones and snapshots live under it, so it covers every
  * local link. Windows paths are written with either slash; elsewhere a backslash is no separator.
  */
-export function homeNeedles(home: string, platform: NodeJS.Platform = process.platform): string[] {
-  if (platform !== 'win32') return [home]
-  return [...new Set([home.replaceAll('/', '\\'), home.replaceAll('\\', '/')])]
+export function homeNeedles(home: string, platform: NodeJS.Platform = process.platform, typed?: string): string[] {
+  const spellings = typed === undefined ? [home] : [home, typed] // a path written in the spelling it was typed is a leak too
+  if (platform !== 'win32') return [...new Set(spellings)]
+  return [...new Set(spellings.flatMap((h) => [h.replaceAll('/', '\\'), h.replaceAll('\\', '/')]))]
 }
 
 const GIT_IDENTITY_MISSING = `Git doesn't know who you are in this project, so Claude and Sennit can't commit. Set both, then Retry: git config --global user.name "Your Name" and git config --global user.email you@example.com (or without --global, in this project only).`
@@ -519,7 +522,7 @@ export class WorkflowRunner {
   }
 
   private homeNeedles(): string[] {
-    return homeNeedles(path.resolve(this.deps.home))
+    return homeNeedles(canonicalPathSync(this.deps.home), process.platform, this.deps.typedHome ?? path.resolve(this.deps.home))
   }
 
   private async setTasks(e: Entry, edits: unknown, confirmRemove: boolean): Promise<void> {
@@ -750,17 +753,28 @@ export class WorkflowRunner {
    * and removed on the folder's own chain, so a link that starts meanwhile makes it again after. Errors are logged.
    */
   private async removeUnusedSnapshots(): Promise<void> {
-    const root = path.join(this.deps.home, 'snapshots')
-    const linked = (dir: string) => [...this.features.values()].some((e) => e.tasks.some((t) => t.links?.some((l) => l.path !== undefined && samePath(l.path, dir))))
+    const root = path.join(await canonicalPath(this.deps.home), 'snapshots')
+    // A link records the path as it was spelled when made, so both sides are compared by their real path.
+    const linked = async (dir: string): Promise<boolean> => {
+      const realDir = await canonicalPath(dir)
+      for (const e of this.features.values()) {
+        for (const t of e.tasks) {
+          for (const l of t.links ?? []) {
+            if (l.path !== undefined && samePath(await canonicalPath(l.path), realDir)) return true
+          }
+        }
+      }
+      return false
+    }
     const list = (dir: string) => fs.readdir(dir, { withFileTypes: true }).then((d) => d.filter((x) => x.isDirectory()).map((x) => x.name), () => [] as string[])
     for (const featureDir of await list(root)) {
       for (const commit of await list(path.join(root, featureDir))) {
         const dir = path.join(root, featureDir, commit)
-        if (linked(dir) || this.snapshotHolds.has(path.resolve(dir))) continue // in use: never waited on
+        if (this.snapshotHolds.has(path.resolve(dir)) || await linked(dir)) continue // in use: never waited on
         const hold = this.holdSnapshot(dir)
         try {
           await hold.run(async (users) => {
-            if (users === 1 && !linked(dir)) await this.git.removeSnapshot(dir)
+            if (users === 1 && !(await linked(dir))) await this.git.removeSnapshot(dir)
           })
         } catch (err) {
           console.error(`Sennit could not remove the unused snapshot ${dir}: ${errorText(err)}`)

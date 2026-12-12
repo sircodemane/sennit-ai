@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import type { Health, Settings } from '../shared/types.ts'
 import { resolveClaude as defaultResolveClaude } from './claude/binary.ts'
 import { fetchClaudeInfo } from './claude/claude-info.ts'
 import { computeHealth } from './health.ts'
-import { claudeInfoDir, PRIVATE_DIR } from './paths.ts'
+import { canonicalPath, claudeInfoDir, PRIVATE_DIR } from './paths.ts'
 import type { App } from './http/routes.ts'
 import { defaultFolderPicker } from './pick-folder.ts'
 import { startHttpServer } from './http/server.ts'
@@ -81,7 +82,8 @@ function removeFailedImport(home: string, created: boolean, err: unknown): void 
 
 /** Join the store, the session manager, the inbox, the event hub and the HTTP server into one running Sennit. */
 export async function createSennit(opts: SennitOptions): Promise<Sennit> {
-  const { home } = opts
+  const typedHome = opts.home
+  let home = typedHome // resolved once the folder exists, before anything derives a path from it
   const resolve = opts.resolveClaude ?? defaultResolveClaude
   const inbox = new Inbox()
   // Replaced before the link is printed: nobody can connect before then without the token.
@@ -234,6 +236,9 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   try {
     await opts.beforeLoad?.(server.port)
 
+    // The folder must exist to be resolved; from here every path derived from it (clones, snapshots, the leak check) is real.
+    fs.mkdirSync(home, { recursive: true, mode: PRIVATE_DIR })
+    home = await canonicalPath(home)
     const created = !fs.existsSync(dbFile(home))
     const store = openStore(home)
     db = store
@@ -272,6 +277,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     await sessions.load()
     runner = await WorkflowRunner.load({
       home,
+      typedHome: path.resolve(typedHome),
       db: store,
       projects: projectStore,
       settings: currentSettings,

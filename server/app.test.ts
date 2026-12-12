@@ -352,6 +352,22 @@ describe('createSennit', () => {
       expect(t[1].request).toEqual({ subtype: 'initialize' })
     })
 
+    it('createSennit resolves a home given through a link', async () => {
+      const link = `${home}-link`
+      await fs.symlink(home, link, 'junction')
+      try {
+        const cmd = fakeCommand('info.json')
+        const sennit = await start({ home: link, claudeCommand: cmd.claudeCommand })
+        cmd.release()
+        await waitFor(async () => (await readTranscript(cmd.fake.transcript).catch(() => [])).length > 0, 'the info read')
+        const t = await readTranscript(cmd.fake.transcript)
+        expect(path.dirname(t[0].cwd)).toBe(await fs.realpath(home))
+        expect(sennit.port).toBeGreaterThan(0)
+      } finally {
+        await fs.rm(link, { force: true })
+      }
+    })
+
     it('leaves the cache as it was when Claude exits during start-up, and Sennit still starts', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const cmd = fakeCommand('startup-crash.json')
