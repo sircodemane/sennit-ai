@@ -645,6 +645,7 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     const older = await s.api('GET', `/api/plugins/${id}/files?source=version&version=1`)
     expect(older.body).toEqual({ manifest, files: [html('one')], version: 1 })
     expect((await s.api('GET', `/api/plugins/${id}/files?version=9`)).status).toBe(404)
+    expect((await s.api('GET', `/api/plugins/${id}/files?version=10`)).status).toBe(404) // two digits are a version, not a 400
     expect((await s.api('GET', `/api/plugins/${id}/files?source=elsewhere`)).status).toBe(400)
 
     const versions = await s.api('GET', `/api/plugins/${id}/versions`)

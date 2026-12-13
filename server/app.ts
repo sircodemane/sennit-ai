@@ -191,7 +191,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       await infoRun // never rejects; Claude is gone once it settles
       try {
         pluginWork.stopAll()
-      await runner?.shutdown()
+        await runner?.shutdown()
       } finally {
         try {
           await manager?.shutdown()

@@ -443,7 +443,7 @@ function apiRoutes(app: App): Route[] {
       }
       if (source !== 'version') throw bad('source must be one of: version, work.')
       const raw = query.get('version')
-      if (raw !== null && !/^[1-9]d*$/.test(raw)) throw bad('version must be a positive whole number.')
+      if (raw !== null && !/^[1-9]\d*$/.test(raw)) throw bad('version must be a positive whole number.')
       const version = raw === null ? p.currentVersion : Number(raw)
       if (version === null) throw new HttpError(404, 'Nothing saved yet.')
       if (!app.plugins.versions(p.id).some((v) => v.number === version)) throw new HttpError(404, `No version ${version}.`)

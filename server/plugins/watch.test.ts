@@ -44,24 +44,29 @@ describe('watchWork', () => {
 })
 
 describe('pluginWatchers', () => {
-  it('broadcasts plugin.work with a rising revision for a watched plugin', async () => {
-    const fs = await import('node:fs/promises')
-    const os = await import('node:os')
-    const path = await import('node:path')
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'sennit-watch-'))
-    try {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const events: ServerEvent[] = []
-      const w = pluginWatchers({ home: () => home, broadcast: (e) => events.push(e) })
-      w.watch('p1')
-      await fs.writeFile(path.join(home, 'plugins', 'p1', 'work', 'index.html'), 'x')
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0))
-      vi.advanceTimersByTime(200)
-      expect(events).toEqual([{ type: 'plugin.work', pluginId: 'p1', revision: 1 }])
-      w.stopAll()
-    } finally {
-      vi.useRealTimers()
-      await fs.rm(home, { recursive: true, force: true })
-    }
+  it('broadcasts plugin.work with a rising revision for each change of a watched plugin', () => {
+    vi.useFakeTimers()
+    const { state, watch } = fakeWatch()
+    const events: ServerEvent[] = []
+    const w = pluginWatchers({ home: () => '/h', broadcast: (e) => events.push(e), watch, prepare: () => {} })
+    w.watch('p1')
+    state.listener()
+    vi.advanceTimersByTime(200)
+    state.listener()
+    vi.advanceTimersByTime(200)
+    expect(events).toEqual([
+      { type: 'plugin.work', pluginId: 'p1', revision: 1 },
+      { type: 'plugin.work', pluginId: 'p1', revision: 2 },
+    ])
+    w.unwatch('p1')
+    expect(state.closed).toBe(1)
+  })
+
+  it('says why a folder cannot be watched', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const w = pluginWatchers({ home: () => '/h', broadcast: () => {}, watch: () => { throw new Error('nope') }, prepare: () => {} })
+    w.watch('p1')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('p1'))
+    warn.mockRestore()
   })
 })
