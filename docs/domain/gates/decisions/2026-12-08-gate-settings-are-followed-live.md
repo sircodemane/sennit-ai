@@ -11,4 +11,4 @@ Context: the part 1 spec (`docs/superpowers/specs/2026-12-06-sennit-part1-founda
 
 Decision: Sennit evaluates a tool gate from the current settings on every call, so a changed rule applies to sessions already running. A workflow gate applies from the next gate point of a feature already running, and a feature does not keep a copy of the settings it started under. There is no per-feature override of workflow gates.
 
-Why: a person who tightens a gate in the middle of a run expects it to hold now, and a copy taken at the start would quietly keep the old setting. The cost is that a running feature can change course because a setting changed, and that two features of one project always share its settings.
+Why: the mechanism is that Sennit evaluates tool gates in its own code on every callback (part 1), so a changed rule applies at once. For workflow gates, following the settings live and not snapshotting them in the feature was the spec author's call ("my call"), approved with the spec. A consequence, not a stated reason: a running feature can change course because a setting changed, and two features of one project always share its settings.

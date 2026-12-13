@@ -11,4 +11,4 @@ Context: the part 1 spec (`docs/superpowers/specs/2026-12-06-sennit-part1-founda
 
 Decision: when more than one rule matches a call (a rule for `git push` and another for `git push --force`, or a group rule and a single-tool rule), the strictest action applies: block, then ask, then allow. Order in the list, specificity and who wrote the rule do not matter. The one exception is a project override with the same tool and pattern as a personal rule, which replaces it before rules are compared.
 
-Why: the alternatives were first match wins, or the most specific rule wins. Either lets a broad allow rule written for convenience silently open a narrower rule that someone wrote on purpose. Strictest wins means adding a rule can only tighten what the others say, at the cost that the only way to loosen a gate is to replace the rule itself.
+Why: the spec states the rule and gives no reason for it. A consequence, not the user's stated reason: adding a rule can only tighten what the other rules say, so a broad allow rule cannot open a narrower ask or block rule. The trade-off is that the only way to loosen a gate is to replace the rule itself.

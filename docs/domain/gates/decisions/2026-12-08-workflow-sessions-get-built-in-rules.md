@@ -7,7 +7,7 @@ terms: Built-in rule, Tool group, Gate rule, Workflow gate
 
 # Workflow sessions get built-in rules
 
-Context: the part 2 spec (`docs/superpowers/specs/2026-12-08-sennit-part2-workflow-slice-design.md`, § Spikes, item 3 "Role briefs and plugins", and § The workflow, "Fresh sessions") and the connected workstreams spec (`2026-12-10-connected-workstreams-design.md`, which makes the assessor read-only). The code is `server/gates/builtin.ts`. The part 2 spec records the Skill block as the user's decision, after a spike showed superpowers taking over runs and committing a spec to the repo.
+Context: the part 2 spec (`docs/superpowers/specs/2026-12-08-sennit-part2-workflow-slice-design.md`, § Spikes, item 3 "Role briefs and plugins", and § The workflow, "Fresh sessions") and the connected workstreams spec (`2026-12-10-connected-workstreams-design.md`, which makes the assessor read-only). The code is `server/gates/builtin.ts`. The part 2 spec records the Skill block as the user's decision, after a spike showed superpowers taking over runs and committing a spec to the repo. The files-group block for read-only roles was the spec author's call ("my call", part 2 spec, § The workflow, "Read-only roles"), approved with the spec.
 
 Decision: every session Sennit's workflow starts carries a built-in rule that blocks the Skill tool, with a reason telling Claude to follow its Sennit brief. Requirements, planning, reviewer and assessor sessions also carry a built-in rule that blocks the files tool group. Built-in rules are not stored in settings, are not shown for editing, and come before the person's rules so their reason is the one Claude sees. Plain chat sessions have neither.
 
