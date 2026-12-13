@@ -10,6 +10,8 @@
 - [Interface](./interface/GLOSSARY.md): What the user sees and does, the layout and its regions, and the architecture behind them.
 - [Look](./look/GLOSSARY.md): Visual style: themes, accent, tokens, spacing, typography and how regions are drawn.
 
+Product-wide decisions: [`decisions/`](./decisions/), for rules that cross every area.
+
 ## Relationships
 
 - **Agent connection → Sessions**: a session's state follows the events the agent-connection layer normalizes from Claude Code, and nothing above that layer sees a raw Claude message (`agent-connection/decisions/2026-12-06-one-agent-connection-layer.md`; `sessions/decisions/2026-12-06-the-status-dot-follows-claudes-state.md`).
