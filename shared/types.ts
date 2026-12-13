@@ -90,7 +90,9 @@ export type SessionSummary = {
 }
 
 export type ThemeChoice = 'system' | 'light' | 'dark'
-export type AccentChoice = 'lagoon' | 'iris' | 'marigold'
+/** Every accent, in the order Settings shows them. The server and the client both check against this one list. */
+export const ACCENTS = ['lagoon', 'iris', 'marigold', 'moss', 'brick', 'blossom'] as const
+export type AccentChoice = (typeof ACCENTS)[number]
 export type Appearance = { theme: ThemeChoice; accent: AccentChoice }
 export const DEFAULT_APPEARANCE: Appearance = { theme: 'system', accent: 'lagoon' }
 

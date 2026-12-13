@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_APPEARANCE } from '../../shared/types.ts';
+import { ACCENTS, DEFAULT_APPEARANCE } from '../../shared/types.ts';
 import type { GateAction, GateRule, Settings } from '../../shared/types.ts';
 import { isShellRuleTool, SHELL_TOOLS } from '../../shared/tools.ts';
 import { DEFAULT_WORKFLOW_GATES } from '../../shared/workflow.ts';
@@ -8,7 +8,6 @@ import type { Db } from '../db/db.ts';
 
 const ACTIONS: GateAction[] = ['allow', 'ask', 'block'];
 const THEMES: string[] = ['system', 'light', 'dark'];
-const ACCENTS: string[] = ['lagoon', 'iris', 'marigold'];
 const PLAN_REVIEW: string[] = ['ask', 'auto'];
 const TASK_REVIEW: string[] = ['off', 'agent', 'human', 'agent_then_human'];
 const PUSH_BACK: string[] = ['auto', 'ask', 'off'];
@@ -150,7 +149,9 @@ export function validateSettings(x: unknown, opts: { lenient?: boolean } = {}): 
   if (!isObject(x.cache)) throw new Error('cache must be an object');
   const appearance = { ...DEFAULT_APPEARANCE, ...(isObject(x.appearance) ? x.appearance : {}) };
   if (!THEMES.includes(appearance.theme)) throw new Error('appearance.theme must be system, light or dark');
-  if (!ACCENTS.includes(appearance.accent)) throw new Error('appearance.accent must be lagoon, iris or marigold');
+  if (!(ACCENTS as readonly string[]).includes(appearance.accent)) {
+    throw new Error(`appearance.accent must be ${ACCENTS.slice(0, -1).join(', ')} or ${ACCENTS.at(-1)}`);
+  }
   // Only the known options: anything else here would reach how Claude is launched.
   const given = isObject(x.launch) ? x.launch : {};
   const launch = { ...defaultSettings().launch };

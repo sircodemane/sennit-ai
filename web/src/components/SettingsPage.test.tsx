@@ -316,7 +316,7 @@ describe('SettingsPage', () => {
       expect(within(theme).getByRole('radio', { name: 'System' })).toBeTruthy()
       const accent = screen.getByRole('radiogroup', { name: 'Accent' })
       expect(within(accent).getByRole('radio', { name: 'Lagoon' }).getAttribute('aria-checked')).toBe('true')
-      expect(within(accent).getAllByRole('radio')).toHaveLength(3)
+      expect(within(accent).getAllByRole('radio')).toHaveLength(6)
     })
 
     it('applies and saves a theme at once, without the draft', async () => {
@@ -329,6 +329,16 @@ describe('SettingsPage', () => {
       const body = lastBody(post)
       expect(body.appearance).toEqual({ theme: 'dark', accent: 'lagoon' })
       expect(body.gates).toEqual(makeSettings().gates)
+    })
+
+    it('offers every accent and applies Blossom at once', async () => {
+      const post = vi.spyOn(api, 'post').mockImplementation(async (_p, body) => body as never)
+      render(<SettingsPage />)
+      const accents = within(screen.getByRole('radiogroup', { name: 'Accent' })).getAllByRole('radio')
+      expect(accents.map((r) => r.textContent)).toEqual(['Lagoon', 'Iris', 'Marigold', 'Moss', 'Brick', 'Blossom'])
+      await userEvent.click(screen.getByRole('radio', { name: 'Blossom' }))
+      expect(document.documentElement.dataset.accent).toBe('blossom')
+      expect(lastBody(post).appearance).toEqual({ theme: 'system', accent: 'blossom' })
     })
 
     it('does not warn "changed elsewhere" after its own appearance change', async () => {
