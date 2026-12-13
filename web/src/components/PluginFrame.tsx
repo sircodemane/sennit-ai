@@ -75,11 +75,14 @@ export function PluginFrame({ pluginId, projectId, source, revision, onManifest 
   const accent = useSennit((s) => s.settings?.appearance.accent)
   const nonceRef = useRef<string | null>(null)
   const sentFor = useRef(`${theme}/${accent}`)
+  const loads = useRef(0)
+  const stopRelayRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let revoke: (() => void) | null = null
     let stopRelay: (() => void) | null = null
+    stopRelayRef.current = null
     get<FilesReply>(`/api/plugins/${encodeURIComponent(pluginId)}/files?source=${source}`).then(
       (reply) => {
         if (cancelled) return
@@ -96,6 +99,8 @@ export function PluginFrame({ pluginId, projectId, source, revision, onManifest 
         const doc = buildFrameDoc(reply.files, readThemeTokens(), context, id)
         revoke = doc.revoke
         stopRelay = startRelay({ frame: () => frameRef.current?.contentWindow ?? null, nonce: id, pluginId, projectId, source, post })
+        stopRelayRef.current = stopRelay
+        loads.current = 0
         setView({ kind: 'ready', srcdoc: doc.srcdoc, nonce: id, name: reply.manifest.name })
       },
       (err: unknown) => {
@@ -136,6 +141,15 @@ export function PluginFrame({ pluginId, projectId, source, revision, onManifest 
     }
   }, [theme, accent])
 
+  // The frame's document loads once. Another load means it navigated (to a URL, a reload, a meta refresh), which could
+  // carry what it read off the machine: the page's frame-src refuses that, and this takes the frame down as well.
+  const onLoad = () => {
+    loads.current += 1
+    if (loads.current === 1) return
+    stopRelayRef.current?.()
+    setView({ kind: 'failed', message: 'This plugin tried to leave its frame, so Sennit closed it. Reload to start it again.', problems: [] })
+  }
+
   if (view.kind === 'loading') return <p>Loading…</p>
   if (view.kind === 'failed') {
     return (
@@ -158,6 +172,7 @@ export function PluginFrame({ pluginId, projectId, source, revision, onManifest 
       title={view.name}
       sandbox="allow-scripts"
       srcDoc={view.srcdoc}
+      onLoad={onLoad}
       style={{ border: 0, width: '100%', height: '100%', display: 'block' }}
     />
   )

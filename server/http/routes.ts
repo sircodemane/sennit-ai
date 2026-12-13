@@ -55,8 +55,12 @@ const DISCARD_LIMIT = 8 * MAX_BODY
 const DISCARD_MS = 5_000
 const SEND_MODES: SendMode[] = ['next', 'now', 'later']
 const NOSNIFF = { 'x-content-type-options': 'nosniff' }
-/** For HTML: no other page may frame Sennit's (clickjacking a decision card's buttons). */
-const NO_FRAMING = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" }
+/**
+ * For HTML: no other page may frame Sennit's (clickjacking a decision card's buttons), and no frame in Sennit's page
+ * may load a URL. A plugin's frame is a srcdoc document, which frame-src does not govern; a plugin that navigates its
+ * frame (location = …, a meta refresh) would carry what it read off the machine, and frame-src 'none' refuses that.
+ */
+const NO_FRAMING = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'; frame-src 'none'" }
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

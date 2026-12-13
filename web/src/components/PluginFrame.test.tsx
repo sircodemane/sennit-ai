@@ -63,6 +63,17 @@ describe('PluginFrame', () => {
     expect((await screen.findByTitle('Diff viewer')).getAttribute('srcdoc')).toContain('"session":true')
   })
 
+  it('tears the frame down when its document loads a second time (it navigated away)', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue(files)
+    render(<PluginFrame pluginId="plug" projectId="p1" source="version" revision={0} />)
+    const frame = await screen.findByTitle('Diff viewer')
+    act(() => void frame.dispatchEvent(new Event('load')))
+    expect(screen.getByTitle('Diff viewer')).toBe(frame)
+    act(() => void frame.dispatchEvent(new Event('load')))
+    expect(screen.queryByTitle('Diff viewer')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toContain('This plugin tried to leave its frame')
+  })
+
   it('shows the problems of a broken work folder', async () => {
     vi.spyOn(api, 'get').mockRejectedValue(new api.ApiError(409, 'The work folder is not valid.', { error: 'The work folder is not valid.', problems: ['index.html is missing'] }))
     render(<PluginFrame pluginId="plug" projectId="p1" source="work" revision={0} />)
