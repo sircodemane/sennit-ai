@@ -121,6 +121,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     health,
     homeDir: os.homedir(),
     features: runner?.list() ?? [],
+    plugins: [],
+    pluginAsks: [],
   }))
 
   // What Claude reports about itself (CLI version, models, account), from a session's start-up or from readClaudeInfo.
