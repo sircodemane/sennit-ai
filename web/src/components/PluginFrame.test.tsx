@@ -44,6 +44,25 @@ describe('PluginFrame', () => {
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
   })
 
+  it("hands the manifest's abilities to its view", async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ ...files, manifest: { ...files.manifest, abilities: ['data'] } })
+    const onManifest = vi.fn()
+    render(<PluginFrame pluginId="plug" projectId="p1" source="work" revision={0} onManifest={onManifest} />)
+    await screen.findByTitle('Diff viewer')
+    expect(onManifest).toHaveBeenCalledWith(['data'])
+  })
+
+  it('tells the plugin it has a session only when that session is known', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue(files)
+    useSennit.setState({ openPlugin: { pluginId: 'plug', projectId: 'p1', besideSessionId: 'gone' } })
+    render(<PluginFrame pluginId="plug" projectId="p1" source="version" revision={0} />)
+    expect((await screen.findByTitle('Diff viewer')).getAttribute('srcdoc')).toContain('"session":false')
+    cleanup()
+    useSennit.setState({ sessions: { gone: { id: 'gone' } as never } })
+    render(<PluginFrame pluginId="plug" projectId="p1" source="version" revision={0} />)
+    expect((await screen.findByTitle('Diff viewer')).getAttribute('srcdoc')).toContain('"session":true')
+  })
+
   it('shows the problems of a broken work folder', async () => {
     vi.spyOn(api, 'get').mockRejectedValue(new api.ApiError(409, 'The work folder is not valid.', { error: 'The work folder is not valid.', problems: ['index.html is missing'] }))
     render(<PluginFrame pluginId="plug" projectId="p1" source="work" revision={0} />)

@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import type { PluginFile, PluginManifest } from '../../../shared/plugins.ts'
+import type { Ability, PluginFile, PluginManifest } from '../../../shared/plugins.ts'
 import { ApiError, errorMessage, get, post } from '../api.ts'
 import { buildFrameDoc } from '../plugins/frameDoc.ts'
 import { startRelay } from '../plugins/relay.ts'
 import { useSennit } from '../store.ts'
 
-type Props = { pluginId: string; projectId: string; source: 'version' | 'work'; revision: number }
+type Props = {
+  pluginId: string
+  projectId: string
+  source: 'version' | 'work'
+  revision: number
+  /** Called with the abilities of each manifest the frame loads. */
+  onManifest?: (abilities: Ability[]) => void
+}
 
 type FilesReply = { manifest: PluginManifest; files: PluginFile[]; version: number | null }
 
@@ -57,8 +64,12 @@ function problemsOf(err: unknown): string[] {
  * A plugin, running in a frame sandboxed to scripts only (an opaque origin: no access to this page, its storage or its
  * token). Each build gets a fresh nonce and its own relay; both end on change or unmount.
  */
-export function PluginFrame({ pluginId, projectId, source, revision }: Props) {
+export function PluginFrame({ pluginId, projectId, source, revision, onManifest }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const onManifestRef = useRef(onManifest)
+  useEffect(() => {
+    onManifestRef.current = onManifest
+  }, [onManifest])
   const [view, setView] = useState<View>({ kind: 'loading' })
   const theme = useSennit((s) => s.settings?.appearance.theme)
   const accent = useSennit((s) => s.settings?.appearance.accent)
@@ -72,11 +83,14 @@ export function PluginFrame({ pluginId, projectId, source, revision }: Props) {
     get<FilesReply>(`/api/plugins/${encodeURIComponent(pluginId)}/files?source=${source}`).then(
       (reply) => {
         if (cancelled) return
+        onManifestRef.current?.(reply.manifest.abilities)
         const state = useSennit.getState()
+        // As in the view: a session that is gone or still loading counts as none.
+        const beside = state.openPlugin?.pluginId === pluginId ? state.openPlugin.besideSessionId : null
         const context = {
           pluginName: reply.manifest.name,
           projectName: state.projects.find((p) => p.id === projectId)?.name ?? '',
-          session: state.openPlugin?.pluginId === pluginId && state.openPlugin.besideSessionId !== null,
+          session: beside != null && beside in state.sessions,
         }
         const id = crypto.randomUUID()
         const doc = buildFrameDoc(reply.files, readThemeTokens(), context, id)

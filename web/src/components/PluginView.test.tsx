@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PluginAsk, PluginSummary } from '../../../shared/plugins.ts'
+import type { Ability, PluginAsk, PluginSummary } from '../../../shared/plugins.ts'
 import * as api from '../api.ts'
 import { initialState, useSennit } from '../store.ts'
 import { PluginView } from './PluginView.tsx'
 
+type FrameProps = { source: string; revision: number; onManifest?: (abilities: Ability[]) => void }
+const frame = vi.hoisted(() => ({ props: null as FrameProps | null }))
 vi.mock('./PluginFrame.tsx', () => ({
-  PluginFrame: (p: { source: string; revision: number }) => <div data-testid="frame">{`${p.source}:${p.revision}`}</div>,
+  PluginFrame: (p: FrameProps) => {
+    frame.props = p
+    return <div data-testid="frame">{`${p.source}:${p.revision}`}</div>
+  },
 }))
 vi.mock('../pluginActions.ts', () => ({ editWithAgent: vi.fn(), closePlugin: vi.fn() }))
 
@@ -89,6 +94,37 @@ describe('PluginView', () => {
     expect(post).toHaveBeenCalledWith('/api/plugins/p/seen', undefined)
     await userEvent.selectOptions(screen.getByLabelText('files.read'), 'block')
     expect(post).toHaveBeenCalledWith('/api/plugins/p/gates', { ability: 'files.read', action: 'block' })
+  })
+
+  it("lists the work folder's abilities beside the holder, so a draft's can be seen and changed", async () => {
+    open('s1', plugin({ currentVersion: null, abilities: [], gates: { 'files.read': 'allow' }, work: { holderSessionId: 's1', baseVersion: null } }), {
+      sessions: { s1: { id: 's1' } as never },
+    })
+    render(<PluginView />)
+    act(() => frame.props?.onManifest?.(['files.read', 'data']))
+    await userEvent.click(screen.getByRole('button', { name: 'Abilities' }))
+    expect((screen.getByLabelText('files.read') as HTMLSelectElement).value).toBe('allow')
+    expect((screen.getByLabelText('data') as HTMLSelectElement).value).toBe('allow') // its default before the first save
+    await userEvent.selectOptions(screen.getByLabelText('data'), 'block')
+    expect(post).toHaveBeenCalledWith('/api/plugins/p/gates', { ability: 'data', action: 'block' })
+  })
+
+  it("shows a work-only ability with no setting yet as ask after the first save", async () => {
+    open('s1', plugin({ abilities: ['data'], gates: { data: 'allow' }, work: { holderSessionId: 's1', baseVersion: 2 } }), {
+      sessions: { s1: { id: 's1' } as never },
+    })
+    render(<PluginView />)
+    act(() => frame.props?.onManifest?.(['data', 'files.read']))
+    await userEvent.click(screen.getByRole('button', { name: 'Abilities' }))
+    expect((screen.getByLabelText('files.read') as HTMLSelectElement).value).toBe('ask')
+  })
+
+  it("does not list the work folder's abilities when the plugin is on its own", async () => {
+    open(null, plugin({ abilities: ['data'], work: { holderSessionId: 's1', baseVersion: 2 } }))
+    render(<PluginView />)
+    act(() => frame.props?.onManifest?.(['data', 'files.read']))
+    await userEvent.click(screen.getByRole('button', { name: 'Abilities' }))
+    expect(screen.queryByLabelText('files.read')).toBeNull()
   })
 
   it('rolls back to a chosen version', async () => {

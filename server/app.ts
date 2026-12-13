@@ -285,6 +285,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     writeSettings = save
     const plugins = new PluginStore(store)
     pluginStore = plugins
+    const broadcastPlugins = (): void => hub.broadcast({ type: 'plugins', plugins: plugins.list() })
     pluginAbilities = new PluginAbilities({
       store: plugins,
       asks: pluginAsks,
@@ -293,8 +294,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         const read = await readWork(workDir(home, id))
         return read.ok ? read.manifest : undefined
       },
+      onPluginsChanged: broadcastPlugins,
     })
-    const broadcastPlugins = (): void => hub.broadcast({ type: 'plugins', plugins: plugins.list() })
     const sessions: SessionManager = new SessionManager({
       home,
       db: store,

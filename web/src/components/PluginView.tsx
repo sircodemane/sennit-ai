@@ -26,10 +26,16 @@ export function PluginView() {
   const [versions, setVersions] = useState<PluginVersionInfo[]>([])
   const [reloads, setReloads] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  // The abilities the work folder's manifest declares, as the frame last loaded it.
+  const [workAbilities, setWorkAbilities] = useState<Ability[]>([])
 
   const pluginId = open?.pluginId
   const holder = plugin?.work?.holderSessionId ?? null
   const besideHolder = besideKnown && holder !== null && holder === open?.besideSessionId
+
+  useEffect(() => {
+    setWorkAbilities([])
+  }, [besideHolder, pluginId])
 
   // A watcher never outlives the view: unwatch on unmount and when the page goes.
   useEffect(() => {
@@ -72,6 +78,11 @@ export function PluginView() {
     if (next !== null && plugin.abilitiesChanged) void run('seen')
   }
 
+  // Beside its holder the plugin runs from the work folder, so a draft's abilities are listed too.
+  const listed = ABILITIES.filter((a) => plugin.abilities.includes(a) || (besideHolder && workAbilities.includes(a)))
+  // A declared ability with no setting yet starts at its default before the first save, and at ask after it.
+  const setting = (a: Ability): GateAction => plugin.gates[a] ?? (plugin.currentVersion === null ? ABILITY_DEFAULTS[a] : 'ask')
+
   const mine = asks.filter((a) => a.pluginId === plugin.id)
   const onItsOwn = open.besideSessionId === null || !besideKnown
   const nothingSaved = plugin.currentVersion === null && !besideHolder
@@ -101,13 +112,13 @@ export function PluginView() {
       </header>
       {menu === 'abilities' && (
         <div className={styles.menu}>
-          {plugin.abilities.length === 0 && <p className={styles.note}>This plugin asks for no abilities.</p>}
-          {ABILITIES.filter((a) => plugin.abilities.includes(a)).map((a: Ability) => (
+          {listed.length === 0 && <p className={styles.note}>This plugin asks for no abilities.</p>}
+          {listed.map((a: Ability) => (
             <label key={a} className={styles.menuRow}>
               <span>{a}</span>
               <select
                 aria-label={a}
-                value={plugin.gates[a] ?? ABILITY_DEFAULTS[a]}
+                value={setting(a)}
                 onChange={(e) => void run('gates', { ability: a, action: e.target.value })}
               >
                 {ACTIONS.map((x) => <option key={x} value={x}>{x}</option>)}
@@ -149,6 +160,7 @@ export function PluginView() {
             projectId={open.projectId}
             source={besideHolder ? 'work' : 'version'}
             revision={revision}
+            onManifest={besideHolder ? setWorkAbilities : undefined}
           />
         )}
       </div>

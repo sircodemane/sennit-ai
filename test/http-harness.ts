@@ -173,6 +173,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
       const read = await readWork(workDir(home, id))
       return read.ok ? read.manifest : undefined
     },
+    onPluginsChanged: () => hub.broadcast({ type: 'plugins', plugins: pluginStore.list() }),
   })
   // A stand-in for the watchers: routes tests read `calls`.
   const pluginWork = { calls: [] as string[], watch(id: string) { this.calls.push(`watch ${id}`) }, unwatch(id: string) { this.calls.push(`unwatch ${id}`) } }

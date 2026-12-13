@@ -5,6 +5,7 @@ import path from 'node:path'
 import { openDb } from '../db/db.ts'
 import { migrate } from '../db/migrations.ts'
 import type { ToolHost } from '../claude/connection.ts'
+import { declareAbilities } from './gates.ts'
 import { PLUGIN_GUIDE } from './guide.ts'
 import { PluginStore } from './store.ts'
 import { pluginTools } from './tools.ts'
@@ -189,6 +190,22 @@ describe('pluginTools', () => {
     expect(store.gate(id, 'files.write')).toBe('ask')
     expect(store.gate(id, 'files.read')).toBe('allow')
     expect(store.get(id)!.abilitiesChanged).toBe(true)
+  })
+
+  it('reports and marks abilities new since the previous version, even when a live reload already stored them', async () => {
+    const id = await create()
+    writeWork(id, { 'sennit-plugin.json': manifest(['data']), 'index.html': 'x' })
+    await call(host(), 'save_plugin', { plugin: id, note: 'a' })
+    declareAbilities(store, id, ['data', 'files.read']) // the open plugin called with the work folder's manifest
+    store.markAbilitiesChanged(id, false) // and the person looked
+    writeWork(id, { 'sennit-plugin.json': manifest(['data', 'files.read']) })
+    const second = await call(host(), 'save_plugin', { plugin: id, note: 'b' })
+    expect(second).toEqual({ ok: true, text: 'saved version 2\nnew abilities the person will see: files.read' })
+    expect(store.get(id)!.abilitiesChanged).toBe(true)
+    store.markAbilitiesChanged(id, false)
+    writeWork(id, { 'index.html': 'y' })
+    expect(await call(host(), 'save_plugin', { plugin: id, note: 'c' })).toEqual({ ok: true, text: 'saved version 3' })
+    expect(store.get(id)!.abilitiesChanged).toBe(false)
   })
 
   it('list_plugins shows each plugin', async () => {

@@ -145,7 +145,10 @@ export function pluginTools(deps: { home: string; store: PluginStore; sessionId:
     const read = await readWork(workDir(home, p.id))
     if (!read.ok) return fail(`the work folder is not valid:\n${read.problems.map((x) => `- ${x}`).join('\n')}`)
     // Declaring first is what gives a first save its default gate settings.
-    const added = declareAbilities(store, p.id, read.manifest.abilities)
+    declareAbilities(store, p.id, read.manifest.abilities)
+    // New means not in the version this one follows: a live reload may already have stored their settings.
+    const previous = p.currentVersion === null ? null : store.manifestOf(p.id, p.currentVersion).abilities
+    const added = previous === null ? [] : read.manifest.abilities.filter((a) => !previous.includes(a))
     const version = store.saveVersion(p.id, read.manifest, read.files, note)
     store.setWork(p.id, { holderSessionId: sessionId, baseVersion: version })
     if (added.length > 0) store.markAbilitiesChanged(p.id, true)

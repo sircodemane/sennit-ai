@@ -19,6 +19,7 @@ describe('PluginAbilities', () => {
   let abilities: PluginAbilities;
   let id: string;
   let work: PluginManifest | undefined;
+  let changes: number;
 
   const save = (list: Ability[]) =>
     store.saveVersion(id, { name: 'Viewer', description: '', abilities: list }, [], '');
@@ -40,11 +41,13 @@ describe('PluginAbilities', () => {
     store = new PluginStore(db);
     asks = new PluginAsks(() => {});
     work = undefined;
+    changes = 0;
     abilities = new PluginAbilities({
       store,
       asks,
       projectPath: (pid) => (pid === 'p1' || pid === 'p2' ? project : undefined),
       workManifest: async () => work,
+      onPluginsChanged: () => changes++,
     });
     id = store.create('Viewer', '').id;
     save(['files.read', 'data']);
@@ -243,6 +246,25 @@ describe('PluginAbilities', () => {
       });
       expect(r).toEqual({ ok: true, result: 'hello' });
       expect(store.gate(fresh, 'files.read')).toBe('allow');
+    });
+
+    it('marks abilities changed, and says so, when the work folder declares a new one after the first save', async () => {
+      work = { name: 'Viewer', description: '', abilities: ['files.read', 'data', 'files.write'] };
+      const r = await abilities.call({ pluginId: id, projectId: 'p1', source: 'work', call: { op: 'data.get', key: 'k' } });
+      expect(r).toEqual({ ok: true, result: null });
+      expect(store.gate(id, 'files.write')).toBe('ask');
+      expect(store.get(id)!.abilitiesChanged).toBe(true);
+      expect(changes).toBe(1);
+      await abilities.call({ pluginId: id, projectId: 'p1', source: 'work', call: { op: 'data.get', key: 'k' } });
+      expect(changes).toBe(1); // nothing new the second time
+    });
+
+    it('keeps the defaults of a draft without marking them', async () => {
+      const fresh = store.create('Fresh', '').id;
+      work = { name: 'Fresh', description: '', abilities: ['data'] };
+      await abilities.call({ pluginId: fresh, projectId: 'p1', source: 'work', call: { op: 'data.get', key: 'k' } });
+      expect(store.gate(fresh, 'data')).toBe('allow');
+      expect(store.get(fresh)!.abilitiesChanged).toBe(false);
     });
 
     it('errors when the work folder has no usable manifest', async () => {

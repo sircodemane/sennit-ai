@@ -29,6 +29,8 @@ type Deps = {
   asks: PluginAsks;
   projectPath(projectId: string): string | undefined;
   workManifest(pluginId: string): Promise<PluginManifest | undefined>;
+  /** A plugin's summary changed here (new abilities marked): tell the pages. */
+  onPluginsChanged(): void;
 };
 
 class Refusal extends Error {}
@@ -88,7 +90,11 @@ export class PluginAbilities {
     if (req.source === 'work') {
       const manifest = await this.deps.workManifest(req.pluginId);
       if (!manifest) throw new Refusal('the work folder has no valid sennit-plugin.json');
-      declareAbilities(store, req.pluginId, manifest.abilities);
+      // A draft's abilities start at their defaults; one declared after the first save is new to the person.
+      if (declareAbilities(store, req.pluginId, manifest.abilities).length > 0) {
+        store.markAbilitiesChanged(req.pluginId, true);
+        this.deps.onPluginsChanged();
+      }
       return manifest;
     }
     const current = store.get(req.pluginId)?.currentVersion;
