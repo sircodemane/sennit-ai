@@ -1,6 +1,6 @@
 # Interface
 
-What the person sees and does: the layout and its regions, the Needs you place on screen, cards, panels and trays, and the architecture that lets regions be rearranged. How a session's state is decided belongs to sessions, how a decision arrives belongs to agent-connection, and how things are drawn (themes, colour, type, density) belongs to look.
+What the person sees and does: the layout and its regions, the Needs you place on screen, cards, panels and trays, and the architecture that lets regions be rearranged. How a session's state is decided belongs to sessions, how a decision arrives belongs to agent-connection, and how things are drawn (themes, colour, type, spacing) belongs to look.
 
 ## Layout
 
@@ -30,7 +30,7 @@ _Avoid_: tasks tab
 
 ## Needs you
 
-**Needs you (region)**: The right region, where the inbox is shown, headed "Needs you" with a count. Besides open decisions it holds cards for features waiting on the person.
+**Needs you (region)**: The right region, where the inbox is shown, headed "Needs you" with a count. Besides open decisions it holds cards for features waiting on the person. It is not the session state or the task state of the same name (see Needs you in sessions and Needs you (task) in workflow).
 _Avoid_: inbox pane, notifications
 
 **Decision card**: The one card that shows an open decision, in Needs you and in the conversation, with every way of answering it. A decision's kind (permission, gate ask, question, plan, other) changes what the card shows, not which card it is.

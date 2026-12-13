@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one conversation with Claude Code that Sennit keeps, from the moment it is created until it is deleted, whether or not a Claude process is running for it. This area covers its states, sleep and resume, what a crash or a quit leaves behind, stopping and steering, the inbox, notices, background tasks and subagents. How the inbox is drawn belongs to the interface, how Sennit talks to Claude Code belongs to agent-connection, and the rules that gate tool calls belong to gates.
+A session is one conversation with Claude Code that Sennit keeps, from creation until deletion, whether or not a Claude process is running for it. This area covers its states, sleep and resume, what a crash leaves behind, stopping, the decision inbox, notices, background tasks and subagents; how the inbox is drawn belongs to the interface, how Sennit talks to Claude Code to agent-connection, and gating to gates.
 
 ## The session
 
@@ -27,7 +27,7 @@ _Avoid_: launching, booting
 **Working**: The state of a session in which Claude is running a turn.
 _Avoid_: running, busy
 
-**Needs you**: The state of a session that has at least one open decision. It is also the name of the inbox.
+**Needs you**: The state of a session that has at least one open decision. The same words also name the region on screen (see Needs you (region) in interface) and a task state (see Needs you (task) in workflow).
 _Avoid_: blocked, waiting
 
 **Done (unread)**: The state of a session whose turn finished since the person last viewed it. It is kept across sleep and restart, and it outranks asleep because it is the only signal that a turn finished.
@@ -58,7 +58,7 @@ _Avoid_: cancel, kill, abort
 
 ## The inbox
 
-**Inbox**: The list, called "Needs you", of every open decision from every session, oldest first. A decision is in it only while it waits for an answer; a finished turn is the done (unread) dot, not an inbox item. See Decision in agent-connection.
+**Inbox**: The list of every open decision from every session, oldest first, shown in the Needs you region. A decision is in it only while it waits for an answer; a finished turn is the done (unread) dot, not an inbox item. The region also holds cards for features waiting on the person; those are not decisions and not part of this list (see Feature card in interface). See Decision in agent-connection.
 _Avoid_: queue, notifications, to-do list
 
 **Withdrawn decision**: A decision Claude no longer waits on, because of an interrupt, a message sent with mode `now`, or the session ending. It leaves the inbox without an answer.

@@ -10,8 +10,8 @@ _Avoid_: stream, workstream, ticket
 **Task**: One step of a feature's plan, kept as data by Sennit: what is true now, what should be true, how to tell it is done, and what it depends on. It is not a ticket in a tracker, and only Sennit sets its status.
 _Avoid_: ticket, story, work item
 
-**Phase**: Where a feature is in its life: requirements, planning, plan review, preparing, running or done. The person sees the phases as stages.
-_Avoid_: stage, step
+**Phase**: Where a feature is in its life: requirements, planning, plan review, preparing, running or done. The screen calls a phase a stage; Phase is the term used here.
+_Avoid_: step
 
 **Spec**: The written statement of what a feature should build, agreed in the requirements conversation and saved in Sennit's store. It can be replaced by a newer version.
 _Avoid_: requirements doc, design
@@ -39,7 +39,7 @@ _Avoid_: lead, director, orchestrator
 **Task status**: Where a task stands: waiting, implementing, agent review, fixing, your review, approved, skipped, needs you or blocked. Only Sennit writes it, from what it observes.
 _Avoid_: ticket state
 
-**Needs you (task)**: The state of a feature or task that cannot go on without the person, with a reason and usually a Retry; the sessions glossary's Needs you is the same word for a session's open decisions. The reasons include a reached review limit, nothing committed, a failed or stopped session, a failed setup, a lost dependency and a merge conflict.
+**Needs you (task)**: The state of a feature or task that cannot go on without the person, with a reason and usually a Retry; it is not the session state of the same name (see Needs you in sessions) nor the region on screen (see Needs you (region) in interface). The reasons include a reached review limit, nothing committed, a failed or stopped session, a failed setup, a lost dependency and a merge conflict.
 _Avoid_: stuck, failed, blocked
 
 **Blocked**: A task that waits because a task in another feature it depends on is not approved yet. It is not an error, and the feature waits there instead of running later tasks.
