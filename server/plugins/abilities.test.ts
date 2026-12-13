@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+﻿import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,7 +25,14 @@ describe('PluginAbilities', () => {
     store.saveVersion(id, { name: 'Viewer', description: '', abilities: list }, [], '');
   const read = (p: string, source: 'version' | 'work' = 'version') =>
     abilities.call({ pluginId: id, projectId: 'p1', source, call: { op: 'files.read', path: p } });
-  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // Resolves once an ask is open: the broadcast stub below signals it.
+  let askOpened: () => void;
+  let opened: Promise<void>;
+  const armOpened = () => {
+    opened = new Promise<void>((r) => {
+      askOpened = r;
+    });
+  };
 
   beforeEach(() => {
     root = canonicalPathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sennit-abil-')));
@@ -39,7 +46,10 @@ describe('PluginAbilities', () => {
     const db = openDb(':memory:');
     migrate(db, null);
     store = new PluginStore(db);
-    asks = new PluginAsks(() => {});
+    armOpened();
+    asks = new PluginAsks((e) => {
+      if (e.type === 'plugin.ask.opened') askOpened();
+    });
     work = undefined;
     changes = 0;
     abilities = new PluginAbilities({
@@ -158,7 +168,7 @@ describe('PluginAbilities', () => {
         done = true;
         return r;
       });
-      await tick();
+      await opened;
       expect(done).toBe(false);
       const [ask] = asks.list();
       expect(ask).toMatchObject({
@@ -175,7 +185,7 @@ describe('PluginAbilities', () => {
     it('answers denied when the person denies', async () => {
       store.setGate(id, 'files.read', 'ask', 'person');
       const p = read('src/app.ts');
-      await tick();
+      await opened;
       asks.answer(asks.list()[0].id, { allow: false, always: false });
       expect(await p).toEqual({ ok: false, error: 'denied' });
     });
@@ -183,7 +193,7 @@ describe('PluginAbilities', () => {
     it('stores allow by person on always and does not ask again', async () => {
       store.setGate(id, 'files.read', 'ask', 'person');
       const p = read('src/app.ts');
-      await tick();
+      await opened;
       asks.answer(asks.list()[0].id, { allow: true, always: true });
       await p;
       expect(store.gate(id, 'files.read')).toBe('allow');
