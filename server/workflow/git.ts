@@ -27,6 +27,8 @@ export class PushRefused extends Error {}
 /** Set as the clone's push address, so a plain `git push` there goes nowhere. */
 const BLOCKED_PUSH_URL = 'sennit-blocks-pushes-from-this-clone'
 const HOOKS_KEY = 'core.hooksPath'
+/** Set in each clone (`git clone -c` keeps it in the clone's config): `gc.auto=0` would not stop git's detached maintenance. */
+const NO_MAINTENANCE = 'maintenance.auto=false'
 /**
  * Settings the clone takes from the checkout: where the value git uses in the checkout differs from what the clone
  * resolves on its own (a work identity from an includeIf on the checkout's path, say), it goes in the clone's config.
@@ -35,12 +37,18 @@ const COPIED_CONFIG_KEYS = ['user.name', 'user.email', 'user.signingkey', 'commi
 
 export type GitOps = {
   head(dir: string): Promise<string>
+  /** The `user.name` and `user.email` git resolves in `dir` (the checkout's own, an includeIf's, or the global one); a missing one is undefined. */
+  identity(dir: string): Promise<{ name?: string; email?: string }>
   /** `git status --porcelain` is empty. */
   isClean(dir: string): Promise<boolean>
   createClone(o: { projectPath: string; gitRoot: string; clonePath: string; branch: string }): Promise<CloneInfo>
   /** Relative paths copied (directories end with '/'); single files are made read-only. */
   copyIncludes(gitRoot: string, cloneRoot: string): Promise<string[]>
-  runSetup(command: string, cwd: string, o?: { timeoutMs?: number }): { done: Promise<{ ok: boolean; output: string }>; cancel(): void }
+  /**
+   * `started` settles once the command's process exists (its pid), or rejects when it could not start. After `cancel()`
+   * or a timeout, `done` settles once the kill has finished and the command's pipes have closed (or the kill grace ran out).
+   */
+  runSetup(command: string, cwd: string, o?: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> }): { done: Promise<{ ok: boolean; output: string }>; started: Promise<number>; cancel(): void }
   diff(dir: string, from: string, to: string): Promise<string>
   /** Deletes the clone folder, read-only files included; a missing folder is fine. */
   removeClone(clonePath: string): Promise<void>
@@ -76,10 +84,18 @@ export type GitOps = {
 
 type GitError = Error & { code?: number | string; stderr?: string }
 
+/**
+ * The environment for every git run. `git status` and other readers take `index.lock` opportunistically to refresh
+ * the index, which can make a commit Claude is making at that moment fail; with optional locks off they skip it.
+ */
+export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, GIT_OPTIONAL_LOCKS: '0' }
+}
+
 async function runGit(cwd: string, args: string[], o: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   try {
     const { stdout } = await execFileP('git', args, {
-      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: o.env,
+      cwd, timeout: o.timeout ?? GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: gitEnv(o.env),
     })
     return stdout
   } catch (err) {
@@ -153,6 +169,28 @@ async function configValue(dir: string, key: string): Promise<string | undefined
 }
 
 /**
+ * Every value git uses in `dir` for `keys`, from one `git config --list -z`: the last value wins, as for `--get`.
+ * Keys are matched the way git reports them (section and name in lower case).
+ */
+async function configValues(dir: string, keys: string[]): Promise<Map<string, string>> {
+  const want = new Map(keys.map((k) => [k.toLowerCase(), k]))
+  const found = new Map<string, string>()
+  for (const record of splitZ(await runGit(dir, ['config', '--list', '-z']))) {
+    const nl = record.indexOf('\n')
+    const listed = (nl === -1 ? record : record.slice(0, nl)).toLowerCase()
+    const key = want.get(listed)
+    if (key !== undefined) found.set(key, nl === -1 ? '' : record.slice(nl + 1).trimEnd()) // a key with no `=` reads as empty
+  }
+  return found
+}
+
+/** Sets in the clone each of `keys` whose value in the checkout is set and differs from what the clone resolves. */
+export async function copyConfig(gitRoot: string, clonePath: string, keys: string[]): Promise<void> {
+  const [from, have] = await Promise.all([configValues(gitRoot, keys), configValues(clonePath, keys)])
+  for (const [key, value] of from) if (value !== have.get(key)) await runGit(clonePath, ['config', '--local', key, value])
+}
+
+/**
  * Lets `fs.rm` delete everything under `dir`. A `--local` clone hardlinks its objects to the checkout's, so a file's
  * mode there is the person's file's mode too: on POSIX, where deleting needs only writable directories, no file is
  * touched; Windows won't delete a read-only file, so there (and only there) read-only files are made writable.
@@ -189,7 +227,7 @@ async function readInclude(gitRoot: string): Promise<string | undefined> {
   }
 }
 
-function runSetup(command: string, cwd: string, o: { timeoutMs?: number } = {}) {
+function runSetup(command: string, cwd: string, o: { timeoutMs?: number; killGraceMs?: number; killTree?: (pid: number) => Promise<void> } = {}) {
   let output = ''
   const append = (s: string) => {
     output += s
@@ -201,6 +239,10 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number } = {}) 
   let resolveDone!: (r: { ok: boolean; output: string }) => void
   const done = new Promise<{ ok: boolean; output: string }>((resolve) => (resolveDone = resolve))
   let timer: NodeJS.Timeout | undefined
+  let resolveStarted!: (pid: number) => void
+  let rejectStarted!: (err: Error) => void
+  const started = new Promise<number>((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject })
+  started.catch(() => {}) // a caller that never awaits it must not hear of a failed start as an unhandled rejection
 
   const finish = (ok: boolean, reason?: string) => {
     if (settled) return
@@ -209,32 +251,47 @@ function runSetup(command: string, cwd: string, o: { timeoutMs?: number } = {}) 
     if (reason !== undefined) append(`${output === '' || output.endsWith('\n') ? '' : '\n'}${reason}\n`)
     resolveDone({ ok, output })
   }
+  // A stopped run is done once both its kill has finished and the child has closed. The close alone is too early: the
+  // shell's pipes close as soon as what it started exits, before that is reaped; the kill returns only once it is gone.
+  let closed = false
+  let killed = false
   const stop = (reason: string) => {
     if (settled || stopReason !== undefined) return
     stopReason = reason
     const pid = child?.pid
-    const fallback = () => setTimeout(() => finish(false, reason), KILL_GRACE_MS).unref()
+    const afterKill = () => {
+      killed = true
+      if (closed) finish(false, reason)
+      else setTimeout(() => finish(false, reason), o.killGraceMs ?? KILL_GRACE_MS).unref() // a close that never comes
+    }
     if (pid === undefined) finish(false, reason)
-    else void killTree(pid).then(fallback, fallback)
+    else void (o.killTree ?? killTree)(pid).then(afterKill, afterKill)
   }
 
   try {
     child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32' })
   } catch (err) {
+    rejectStarted(err as Error)
     finish(false, `setup could not start: ${(err as Error).message}`)
-    return { done, cancel() {} }
+    return { done, started, cancel() {} }
   }
   child.stdout?.setEncoding('utf8').on('data', append)
   child.stderr?.setEncoding('utf8').on('data', append)
-  child.on('error', (err) => finish(false, `setup could not start: ${err.message}`))
+  child.on('spawn', () => resolveStarted(child!.pid!))
+  child.on('error', (err) => {
+    rejectStarted(err)
+    finish(false, `setup could not start: ${err.message}`)
+  })
   child.on('close', (code, signal) => {
-    if (stopReason !== undefined) finish(false, stopReason)
-    else if (code === 0) finish(true)
+    closed = true
+    if (stopReason !== undefined) {
+      if (killed) finish(false, stopReason)
+    } else if (code === 0) finish(true)
     else finish(false, `setup failed: exited with ${code !== null ? `code ${code}` : `signal ${signal}`}`)
   })
   const timeoutMs = o.timeoutMs ?? SETUP_TIMEOUT_MS
   timer = setTimeout(() => stop(`setup timed out after ${Math.round(timeoutMs / 1000)} s`), timeoutMs)
-  return { done, cancel: () => stop('setup cancelled') }
+  return { done, started, cancel: () => stop('setup cancelled') }
 }
 
 export const git: GitOps = {
@@ -254,19 +311,14 @@ export const git: GitOps = {
     await fs.mkdir(path.dirname(clonePath), { recursive: true })
     try {
       // A plain path already clones locally, hardlinking objects where it can and copying where it can't (another
-      // drive). An explicit --local makes a failed hardlink fatal instead, so it is left out.
-      await runGit(gitRoot, ['clone', '--no-checkout', '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
+      // drive). An explicit --local makes a failed hardlink fatal instead, so it is left out. git ≥ 2.47 starts
+      // maintenance detached after a commit, and its maintenance.lock in the clone races the clone's removal.
+      await runGit(gitRoot, ['clone', '--no-checkout', '-c', NO_MAINTENANCE, '--', gitRoot, clonePath], { timeout: CLONE_TIMEOUT_MS })
       // The checkout's settings go in first: core.autocrlf and core.eol decide how files are written out.
-      const copyConfig = async (keys: string[]) => {
-        for (const key of keys) {
-          const value = await configValue(gitRoot, key)
-          if (value !== undefined && value !== (await configValue(clonePath, key))) await runGit(clonePath, ['config', '--local', key, value])
-        }
-      }
-      await copyConfig(COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
+      await copyConfig(gitRoot, clonePath, COPIED_CONFIG_KEYS.filter((k) => k !== HOOKS_KEY))
       await runGit(clonePath, ['remote', 'set-url', '--push', 'origin', BLOCKED_PUSH_URL])
       await runGit(clonePath, ['checkout', '-q', '-b', branch, baseCommit], { timeout: CLONE_TIMEOUT_MS })
-      await copyConfig([HOOKS_KEY]) // after the checkout, so its post-checkout hook does not fire
+      await copyConfig(gitRoot, clonePath, [HOOKS_KEY]) // after the checkout, so its post-checkout hook does not fire
     } catch (err) {
       await removeClone(clonePath).catch(() => {})
       throw err
@@ -356,7 +408,7 @@ export const git: GitOps = {
     }
     await fs.mkdir(path.dirname(dir), { recursive: true })
     try {
-      await runGit(source, ['clone', '--no-checkout', '--', source, dir], { timeout: CLONE_TIMEOUT_MS })
+      await runGit(source, ['clone', '--no-checkout', '-c', NO_MAINTENANCE, '--', source, dir], { timeout: CLONE_TIMEOUT_MS })
       await runGit(dir, ['checkout', '-q', '--detach', commit], { timeout: CLONE_TIMEOUT_MS })
       for (const rel of splitZ(await runGit(dir, ['ls-files', '-z']))) {
         const file = under(dir, rel)
@@ -389,6 +441,11 @@ export const git: GitOps = {
       if (files.length === 0) throw err // not a conflict
       return { ok: false, files }
     }
+  },
+
+  async identity(dir) {
+    const [name, email] = await Promise.all([configValue(dir, 'user.name'), configValue(dir, 'user.email')])
+    return { ...(name ? { name } : {}), ...(email ? { email } : {}) }
   },
 
   async remoteUrl(gitRoot) {

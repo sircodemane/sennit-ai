@@ -15,24 +15,22 @@ import { loadSettings, saveSettings } from '../server/store/settings.ts'
 import { PickerBusy } from '../server/pick-folder.ts'
 import type { PickOutcome } from '../server/pick-folder.ts'
 import { fakeLaunch, tmpHome } from './helpers.ts'
+import { waitFor } from './wait.ts'
 
 export const TOKEN = 'test-token'
 
-export async function waitFor<T>(get: () => T | undefined | false | Promise<T | undefined | false>, what = 'condition', ms = 15_000): Promise<T> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    const v = await get()
-    if (v) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
-
-/** Reads an SSE response body (fetch + reader) and keeps every `data:` event in order. */
+/**
+ * Reads an SSE response body (fetch + reader), keeps every `data:` event in order and each feature's latest state. When
+ * the stream ends, or a session exits with a non-zero code, every wait still pending (and any later one) rejects.
+ */
 export class SseReader {
   readonly events: ServerEvent[] = []
   ended = false
+  /** Each feature's latest state: from the snapshot, then `feature.updated` and `feature.removed`. */
+  readonly features = new Map<string, FeatureView>()
   private readonly abort = new AbortController()
+  /** Aborted, with why as an Error, once nothing more can be waited for. */
+  private readonly failed = new AbortController()
 
   static async open(base: string, init: { token?: string; query?: string } = {}): Promise<{ status: number; reader: SseReader }> {
     const r = new SseReader()
@@ -41,7 +39,7 @@ export class SseReader {
       signal: r.abort.signal,
     })
     if (res.status === 200 && res.body) void r.pump(res.body)
-    else r.ended = true
+    else r.end()
     return { status: res.status, reader: r }
   }
 
@@ -56,13 +54,50 @@ export class SseReader {
           const block = buf.slice(0, at)
           buf = buf.slice(at + 2)
           const data = block.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('\n')
-          if (data) this.events.push(JSON.parse(data) as ServerEvent)
+          if (data) this.take(JSON.parse(data) as ServerEvent)
         }
       }
     } catch {
       // aborted, or the server closed the connection
     }
+    this.end()
+  }
+
+  private take(e: ServerEvent): void {
+    this.events.push(e)
+    if (e.type === 'snapshot') for (const f of e.snapshot.features ?? []) this.features.set(f.id, f)
+    else if (e.type === 'feature.updated') this.features.set(e.feature.id, e.feature)
+    else if (e.type === 'feature.removed') this.features.delete(e.featureId)
+    else if (e.type === 'session.event' && e.envelope.event.type === 'session.exited') {
+      const { code, reason } = e.envelope.event
+      // A session Sennit stopped may report any code; one that ended on its own must end cleanly.
+      if (code !== 0 && reason !== 'stopped') this.fail(`session ${e.sessionId} ${reason}`)
+    }
+  }
+
+  private end(): void {
     this.ended = true
+    this.fail('the event stream ended')
+  }
+
+  private fail(why: string): void {
+    if (!this.failed.signal.aborted) this.failed.abort(new Error(why))
+  }
+
+  /** Waits for `get`; gives up, naming `what` and why, once the reader has failed. */
+  private wait<T>(get: () => T | undefined, what: string): Promise<T> {
+    return waitFor(get, what, { signal: this.failed.signal }).catch((err: unknown) => {
+      const reason: unknown = this.failed.signal.reason
+      throw err instanceof Error && err === reason ? new Error(`gave up waiting for ${what}: ${err.message}`) : err
+    })
+  }
+
+  /** The latest state of feature `id` once it satisfies `pred` (at once when it already does), whenever its event came. */
+  feature(id: string, pred: (f: FeatureView) => boolean, what: string): Promise<FeatureView> {
+    return this.wait(() => {
+      const f = this.features.get(id)
+      return f && pred(f) ? f : undefined
+    }, what)
   }
 
   /** Where the next `next` starts looking: just after the event the last one returned. */
@@ -72,7 +107,7 @@ export class SseReader {
   next<T extends ServerEvent>(pred: (e: ServerEvent) => e is T, what: string, from?: number): Promise<T>
   next(pred: (e: ServerEvent) => boolean, what: string, from?: number): Promise<ServerEvent>
   next(pred: (e: ServerEvent) => boolean, what: string, from = this.cursor): Promise<ServerEvent> {
-    return waitFor(() => {
+    return this.wait(() => {
       const at = this.events.findIndex((e, i) => i >= from && pred(e))
       if (at < 0) return undefined
       this.cursor = at + 1

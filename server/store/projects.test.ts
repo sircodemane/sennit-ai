@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { tmpHome } from '../../test/helpers.ts';
 import { openTestDb } from '../../test/db.ts';
 import type { Db } from '../db/db.ts';
-import { ProjectStore } from './projects.ts';
+import { ProjectStore, writeProjectRows } from './projects.ts';
 
 const run = promisify(execFile);
 const homes: { dir: string; cleanup(): Promise<void> }[] = [];
@@ -129,5 +129,41 @@ describe('ProjectStore', () => {
     expect(store.list()).toEqual([]);
     expect(ProjectStore.load(db).list()).toEqual([]);
     await expect(fs.stat(dir)).resolves.toBeDefined();
+  });
+
+  it('adding a folder by a link and by its target gives one project, stored by its real path', async () => {
+    const db = testDb();
+    const base = await tmp();
+    const target = await mkdir(base, 'target');
+    const link = path.join(base, 'link');
+    await fs.symlink(target, link, 'junction');
+    const store = ProjectStore.load(db);
+    const a = await store.add(link);
+    const b = await store.add(target);
+    expect(b.id).toBe(a.id);
+    expect(store.list()).toHaveLength(1);
+    expect(a.path).toBe(await fs.realpath(target));
+  });
+
+  it("load keeps a missing project's path as stored", async () => {
+    const db = testDb();
+    const missing = path.join(await tmp(), 'gone');
+    writeProjectRows(db, [{ id: 'p1', name: 'gone', path: missing }]);
+    expect(ProjectStore.load(db).list()).toEqual([{ id: 'p1', name: 'gone', path: missing }]);
+  });
+
+  it('load resolves paths but never merges two projects', async () => {
+    const db = testDb();
+    const base = await tmp();
+    const target = await mkdir(base, 'target');
+    const link = path.join(base, 'link');
+    await fs.symlink(target, link, 'junction');
+    writeProjectRows(db, [
+      { id: 'p1', name: 'one', path: link },
+      { id: 'p2', name: 'two', path: target },
+    ]);
+    const real = await fs.realpath(target);
+    expect(ProjectStore.load(db).list().map((p) => [p.id, p.path])).toEqual([['p1', real], ['p2', real]]);
+    expect(ProjectStore.load(db).list().map((p) => [p.id, p.path])).toEqual([['p1', real], ['p2', real]]);
   });
 });

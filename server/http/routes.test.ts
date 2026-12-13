@@ -4,7 +4,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ServerEvent, SessionSummary } from '../../shared/types.ts'
-import { startTestServer, waitFor } from '../../test/http-harness.ts'
+import { startTestServer } from '../../test/http-harness.ts'
+import { waitFor } from '../../test/wait.ts'
 import type { TestServer } from '../../test/http-harness.ts'
 import { tmpHome } from '../../test/helpers.ts'
 import { samePath } from '../paths.ts'
@@ -51,7 +52,7 @@ describe('HTTP API', { timeout: 60_000 }, () => {
 
     const project = await addProject(s)
     expect(project).toMatchObject({ name: 'project' })
-    expect(samePath(project.path, s.projectDir)).toBe(true)
+    expect(samePath(project.path, await fs.realpath(s.projectDir))).toBe(true) // projects store their real path
     const projectsEvent = await sse.next(is('projects'), 'projects event')
     expect(projectsEvent.projects).toEqual([project])
 
@@ -252,16 +253,24 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     await git(['worktree', 'add', '-b', 'feature', wtDir])
 
     const project = await addProject(s, repo)
+    expect(project.path).toBe(await fs.realpath(repo))
     const res = await s.api('GET', `/api/projects/${project.id}/worktrees`)
     expect(res.status).toBe(200)
     const wts = res.body as { path: string; branch?: string }[]
     expect(wts).toHaveLength(2)
-    expect(wts.some((w) => samePath(w.path, repo))).toBe(true)
-    const wt = wts.find((w) => samePath(w.path, wtDir))
+    expect(wts[0].path).toBe(project.path)
+    // git and Sennit report real paths; the temp folder may be reached through a link (macOS /var, Windows 8.3 names).
+    const realRepo = await fs.realpath(repo)
+    const realWt = await fs.realpath(wtDir)
+    expect(wts.some((w) => samePath(w.path, realRepo))).toBe(true)
+    const wt = wts.find((w) => samePath(w.path, realWt))
     expect(wt?.branch).toBe('feature')
 
     const inWorktree = await newSession(s, project.id, wt!.path)
-    expect(samePath(inWorktree.cwd, wtDir)).toBe(true)
+    expect(samePath(inWorktree.cwd, realWt)).toBe(true)
+    const wtLink = path.join(tmp.dir, 'wt-link')
+    await fs.symlink(wtDir, wtLink, 'junction')
+    await newSession(s, project.id, wtLink)
     const elsewhere = await s.api('POST', '/api/sessions', { projectId: project.id, cwd: tmp.dir, model: 'haiku', permissionMode: 'default' })
     expect(elsewhere).toMatchObject({ status: 400, body: { error: "Pick the project folder, one of its worktrees, or a feature's clone." } })
   })

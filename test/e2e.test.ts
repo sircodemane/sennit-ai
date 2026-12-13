@@ -7,7 +7,8 @@ import type { Decision, EventEnvelope, ProjectInfo, ServerEvent, SessionSummary 
 import { createSennit } from '../server/app.ts'
 import type { Sennit } from '../server/app.ts'
 import { fakeLaunch, readTranscript, tmpHome } from './helpers.ts'
-import { SseReader, waitFor } from './http-harness.ts'
+import { SseReader } from './http-harness.ts'
+import { waitFor } from './wait.ts'
 
 const run = promisify(execFile)
 const TOKEN = 'e2e-token'

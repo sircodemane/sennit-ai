@@ -1,3 +1,5 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -27,6 +29,31 @@ export function samePath(
     return platform === 'win32' ? n.toLowerCase() : n;
   };
   return norm(a) === norm(b);
+}
+
+/**
+ * The real path of a folder: links followed, 8.3 short names and /var-style aliases expanded, as git, Claude and the OS
+ * report it. A path that does not exist is returned resolved but otherwise as given.
+ */
+export async function canonicalPath(p: string): Promise<string> {
+  const resolved = path.resolve(p);
+  try {
+    return await fs.realpath(resolved);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return resolved;
+    throw e;
+  }
+}
+
+/** `canonicalPath` for the one place that cannot wait (loading the project list); same result, same ENOENT fallback. */
+export function canonicalPathSync(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    return fsSync.realpathSync.native(resolved);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return resolved;
+    throw e;
+  }
 }
 
 export function featureDir(home: string, projectId: string, featureId: string): string {

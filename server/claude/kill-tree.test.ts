@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { describe, it, expect } from 'vitest'
+import { waitFor } from '../../test/wait.ts'
 import { killTree } from './kill-tree.ts'
 
 const alive = (pid: number) => {
@@ -18,13 +19,12 @@ describe('killTree', () => {
     expect(alive(child.pid!)).toBe(true)
     expect(alive(grandPid)).toBe(true)
 
-    await killTree(child.pid!)
+    await killTree(child.pid!, { graceMs: 50, pollMs: 10 })
     await closed
-    const deadline = Date.now() + 3000
-    while (alive(grandPid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+    await waitFor(() => !alive(grandPid), 'the grandchild to die')
     expect(alive(child.pid!)).toBe(false)
     expect(alive(grandPid)).toBe(false)
-  }, 15_000)
+  })
 
   it('ignores pids that cannot name a single process tree', async () => {
     // process.kill(-0) / kill(-(-1)) would signal our own group or everything we may signal.

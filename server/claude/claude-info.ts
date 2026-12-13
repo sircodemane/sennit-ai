@@ -35,13 +35,13 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
  */
 export async function fetchClaudeInfo(
   launch: { command: string; prefixArgs?: string[]; cwd: string; baseEnv?: NodeJS.ProcessEnv },
-  opts: { timeoutMs?: number; exitGraceMs?: number; createJob?: () => KillOnCloseJob | null; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; exitGraceMs?: number; createJob?: () => KillOnCloseJob | null; signal?: AbortSignal; startupTimer?: (fire: () => void, ms: number) => NodeJS.Timeout | undefined } = {},
 ): Promise<ClaudeInfo> {
   const grace = opts.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS
   const { child, pid, job } = spawnClaude({ ...launch, args: CLAUDE_INFO_ARGS }, opts.createJob)
   let stderr = ''
   let code: number | null = null
-  // Settles once Claude has gone: on 'close', a grace after 'exit' (a grandchild may hold the streams open), or a failed spawn.
+  // Settles once Claude has gone (its exit plus its streams ending, which a grandchild can delay; `grace` bounds that wait): on 'close', a grace after 'exit' (a grandchild may hold the streams open), or a failed spawn.
   const ended = new Promise<void>((resolve) => {
     child.on('close', (c) => { code = c; resolve() })
     child.on('exit', (c) => { code = c; setTimeout(resolve, grace).unref() })
@@ -73,7 +73,8 @@ export async function fetchClaudeInfo(
       })
       child.stdout.on('data', (chunk: string) => lines.push(chunk))
       const ms = opts.timeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
-      timer = setTimeout(() => reject(new Error(`Claude did not answer within ${ms / 1000} s`)), ms)
+      const fire = () => reject(new Error(`Claude did not answer within ${ms / 1000} s`))
+      timer = opts.startupTimer ? opts.startupTimer(fire, ms) : setTimeout(fire, ms) // startupTimer: a test seam, so a test fires the give-up when it chooses
       onAbort = () => reject(new Error("Sennit stopped reading Claude's details"))
       if (opts.signal?.aborted) return onAbort()
       opts.signal?.addEventListener('abort', onAbort)
@@ -108,9 +109,7 @@ export async function fetchClaudeInfo(
     // Closing the job also kills whatever Claude left behind. Elsewhere the process group outlives its leader.
     if (job) job.close()
     else if (!gone || process.platform !== 'win32') await killTree(pid).catch(() => {})
-    if (!gone) {
-      await Promise.race([ended, new Promise<void>((resolve) => { wait = setTimeout(resolve, grace) })])
-      clearTimeout(wait)
-    }
+    // Killed (or already gone), so `ended` settles: 'close' once it and its streams are done, or a failed spawn. Return only then.
+    await ended
   }
 }

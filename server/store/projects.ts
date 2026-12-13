@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ProjectInfo } from '../../shared/types.ts';
-import { samePath } from '../paths.ts';
+import { canonicalPath, canonicalPathSync, samePath } from '../paths.ts';
 import { transaction } from '../db/db.ts';
 import type { Db } from '../db/db.ts';
 
@@ -53,7 +53,24 @@ export class ProjectStore {
 
   static load(db: Db): ProjectStore {
     const rows = db.prepare('SELECT doc FROM projects ORDER BY position').all() as { doc: string }[];
-    return new ProjectStore(db, rows.map((r) => JSON.parse(r.doc) as ProjectInfo));
+    const projects = rows.map((r) => JSON.parse(r.doc) as ProjectInfo);
+    // Resolve each stored path once. Projects are never merged, even when two now share a folder; one that cannot be
+    // resolved (a missing folder, no access) keeps the path it has.
+    let changed = false;
+    for (const p of projects) {
+      let real: string;
+      try {
+        real = canonicalPathSync(p.path);
+      } catch {
+        continue;
+      }
+      if (real !== p.path) {
+        p.path = real;
+        changed = true;
+      }
+    }
+    if (changed) writeProjectRows(db, projects);
+    return new ProjectStore(db, projects);
   }
 
   list(): ProjectInfo[] {
@@ -65,7 +82,7 @@ export class ProjectStore {
   }
 
   async add(input: string): Promise<ProjectInfo> {
-    const dir = path.resolve(input);
+    const dir = await canonicalPath(input);
     const isDir = await fs.stat(dir).then((s) => s.isDirectory(), () => false);
     if (!isDir) throw new Error(`Not a folder: ${input}`);
     const existing = this.projects.find((p) => samePath(p.path, dir));
@@ -111,6 +128,7 @@ export class ProjectStore {
       }
       if (wt) result.push(wt);
     }
+    for (const wt of result) wt.path = await canonicalPath(wt.path);
     return result.length ? result : [{ path: project.path }];
   }
 

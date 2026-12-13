@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerEvent, Snapshot } from '../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../test/helpers.ts'
+import { waitFor } from '../test/wait.ts'
 import { writeLegacyHome } from '../test/legacy-fixture.ts'
 import { createSennit } from './app.ts'
 import { dbFile, openDb } from './db/db.ts'
@@ -70,16 +71,6 @@ async function snapshot(port: number): Promise<Snapshot> {
   throw new Error('no snapshot')
 }
 
-const waitFor = async <T>(get: () => T | undefined | false | Promise<T | undefined | false>, what: string): Promise<T> => {
-  const deadline = Date.now() + 5_000
-  for (;;) {
-    const v = await get()
-    if (v !== undefined && v !== false) return v
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
-
 describe('createSennit', () => {
   it('listens on 127.0.0.1 and gives the page link with the token', async () => {
     const sennit = await start()
@@ -91,7 +82,8 @@ describe('createSennit', () => {
     const sennit = await start()
     const snap = await snapshot(sennit.port)
     expect(snap.health.claude).toMatchObject({ status: 'ok', path: 'fake-claude', version: '2.1.337' })
-    expect(snap.health.store).toEqual({ path: home, writable: true })
+    // Sennit resolves its home; a temp folder may be reached through a link (macOS /var, Windows 8.3 names).
+    expect(snap.health.store).toEqual({ path: await fs.realpath(home), writable: true })
     expect(snap.settings.sleepAfterMinutes).toBe(30)
     expect(snap.sessions).toEqual([])
     expect(snap.features).toEqual([])
@@ -165,7 +157,7 @@ describe('createSennit', () => {
     const db = openStore(home)
     db.prepare('INSERT INTO settings (id, doc) VALUES (1, ?)').run(JSON.stringify({ sleepAfterMinutes: -1 }))
     db.close()
-    await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(home)} are not valid: sleepAfterMinutes must be a positive number`)
+    await expect(start()).rejects.toThrow(`The settings stored in ${dbFile(await fs.realpath(home))} are not valid: sleepAfterMinutes must be a positive number`)
   })
 
   it('createSennit imports an old home', async () => {
@@ -208,8 +200,10 @@ describe('createSennit', () => {
     await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ sleepAfterMinutes: -1 }))
     const err = (await start().then(() => undefined, (e: unknown) => e)) as Error
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toMatch(new RegExp(`^Sennit could not import your existing data from ${home.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: `))
-    expect(err.message).toContain(path.join(home, 'settings.json'))
+    // The message names the resolved home, as the import's own detail and every other message about the home do.
+    const real = await fs.realpath(home)
+    expect(err.message).toMatch(new RegExp(`^Sennit could not import your existing data from ${real.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: `))
+    expect(err.message).toContain(path.join(real, 'settings.json'))
     expect(err.message).toMatch(/Nothing was changed; your files are as they were\.$/)
     expect((await fs.readdir(home)).filter((n) => n.startsWith('sennit.db'))).toEqual([])
   })
@@ -247,13 +241,7 @@ describe('createSennit', () => {
   it('/api/quit without onQuit shuts down', async () => {
     const sennit = await start()
     expect((await post(sennit.port, '/api/quit', {})).status).toBe(200)
-    const deadline = Date.now() + 5_000
-    for (;;) {
-      const refused = await fetch(`http://127.0.0.1:${sennit.port}/`).then(() => false, () => true)
-      if (refused) break
-      if (Date.now() > deadline) throw new Error('server still answering')
-      await new Promise((r) => setTimeout(r, 20))
-    }
+    await waitFor(() => fetch(`http://127.0.0.1:${sennit.port}/`).then(() => false, () => true), 'the server to stop answering')
   })
 
   describe("reads Claude's models and account at start-up", () => {
@@ -347,9 +335,25 @@ describe('createSennit', () => {
       // Run in an empty folder of Sennit's own, with only a plain initialize.
       const t = await readTranscript(cmd.fake.transcript)
       expect(t[0].argv).toEqual(expect.arrayContaining(['--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config']))
-      expect(path.dirname(t[0].cwd)).toBe(home)
+      expect(await fs.realpath(path.dirname(t[0].cwd))).toBe(await fs.realpath(home))
       expect(await fs.readdir(t[0].cwd)).toEqual([])
       expect(t[1].request).toEqual({ subtype: 'initialize' })
+    })
+
+    it('createSennit resolves a home given through a link', async () => {
+      const link = `${home}-link`
+      await fs.symlink(home, link, 'junction')
+      try {
+        const cmd = fakeCommand('info.json')
+        const sennit = await start({ home: link, claudeCommand: cmd.claudeCommand })
+        cmd.release()
+        await waitFor(async () => (await readTranscript(cmd.fake.transcript).catch(() => [])).length > 0, 'the info read')
+        const t = await readTranscript(cmd.fake.transcript)
+        expect(path.dirname(t[0].cwd)).toBe(await fs.realpath(home))
+        expect(sennit.port).toBeGreaterThan(0)
+      } finally {
+        await fs.rm(link, { force: true })
+      }
     })
 
     it('leaves the cache as it was when Claude exits during start-up, and Sennit still starts', async () => {
@@ -379,15 +383,20 @@ describe('createSennit', () => {
       await waitFor(async () => (await snapshot(sennit.port)).settings.cache.cliVersion ?? undefined, 'the first fetch')
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 1, 'one fetch')
 
+      const events = await watchSettings(sennit.port)
       expect((await post(sennit.port, '/api/health/refresh', {})).status).toBe(200)
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 2, 'a fetch on Re-check')
+      // The Re-check's read has saved its result (and broadcast it): none is running when the next change comes.
+      await waitFor(() => events.seen.find((x) => x.type === 'settings'), 'the Re-check read to finish')
+      events.close()
 
+      // A change to another setting starts no read: the handler starts one before it answers, so it has not by now.
       const settings = (await snapshot(sennit.port)).settings
       expect((await post(sennit.port, '/api/settings', { ...settings, sleepAfterMinutes: 7 })).status).toBe(200)
+      expect(cmd.launches()).toBe(2)
+
       expect((await post(sennit.port, '/api/settings', { ...settings, claudePath: path.join(home, 'claude.exe') })).status).toBe(200)
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 3, 'a fetch after the path changed')
-      await new Promise((r) => setTimeout(r, 300))
-      expect(await fetches(cmd.fake.transcript)).toBe(3) // the unrelated change ran none
       expect(cmd.launches()).toBe(3)
     })
   })

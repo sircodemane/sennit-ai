@@ -3,6 +3,8 @@
 // Every frame received on stdin is appended to the transcript (first line: argv, pid, cwd and env as
 // seen; unset env vars are recorded as null).
 //
+// Scenario `"recordEof": true` also records { eof: true } in the transcript when stdin closes, so a test can wait for it.
+//
 // Scenario `"noInitReply": true` records initialize but never answers it (no system/init either);
 // the steps still run, so `[{ "sleep": 60000 }]` makes a CLI that hangs in start-up.
 //
@@ -255,6 +257,7 @@ if (scenario) {
   })
   rl.on('close', () => {
     eof = true
+    if (scenario.recordEof) record({ eof: true })
     if (stepsDone) return process.stdout.write('', () => process.exit(0))
     if (!initialized) return fail('stdin closed before initialize')
     // Reject waits still pending; running sleep/stderr/exit steps are left alone.
