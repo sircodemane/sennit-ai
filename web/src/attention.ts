@@ -8,7 +8,7 @@ import { useSennit } from './store.ts'
 import type { State } from './store.ts'
 
 /** What needs you: open decisions plus features waiting on you. */
-export const attentionCount = (s: State): number => s.decisions.length + featureCards(s.features).length
+export const attentionCount = (s: State): number => s.decisions.length + s.pluginAsks.length + featureCards(s.features).length
 
 /** The tab title: the number of things that need you in front of the name. */
 export const titleFor = (openCount: number): string => (openCount > 0 ? `(${openCount}) Sennit` : 'Sennit')
@@ -49,7 +49,7 @@ export function watchAttention(): () => void {
   if (initial.settings !== null) remember(initial)
   apply(initial)
   return useSennit.subscribe((s, prev) => {
-    if (s.decisions.length !== prev.decisions.length || s.features !== prev.features) apply(s)
+    if (s.decisions.length !== prev.decisions.length || s.pluginAsks.length !== prev.pluginAsks.length || s.features !== prev.features) apply(s)
     if (s.decisions === prev.decisions) return
     if (prev.settings === null || s.settings !== prev.settings) {
       remember(s)

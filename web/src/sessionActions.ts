@@ -73,7 +73,8 @@ export function selectSession(id: string): void {
     showFeature(workflow.featureId, { kind: 'session', sessionId: id })
     return
   }
-  useSennit.setState({ selectedSessionId: id, selectedFeatureId: null, view: 'main' })
+  // A plugin opened beside this session stays; any other plugin closes.
+  useSennit.setState((s) => ({ selectedSessionId: id, selectedFeatureId: null, view: 'main', openPlugin: s.openPlugin?.besideSessionId === id ? s.openPlugin : null }))
   showSession(id)
 }
 

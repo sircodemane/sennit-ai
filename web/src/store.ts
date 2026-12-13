@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Decision, EventEnvelope, Health, ProjectInfo, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
+import type { PluginAsk, PluginSummary } from '../../shared/plugins.ts'
 import type { FeatureView } from '../../shared/workflow.ts'
 
 export type ReviewTab = 'diff' | 'implementer' | 'review'
@@ -34,6 +35,12 @@ export type State = {
   agentPanel: { sessionId: string } | null
   /** Shown over the middle column until dismissed. */
   featureNotice: string | null
+  plugins: Record<string, PluginSummary>
+  pluginAsks: PluginAsk[]
+  /** The newest work revision announced per plugin, so an open plugin knows to reload. */
+  workRevision: Record<string, number>
+  /** The plugin on screen: on its own (`besideSessionId` null) or beside that session's chat. */
+  openPlugin: { pluginId: string; projectId: string; besideSessionId: string | null } | null
   view: 'main' | 'settings'
   connection: 'connecting' | 'open' | 'lost' | 'restarted'
   /** Sennit was quit from this page: show only the stopped message and never reconnect. */
@@ -57,6 +64,10 @@ export const initialState: State = {
   askEdit: null,
   agentPanel: null,
   featureNotice: null,
+  plugins: {},
+  pluginAsks: [],
+  workRevision: {},
+  openPlugin: null,
   view: 'main',
   connection: 'connecting',
   stopped: false,
@@ -67,12 +78,17 @@ const without = <T>(record: Record<string, T>, key: string): Record<string, T> =
   return rest
 }
 
+/** The open plugin after `plugins` changed: closed when its plugin no longer exists. */
+const stillOpen = (open: State['openPlugin'], plugins: Record<string, PluginSummary>): State['openPlugin'] =>
+  open !== null && open.pluginId in plugins ? open : null
+
 /** Pure: what changes in `state` when the server says `e`. Unknown or redundant events return `{}`. */
 export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
   switch (e.type) {
     case 'snapshot': {
       const sessions = Object.fromEntries(e.snapshot.sessions.map((s) => [s.id, s]))
       const features = Object.fromEntries(e.snapshot.features.map((f) => [f.id, f]))
+      const plugins = Object.fromEntries(e.snapshot.plugins.map((p) => [p.id, p]))
       const featureGone = state.selectedFeatureId !== null && !(state.selectedFeatureId in features)
       return {
         projects: e.snapshot.projects,
@@ -86,6 +102,9 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         loading: {},
         selectedSessionId: !featureGone && state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
         features,
+        plugins,
+        pluginAsks: e.snapshot.pluginAsks,
+        openPlugin: stillOpen(state.openPlugin, plugins),
         ...(featureGone ? { selectedFeatureId: null, featurePane: { kind: 'live' } } : {}),
       }
     }
@@ -119,6 +138,16 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
       return state.decisions.some((d) => d.id === e.decision.id) ? {} : { decisions: [...state.decisions, e.decision] }
     case 'decision.closed':
       return { decisions: state.decisions.filter((d) => d.id !== e.id) }
+    case 'plugins': {
+      const plugins = Object.fromEntries(e.plugins.map((x) => [x.id, x]))
+      return { plugins, openPlugin: stillOpen(state.openPlugin, plugins) }
+    }
+    case 'plugin.ask.opened':
+      return state.pluginAsks.some((a) => a.id === e.ask.id) ? {} : { pluginAsks: [...state.pluginAsks, e.ask] }
+    case 'plugin.ask.closed':
+      return { pluginAsks: state.pluginAsks.filter((a) => a.id !== e.id) }
+    case 'plugin.work':
+      return (state.workRevision[e.pluginId] ?? -1) >= e.revision ? {} : { workRevision: { ...state.workRevision, [e.pluginId]: e.revision } }
     case 'projects':
       return { projects: e.projects }
     case 'settings':

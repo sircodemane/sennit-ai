@@ -41,13 +41,14 @@ export function showFeature(featureId: string, pane: FeaturePane = { kind: 'live
   const f = features[featureId]
   // A picked session needs nothing from the feature, which may not have reached the store yet.
   const chat = pane.kind === 'session' ? pane.sessionId : f ? chatSessionFor(f, pane) : undefined
-  useSennit.setState({
+  useSennit.setState((s) => ({
     view: 'main',
+    openPlugin: chat !== undefined && s.openPlugin?.besideSessionId === chat ? s.openPlugin : null,
     selectedFeatureId: featureId,
     featurePane: pane,
     selectedSessionId: chat ?? null,
     ...(selectedFeatureId !== featureId ? { panelOpen: false } : {}),
-  })
+  }))
   if (chat !== undefined) showSession(chat)
 }
 

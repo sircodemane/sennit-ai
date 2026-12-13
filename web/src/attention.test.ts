@@ -126,3 +126,10 @@ describe('watchAttention', () => {
     expect(() => handleServerEvent({ type: 'decision.opened', decision: dec('b') })).not.toThrow()
   })
 })
+
+describe('attentionCount plugin asks', () => {
+  it('counts plugin asks with decisions', () => {
+    const ask = { id: 'k', pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' } as const
+    expect(attentionCount({ ...initialState, decisions: [dec('d1')], pluginAsks: [ask, { ...ask, id: 'k2' }] })).toBe(3)
+  })
+})

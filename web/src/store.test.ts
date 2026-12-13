@@ -3,6 +3,7 @@ import { applyServerEvent, initialState } from './store.ts'
 import type { State } from './store.ts'
 import type { Decision, EventEnvelope, Health, ServerEvent, SessionSummary, Settings, Snapshot } from '../../shared/types.ts'
 import { featureView } from './test/features.ts'
+import type { PluginAsk, PluginSummary } from '../../shared/plugins.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
@@ -138,5 +139,42 @@ describe('applyServerEvent', () => {
 
   it('an unknown type returns {}', () => {
     expect(applyServerEvent(state(), { type: 'nope' } as unknown as ServerEvent)).toEqual({})
+  })
+})
+
+const plugin = (id: string, over: Partial<PluginSummary> = {}): PluginSummary => ({
+  id, name: id, description: '', currentVersion: null, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
+})
+const pluginAsk = (id: string): PluginAsk => ({ id, pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' })
+
+describe('applyServerEvent plugins', () => {
+  it('snapshot fills plugins and asks, and closes an open plugin that is gone', () => {
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [pluginAsk('k1')] }
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: null }
+    const kept = applyServerEvent(state({ openPlugin: open }), { type: 'snapshot', snapshot })
+    expect(Object.keys(kept.plugins ?? {})).toEqual(['a'])
+    expect(kept.pluginAsks).toHaveLength(1)
+    expect(kept.openPlugin).toEqual(open)
+    expect(applyServerEvent(state({ openPlugin: { ...open, pluginId: 'gone' } }), { type: 'snapshot', snapshot }).openPlugin).toBeNull()
+  })
+
+  it('plugins replaces the record and closes a removed open plugin', () => {
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: 's1' }
+    const patch = applyServerEvent(state({ openPlugin: open }), { type: 'plugins', plugins: [plugin('b')] })
+    expect(Object.keys(patch.plugins ?? {})).toEqual(['b'])
+    expect(patch.openPlugin).toBeNull()
+  })
+
+  it('plugin.ask.opened adds once and plugin.ask.closed removes', () => {
+    const s = state({ pluginAsks: [pluginAsk('k1')] })
+    expect(applyServerEvent(s, { type: 'plugin.ask.opened', ask: pluginAsk('k1') })).toEqual({})
+    expect(applyServerEvent(s, { type: 'plugin.ask.opened', ask: pluginAsk('k2') }).pluginAsks).toHaveLength(2)
+    expect(applyServerEvent(s, { type: 'plugin.ask.closed', id: 'k1' }).pluginAsks).toEqual([])
+  })
+
+  it('plugin.work records the newest revision and ignores an older one', () => {
+    const s = state({ workRevision: { a: 3 } })
+    expect(applyServerEvent(s, { type: 'plugin.work', pluginId: 'a', revision: 4 }).workRevision).toEqual({ a: 4 })
+    expect(applyServerEvent(s, { type: 'plugin.work', pluginId: 'a', revision: 2 })).toEqual({})
   })
 })
