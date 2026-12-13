@@ -90,4 +90,21 @@ describe('newPlugin and editWithAgent', () => {
     })
     expect(useSennit.getState().openPlugin).toEqual({ pluginId: 'a', projectId: 'p1', besideSessionId: 's8' })
   })
+
+  it('editWithAgent opens the session holding the plugin beside it, starting no new session', async () => {
+    useSennit.setState({ plugins: { a: { ...plugin('a', 'Diff viewer'), work: { holderSessionId: 's2', baseVersion: 1 } } } })
+    await editWithAgent('a')
+    expect(mockPost).not.toHaveBeenCalledWith('/api/sessions', expect.anything())
+    const s = useSennit.getState()
+    expect(s.openPlugin).toEqual({ pluginId: 'a', projectId: 'p1', besideSessionId: 's2' })
+    expect(s.selectedSessionId).toBe('s2')
+  })
+
+  it('editWithAgent starts a new session when the holding session is gone', async () => {
+    useSennit.setState({ selectedSessionId: 's1', plugins: { a: { ...plugin('a', 'Diff viewer'), work: { holderSessionId: 'gone', baseVersion: 1 } } } })
+    mockPost.mockResolvedValueOnce(session('s8'))
+    await editWithAgent('a')
+    expect(mockPost.mock.calls[0]?.[0]).toBe('/api/sessions')
+    expect(useSennit.getState().openPlugin).toEqual({ pluginId: 'a', projectId: 'p1', besideSessionId: 's8' })
+  })
 })

@@ -4,9 +4,13 @@ import type { ServerEvent } from '../../shared/types.ts'
 import { InboxGone } from '../sessions/inbox.ts'
 
 type Answer = { allow: boolean; always: boolean }
-type Entry = { ask: PluginAsk; resolve(a: Answer): void }
+type Entry = { ask: PluginAsk; resolvers: ((a: Answer) => void)[] }
 
-/** Every plugin's open asks. The first answer wins; later ones, and answers to withdrawn asks, get InboxGone. */
+/**
+ * Every plugin's open asks. An ask identical to a pending one (same plugin, ability and what) joins it rather than
+ * opening another: a rebuilt frame asking again shows one card, and its answer settles every caller. The first
+ * answer wins; later ones, and answers to withdrawn asks, get InboxGone.
+ */
 export class PluginAsks {
   private readonly entries = new Map<string, Entry>()
 
@@ -17,9 +21,13 @@ export class PluginAsks {
   }
 
   ask(a: Omit<PluginAsk, 'id' | 'createdAt'>): Promise<Answer> {
+    const same = [...this.entries.values()].find(
+      (e) => e.ask.pluginId === a.pluginId && e.ask.ability === a.ability && e.ask.what === a.what,
+    )
+    if (same) return new Promise((resolve) => same.resolvers.push(resolve))
     const ask: PluginAsk = { ...a, id: randomUUID(), createdAt: new Date().toISOString() }
     return new Promise((resolve) => {
-      this.entries.set(ask.id, { ask, resolve })
+      this.entries.set(ask.id, { ask, resolvers: [resolve] })
       this.broadcast({ type: 'plugin.ask.opened', ask })
     })
   }
@@ -28,7 +36,7 @@ export class PluginAsks {
     const entry = this.entries.get(id)
     if (!entry) throw new InboxGone()
     this.entries.delete(id)
-    entry.resolve(a)
+    for (const resolve of entry.resolvers) resolve(a)
     this.broadcast({ type: 'plugin.ask.closed', id })
   }
 

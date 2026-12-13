@@ -43,6 +43,38 @@ describe('PluginAsks', () => {
     expect(asks.list().map((x) => x.pluginId)).toEqual(['p2'])
   })
 
+  it('an identical pending ask is joined: one opened event, one entry, and the answer resolves both callers', async () => {
+    const { asks, events } = make()
+    const first = asks.ask(base)
+    const second = asks.ask({ ...base })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(1)
+    expect(asks.list()).toHaveLength(1)
+    asks.answer(asks.list()[0].id, { allow: true, always: false })
+    expect(await first).toEqual({ allow: true, always: false })
+    expect(await second).toEqual({ allow: true, always: false })
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toHaveLength(1)
+    expect(asks.list()).toEqual([])
+  })
+
+  it('a different what, ability or plugin still opens its own ask', () => {
+    const { asks, events } = make()
+    void asks.ask(base)
+    void asks.ask({ ...base, what: 'read src/other.ts' })
+    void asks.ask({ ...base, ability: 'data' })
+    void asks.ask({ ...base, pluginId: 'p2' })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(4)
+    expect(asks.list()).toHaveLength(4)
+  })
+
+  it('withdrawFor denies every joined caller', async () => {
+    const { asks } = make()
+    const first = asks.ask(base)
+    const second = asks.ask(base)
+    asks.withdrawFor('p1')
+    expect(await first).toEqual({ allow: false, always: false })
+    expect(await second).toEqual({ allow: false, always: false })
+  })
+
   it('lists oldest first', () => {
     const { asks } = make()
     void asks.ask({ ...base, what: 'one' })

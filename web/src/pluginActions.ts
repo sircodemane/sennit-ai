@@ -67,10 +67,18 @@ export async function newPlugin(name: string, projectId: string): Promise<void> 
   openPluginBeside(plugin.id, session.id)
 }
 
-/** Start a session that changes an existing plugin, and show the plugin beside it. */
+/**
+ * Show the plugin beside a session that changes it: the session holding its work folder if there is one (another
+ * session's edit_plugin would be refused), else a new session.
+ */
 export async function editWithAgent(pluginId: string): Promise<void> {
-  const { plugins, openPlugin } = useSennit.getState()
+  const { plugins, openPlugin, sessions } = useSennit.getState()
   const plugin = plugins[pluginId]
+  const holder = plugin?.work?.holderSessionId
+  if (holder !== undefined && holder in sessions) {
+    openPluginBeside(pluginId, holder)
+    return
+  }
   const projectId = openPlugin?.projectId ?? currentProjectId()
   if (plugin === undefined || projectId === undefined) return
   const session = await startSession(
