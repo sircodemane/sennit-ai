@@ -66,17 +66,21 @@ The workflow glossary's opening sentences say: this model is due to be remodelle
 1. **Sources, in order of authority for "what is in force":** the user's later decision over an earlier one; the newest spec over an older one; for what the product does today, the code. Read the code to confirm a spec decision is still current.
 2. **Current only.** A replaced decision is not recorded; the current one's Why names what it replaced when that alternative is easy to re-propose.
 3. **Three-part test** for every decision (hard to reverse, surprising without context, a real trade-off). The rest is at most a glossary term, or nothing.
-4. **`decided-by: user`** when a spec or the user's recorded words state the user chose it ("the user chose", "decided by the user", a spec section the user approved). **`decided-by: agent`** when the record is inferred from the code or from context with no stated choice.
+4. **`decided-by: user`** when a committed spec states it (the user decided on 2026-12-12 that every committed spec counts as approved by them, whether or not its text says so) or the user's recorded words state it. **`decided-by: agent`** when the record is inferred from the code or from context with no stated choice.
 5. **File date** = the date the decision was made: the spec's date, or the date the user stated it. Inferred records use the date of the code or spec they're inferred from.
 6. **Context names the source** (spec file and section, or code path), so a reader can go deeper.
 7. **Spec vs. code disagreement:** record nothing for that point; list it for the user (below).
 8. **Glossary terms** use the code's words as canonical. Only terms specific to Sennit. One or two sentences, what it is, not what it does.
-9. Target size, not a quota: roughly 5 to 15 decisions and 10 to 30 terms per area. Fewer is fine when the test filters them out.
+9. **Not built yet is not a disagreement.** A spec decision that constrains how things are built now is in force even where the code doesn't have the thing yet (for example: everything Claude-specific sits behind one agent-connection layer so other harnesses can come later). Pure roadmap intentions ("an MCP server is likely in part 2", "may become a per-project setting") are not decisions and are not recorded. A disagreement is only the code doing the opposite of a spec.
+10. **The user's stated rules** that no spec carries (our workflow is not the product's; the auto / ask / off wording of per-person gates; CLI version tolerance) are cited as "the user, stated on <date>", using the date the statement was made, never a file path (records are public-safe).
+11. **CLI version tolerance** is a product decision in `agent-connection`, decided by the user on 2026-12-09: the Agent SDK's type definitions are the protocol contract; patch versions of the CLI are assumed compatible, a minor-version gap is a low risk, a major-version gap needs real testing. The code's runtime minimum (`MIN_CLI_VERSION`, `server/claude/claude-info.ts`) sits beside it.
+12. Target size, not a quota: roughly 5 to 15 decisions and 10 to 30 terms per area. Fewer is fine when the test filters them out.
 
 ## What the user gets to review
 
 - The PR (one, held, not auto-merged), built area by area so each area is its own commit.
 - In the PR description: per area, the list of `decided-by: agent` records, and every spec-vs-code disagreement found, each with the two sources. These are the items that need the user's eye; the rest restates approved specs.
+- Disagreements the user settles during review are recorded in the same PR, as one extra commit.
 - After merge, the user confirms agent records by changing `decided-by` to `user` (`sme` rule 11), or says what's wrong.
 
 ## Left to the builder
