@@ -51,10 +51,10 @@ export function App() {
   const openPlugin = useSennit((s) => s.openPlugin)
   const besideKnown = useSennit((s) => s.openPlugin?.besideSessionId != null && s.openPlugin.besideSessionId in s.sessions)
   const panelSet = useSennit((s) => s.agentPanel !== null)
-  // The subagent panel has Needs you's place (middle widths only): Needs you hides, still mounted, behind a tab.
-  const agentsOpen = panelOpen && mode === 'middle' && view === 'main' && selectedFeatureId === null
-  // A plugin beside its session takes Needs you's place the same way: it hides, still mounted, behind the tab.
+  // A plugin beside its session takes Needs you's place: Needs you hides, still mounted, behind a tab.
   const split = openPlugin !== null && besideKnown && view === 'main' && selectedFeatureId === null
+  // The subagent panel has Needs you's place the same way (middle widths only), except in a Split, which has no panel.
+  const agentsOpen = panelOpen && mode === 'middle' && view === 'main' && selectedFeatureId === null && !split
   const pluginAlone = openPlugin !== null && !split && view === 'main' && selectedFeatureId === null
   useAttention()
   useAppearance()
@@ -86,8 +86,9 @@ export function App() {
                 <FeatureScreen />
               ) : split ? (
                 <div className={styles.split}>
+                  {/* No subagent panel: beside the chat's ~520px it would leave the chat a sliver. Agents show inline. */}
                   <div className={styles.splitChat}>
-                    <Conversation subagentPanel>
+                    <Conversation>
                       <Composer />
                     </Conversation>
                   </div>
@@ -103,7 +104,7 @@ export function App() {
             </div>
             <Inbox hidden={agentsOpen || split} />
             {agentsOpen && <NeedsYouTab />}
-            {!agentsOpen && split && <NeedsYouTab onOpen={closePlugin} />}
+            {split && <NeedsYouTab onOpen={closePlugin} />}
           </>
         )}
       </div>

@@ -259,6 +259,22 @@ describe('App with a plugin open', () => {
     expect(document.querySelector('[data-region="inbox"]')?.hasAttribute('hidden')).toBe(true)
   })
 
+  // The chat column is about 520px: a subagent track beside it would leave the chat a sliver, so agents show inline.
+  it.each(['wide', 'middle'] as const)('beside a session in %s mode: no subagent panel in the chat column, the plugin keeps Needs you\'s tab', (mode) => {
+    mockMode.mockReturnValue(mode)
+    const envelopes: EventEnvelope[] = [{ seq: 1, at: 't', event: { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } } }]
+    useSennit.setState({
+      plugins: { p: plug }, pluginAsks: [ask], sessions: { s1: session }, selectedSessionId: 's1', events: { s1: envelopes },
+      agentPanel: { sessionId: 's1' },
+      openPlugin: { pluginId: 'p', projectId: 'p1', besideSessionId: 's1' },
+    })
+    render(<App />)
+    expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
+    expect(screen.getByRole('main', { name: 'Conversation' }).textContent).toContain('first')
+    expect(screen.getAllByRole('button', { name: /^Needs you, / })).toHaveLength(1)
+    expect(screen.getByRole('region', { name: 'Plugin Diff viewer' })).toBeTruthy()
+  })
+
   it('an ask closing removes it from the strip and Needs you', () => {
     useSennit.setState({ plugins: { p: plug }, pluginAsks: [ask], openPlugin: { pluginId: 'p', projectId: 'p1', besideSessionId: null } })
     render(<App />)
