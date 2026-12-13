@@ -492,7 +492,7 @@ function apiRoutes(app: App): Route[] {
     }),
 
     route('POST /api/plugins/:id/release', ({ params: [id] }) => {
-      app.plugins.setWork(plugin(id).id, null)
+      app.plugins.releaseWork(plugin(id).id)
       broadcastPlugins()
       return {}
     }),

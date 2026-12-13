@@ -108,7 +108,8 @@ export function pluginTools(deps: { home: string; store: PluginStore; sessionId:
     const held = heldElsewhere(p)
     if (held) return fail(held)
     const dir = workDir(home, p.id)
-    const oldBase = p.work?.baseVersion ?? p.currentVersion
+    // A released folder keeps its base, so edits begun before a rollback still count as based on the older version.
+    const oldBase = store.workBase(p.id) ?? p.currentVersion
     // Claim the plugin before any await, so two concurrent calls cannot both win.
     store.setWork(p.id, { holderSessionId: sessionId, baseVersion: oldBase })
     let note = ''

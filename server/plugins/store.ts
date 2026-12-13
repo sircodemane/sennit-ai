@@ -132,10 +132,21 @@ export class PluginStore {
     return { holderSessionId: row.work_holder, baseVersion: row.work_base };
   }
 
-  setWork(id: string, w: { holderSessionId: string; baseVersion: number | null } | null): void {
+  setWork(id: string, w: { holderSessionId: string; baseVersion: number | null }): void {
     this.db
       .prepare('UPDATE plugins SET work_holder = ?, work_base = ? WHERE id = ?')
-      .run(w ? w.holderSessionId : null, w ? w.baseVersion : null, id);
+      .run(w.holderSessionId, w.baseVersion, id);
+  }
+
+  /** Lets go of the work folder. Its base stays: the edits in it still start from that version, whoever takes it next. */
+  releaseWork(id: string): void {
+    this.db.prepare('UPDATE plugins SET work_holder = NULL WHERE id = ?').run(id);
+  }
+
+  /** The version the work folder's edits start from, held or not; null when none is known. */
+  workBase(id: string): number | null {
+    const row = this.db.prepare('SELECT work_base FROM plugins WHERE id = ?').get(id) as { work_base: number | null } | undefined;
+    return row?.work_base ?? null;
   }
 
   dataGet(id: string, projectId: string, key: string): unknown {

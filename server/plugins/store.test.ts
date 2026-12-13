@@ -85,8 +85,17 @@ describe('PluginStore', () => {
     store.setWork(p.id, { holderSessionId: 's1', baseVersion: 3 });
     expect(store.work(p.id)).toEqual({ holderSessionId: 's1', baseVersion: 3 });
     expect(store.get(p.id)!.work).toEqual({ holderSessionId: 's1', baseVersion: 3 });
-    store.setWork(p.id, null);
+    store.releaseWork(p.id);
     expect(store.work(p.id)).toBeUndefined();
+    expect(store.get(p.id)!.work).toBeNull();
+  });
+
+  it('keeps the base of the work folder when it is released', () => {
+    const p = store.create('a', '');
+    expect(store.workBase(p.id)).toBeNull();
+    store.setWork(p.id, { holderSessionId: 's1', baseVersion: 3 });
+    store.releaseWork(p.id);
+    expect(store.workBase(p.id)).toBe(3);
   });
 
   it('keeps data per project', () => {

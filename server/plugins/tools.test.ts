@@ -131,6 +131,28 @@ describe('pluginTools', () => {
     expect(saved).toEqual({ ok: true, text: 'saved version 3' })
   })
 
+  it('a release after a rollback keeps the edits on their old base, for the next session too', async () => {
+    const id = await create()
+    writeWork(id, { 'sennit-plugin.json': manifest(), 'index.html': 'one' })
+    await call(host(), 'save_plugin', { plugin: id, note: 'a' })
+    writeWork(id, { 'index.html': 'two' })
+    await call(host(), 'save_plugin', { plugin: id, note: 'b' })
+    writeWork(id, { 'index.html': 'two plus edits' })
+    store.setCurrent(id, 1)
+    store.releaseWork(id)
+    const kept = await call(host('s2'), 'edit_plugin', { plugin: id })
+    expect(kept.ok).toBe(true)
+    if (kept.ok) expect(kept.text).toContain('rolled back')
+    expect(fs.readFileSync(path.join(workDir(home, id), 'index.html'), 'utf8')).toBe('two plus edits')
+    const refused = await call(host('s2'), 'save_plugin', { plugin: id, note: 'c' })
+    expect(refused.ok).toBe(false)
+    expect(store.get(id)!.currentVersion).toBe(1)
+    await call(host('s2'), 'edit_plugin', { plugin: id, discard: true })
+    expect(fs.readFileSync(path.join(workDir(home, id), 'index.html'), 'utf8')).toBe('one')
+    const saved = await call(host('s2'), 'save_plugin', { plugin: id, note: 'c' })
+    expect(saved).toEqual({ ok: true, text: 'saved version 3' })
+  })
+
   it('edit_plugin keeps unsaved edits, and replaces them with discard', async () => {
     const id = await create()
     writeWork(id, { 'sennit-plugin.json': manifest(), 'index.html': 'saved' })

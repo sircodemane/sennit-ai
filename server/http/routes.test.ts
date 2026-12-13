@@ -670,6 +670,7 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     const project = await addProject(s)
     const id = await makePlugin(s)
     s.pluginStore.saveVersion(id, manifest, [html('x')], 'v1')
+    s.pluginStore.setGate(id, 'data', 'allow', 'default') // as save_plugin stores it; a missing row would ask
     const call = (c: unknown, source = 'version') => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source, call: c })
     expect((await call({ op: 'data.set', key: 'k', value: { a: 1 } })).body).toEqual({ ok: true, result: null })
     expect((await call({ op: 'data.get', key: 'k' })).body).toEqual({ ok: true, result: { a: 1 } })
@@ -695,7 +696,8 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     const s = await start()
     const sse = await s.events()
     const id = await makePlugin(s)
-    s.pluginStore.setWork(id, { holderSessionId: 'sess', baseVersion: null })
+    s.pluginStore.saveVersion(id, manifest, [html('one')], 'first')
+    s.pluginStore.setWork(id, { holderSessionId: 'sess', baseVersion: 1 })
     s.pluginStore.markAbilitiesChanged(id, true)
     const latest = async (pred: (p: { gates: Record<string, string>; abilitiesChanged: boolean; work: unknown }) => boolean, what: string) =>
       sse.next((e): e is Of<'plugins'> => e.type === 'plugins' && pred(e.plugins[0] as never), what)
@@ -712,6 +714,7 @@ describe('plugin routes', { timeout: 60_000 }, () => {
 
     expect((await s.api('POST', `/api/plugins/${id}/release`)).status).toBe(200)
     expect(s.pluginStore.get(id)?.work).toBeNull()
+    expect(s.pluginStore.workBase(id)).toBe(1) // the work folder's edits still start from version 1
     await latest((p) => p.work === null, 'release broadcast')
   })
 

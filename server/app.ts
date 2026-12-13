@@ -311,7 +311,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         if (e.type === 'session.removed') {
           // A deleted session no longer holds any plugin's work folder.
           const held = plugins.list().filter((p) => p.work?.holderSessionId === e.sessionId)
-          for (const p of held) plugins.setWork(p.id, null)
+          for (const p of held) plugins.releaseWork(p.id)
           if (held.length > 0) broadcastPlugins()
         }
       },
