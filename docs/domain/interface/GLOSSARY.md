@@ -87,3 +87,8 @@ _Avoid_: panel layout
 
 **Task tray**: The tray just above the message box that lists the session's background tasks: running ones with a stop action, watchers on their own line and finished ones folded away.
 _Avoid_: task bar, background strip, header chip
+
+## Live plugins
+
+**Live plugin**: A tool the person builds with an agent and keeps: the HTML, CSS and JavaScript that make it work, kept apart from whatever data it shows. A diff viewer or a flowchart view is a live plugin; the diff or the chart it is showing is its data.
+_Avoid_: plugin, extension, widget, custom view, visual aid
