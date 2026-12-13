@@ -51,6 +51,8 @@ export type SessionManagerDeps = {
   branchOf?(dir: string): Promise<string | undefined>
   /** The launch for a workflow session (called on every start and wake); undefined when its feature is gone. */
   workflowLaunch?(meta: SessionMeta): WorkflowLaunch | undefined
+  /** The Sennit tools and extra folders a plain (non-workflow) session launches with. */
+  plainLaunch?(meta: SessionMeta): { tools: ToolHost; addDirs: string[] }
   /** Write into a crashed session's log what a clean exit would have. Default: `repairCrash`. */
   repairCrash?(log: SessionLog): Promise<boolean>
 }
@@ -509,6 +511,7 @@ export class SessionManager {
       if (s.removed || this.closing) throw new Error('Sennit is shutting down')
       const wf = meta.workflow
       const wfLaunch = wf ? this.deps.workflowLaunch?.(meta) : undefined
+      const plain = wf ? undefined : this.deps.plainLaunch?.(meta)
       if (wf && !wfLaunch) throw new Error("Sennit can't run this workflow session: its feature is gone.")
       conn = await this.start({
         command: cmd.command, prefixArgs: cmd.prefixArgs, cwd: meta.cwd, model: meta.model, effort: meta.effort,
@@ -517,6 +520,7 @@ export class SessionManager {
         thinkingSummaries: this.deps.settings().launch.thinkingSummaries,
         promptSuggestions: this.deps.settings().launch.promptSuggestions,
         ...(wfLaunch ? { briefFile: wfLaunch.briefFile, allowedTools: wfLaunch.allowedTools } : {}),
+        ...(plain ? { addDirs: plain.addDirs } : {}),
       }, {
         // Read on every callback, so gate changes apply to running sessions.
         gate: (call) => {
@@ -526,7 +530,7 @@ export class SessionManager {
         onEvent: (e) => this.onEvent(s, e),
         onRaw: (dir, frame) => s.log.raw(dir, frame),
         sessionId: s.id,
-        ...(wfLaunch ? { tools: wfLaunch.tools } : {}),
+        ...(wfLaunch ? { tools: wfLaunch.tools } : plain ? { tools: plain.tools } : {}),
       })
     } catch (err) {
       s.starting = undefined

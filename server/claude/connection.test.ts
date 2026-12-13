@@ -164,6 +164,15 @@ describe('startClaude', () => {
     expect(args).toEqual(expect.arrayContaining(['--append-system-prompt-file', '/b/planning.md', '--allowedTools', 'mcp__sennit__save_tasks,mcp__sennit__save_spec']))
   })
 
+  it('passes one --add-dir per directory, before --allowedTools', () => {
+    const base: ClaudeLaunch = { command: 'claude', cwd: '.', model: 'haiku', permissionMode: 'default' }
+    expect(claudeArgs(base)).not.toContain('--add-dir')
+    const args = claudeArgs({ ...base, addDirs: ['/a', '/b'], allowedTools: ['t'] })
+    const at = args.indexOf('--add-dir')
+    expect(args.slice(at, at + 4)).toEqual(['--add-dir', '/a', '--add-dir', '/b'])
+    expect(args.indexOf('--allowedTools')).toBeGreaterThan(at + 3)
+  })
+
   it('a block rule with a reason sends that reason', async () => {
     const rule: GateRule = { id: 'builtin:skill', tool: 'Skill', action: 'block', reason: 'No skills here.' }
     const s = await start(await scenario([{ hook: { tool_name: 'Skill', tool_input: { skill: 'superpowers:brainstorming' }, tool_use_id: 't1' } }]),

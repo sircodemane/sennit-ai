@@ -22,6 +22,8 @@ export type ClaudeLaunch = {
   briefFile?: string
   /** Tools allowed without asking (`--allowedTools`); omitted when empty. */
   allowedTools?: string[]
+  /** Extra folders Claude may work in (`--add-dir`, one per entry). */
+  addDirs?: string[]
 }
 export type GateFn = (call: { toolName: string; toolInput: unknown; toolUseId: string; agentId?: string }) => GateVerdict
 export type ConnectionInfo = { claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
@@ -167,6 +169,7 @@ export function claudeArgs(launch: ClaudeLaunch): string[] {
   if (launch.thinkingSummaries) args.push('--settings', JSON.stringify({ showThinkingSummaries: true }))
   if (launch.promptSuggestions) args.push('--prompt-suggestions')
   if (launch.briefFile) args.push('--append-system-prompt-file', launch.briefFile)
+  for (const dir of launch.addDirs ?? []) args.push('--add-dir', dir)
   // Keep last: --allowedTools is variadic in the CLI and would swallow any flag placed after it.
   if (launch.allowedTools?.length) args.push('--allowedTools', launch.allowedTools.join(','))
   return args
