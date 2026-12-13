@@ -445,7 +445,7 @@ class Connection implements ClaudeConnection {
           if (this.job) this.job.close() // kills the whole tree; finish() reports the exit
           else await killTree(this.pid)
         } catch {
-          // Nothing more to try (e.g. EPERM); still wait for the exit below.
+          // Nothing more to try (an unexpected kill error); still wait for the exit below.
         }
       }
     }
