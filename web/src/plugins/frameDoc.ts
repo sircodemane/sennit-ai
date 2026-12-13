@@ -32,6 +32,16 @@ const scriptJson = (value: unknown): string => JSON.stringify(value).replace(/</
 /** Text that cannot end the raw-text element (`script` or `style`) it is put in. */
 const rawText = (body: string, tag: 'script' | 'style'): string => body.replace(new RegExp(`</${tag}`, 'gi'), (m) => `<\\/${m.slice(2)}`)
 
+/**
+ * Script text that cannot end its element, nor put the parser in its escaped state, where a later `</script>` no
+ * longer closes it. `<!--` and `<script` become `<\x21--` and `<\x73cript`: the same text in JS strings, templates
+ * and regexes (also with the u flag, where `\!` is an error, and in any regex, where `\s` means whitespace).
+ */
+const scriptText = (body: string): string =>
+  rawText(body, 'script')
+    .replace(/<!--/g, '<\\x21--')
+    .replace(/<(s)(?=cript)/gi, (_m, s: string) => `<\\x${s.charCodeAt(0).toString(16)}`)
+
 const isStylesheet = (el: Element): boolean => el.localName === 'link' && (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet')
 
 /**
@@ -60,7 +70,7 @@ export function buildFrameDoc(files: PluginFile[], theme: Record<string, string>
     const script = doc.createElement('script')
     const type = el.getAttribute('type')
     if (type !== null) script.setAttribute('type', type)
-    script.textContent = rawText(text(file.base64), 'script')
+    script.textContent = scriptText(text(file.base64))
     el.replaceWith(script)
     // An inline classic script ignores `defer`: run it after the document is parsed, as the external one would have.
     if (el.hasAttribute('defer') && type !== 'module') deferred.push(script)

@@ -79,6 +79,26 @@ describe('buildFrameDoc', () => {
     expect(doc.querySelector('style')?.textContent).toBe(String.raw`a::after { content: "<\/style><p id=evil2>" }`)
   })
 
+  it('keeps a script that opens a comment and a script tag from swallowing what follows', () => {
+    const { srcdoc } = buildFrameDoc(
+      [
+        file('index.html', '<body><script src="a.js"></script><p id="after">after</p><script src="b.js"></script></body>'),
+        file('a.js', 'var x = "<!--<script>"; var y = /<SCRIPT/u; done()'),
+        file('b.js', 'second()'),
+      ],
+      {},
+      context,
+      'n-1',
+    )
+    const doc = parse(srcdoc)
+    expect(doc.getElementById('after')?.textContent).toBe('after')
+    const scripts = [...doc.querySelectorAll('script')].slice(1)
+    expect(scripts.map((s) => s.textContent)).toEqual([String.raw`var x = "<\x21--<\x73cript>"; var y = /<\x53CRIPT/u; done()`, 'second()'])
+    // The escapes read back as the same text in JS.
+    expect(new Function(String.raw`return "<\x21--<\x73cript>"`)()).toBe('<!--<script>')
+    expect(new RegExp(String.raw`<\x53CRIPT`, 'u').test('<SCRIPT')).toBe(true)
+  })
+
   it('runs a deferred classic script after the document, as the external one would have', () => {
     const { srcdoc } = buildFrameDoc(
       [file('index.html', '<head><script defer src="a.js"></script></head><body><p>x</p></body>'), file('a.js', 'go()')],
