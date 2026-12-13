@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tmpHome } from '../../test/helpers.ts';
 import { dbFile, getMeta, openDb, setMeta, type Db } from './db.ts';
-import { DbTooNewError, MIGRATIONS, SCHEMA_V1, migrate, openStore } from './migrations.ts';
+import { DbTooNewError, MIGRATIONS, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, migrate, openStore } from './migrations.ts';
 
 const version = (db: Db) =>
   (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -64,13 +64,34 @@ describe('migrations', () => {
     db.close();
     db = openDb(file);
     try {
-      const res = migrate(db, file);
+      const res = migrate(db, file, [SCHEMA_V1, SCHEMA_V2]);
       expect(res).toEqual({ from: 1, to: 2, backup: `${file}.bak-v1` });
       expect(db.prepare('SELECT id FROM features').all()).toEqual([{ id: 'f1' }]);
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'messages'").all()).toHaveLength(1);
     } finally {
       db.close();
     }
+  });
+
+  it('migrates a version 2 database to version 3 with a backup, adding the plugin tables', () => {
+    const file = dbFile(home.dir);
+    let db = openDb(file);
+    migrate(db, file, [SCHEMA_V1, SCHEMA_V2]);
+    db.close();
+    db = openDb(file);
+    try {
+      const res = migrate(db, file, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]);
+      expect(res).toEqual({ from: 2, to: 3, backup: `${file}.bak-v2` });
+      const names = (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
+      ).map((r) => r.name);
+      for (const t of ['plugins', 'plugin_versions', 'plugin_files', 'plugin_gates', 'plugin_data']) {
+        expect(names).toContain(t);
+      }
+    } finally {
+      db.close();
+    }
+    expect(fs.existsSync(`${file}.bak-v2`)).toBe(true);
   });
 
   it('keeps only the two newest backups', () => {

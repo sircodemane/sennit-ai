@@ -53,8 +53,21 @@ CREATE TABLE message_recipients (
 CREATE INDEX message_recipients_feature ON message_recipients (feature_id);
 `;
 
+export const SCHEMA_V3 = `
+CREATE TABLE plugins (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, current_version INTEGER,
+  abilities_changed INTEGER NOT NULL DEFAULT 0, work_holder TEXT, work_base INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+CREATE TABLE plugin_versions (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, number INTEGER NOT NULL,
+  manifest TEXT NOT NULL, note TEXT NOT NULL, saved_at TEXT NOT NULL, PRIMARY KEY (plugin_id, number)) STRICT;
+CREATE TABLE plugin_files (plugin_id TEXT NOT NULL, number INTEGER NOT NULL, path TEXT NOT NULL, content BLOB NOT NULL,
+  PRIMARY KEY (plugin_id, number, path), FOREIGN KEY (plugin_id, number) REFERENCES plugin_versions (plugin_id, number) ON DELETE CASCADE) STRICT;
+CREATE TABLE plugin_gates (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, ability TEXT NOT NULL,
+  action TEXT NOT NULL, set_by TEXT NOT NULL, PRIMARY KEY (plugin_id, ability)) STRICT;
+CREATE TABLE plugin_data (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, project_id TEXT NOT NULL,
+  key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin_id, project_id, key)) STRICT;
+`;
+
 /** Index 0 is version 1. Never edit a shipped entry; append a new one. */
-export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
+export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 export class DbTooNewError extends Error {
   constructor(message: string) {
