@@ -123,6 +123,20 @@ describe('selecting', () => {
     expect(useSennit.getState().panelOpen).toBe(false)
   })
 
+  it('showFeature closes a plugin opened on its own or beside another session, and keeps one beside the feature chat', () => {
+    useSennit.setState({ features: { f1: featureView({ requirementsSessionId: 'req' }) } })
+    useSennit.setState({ openPlugin: { pluginId: 'a', projectId: 'p1', besideSessionId: null } })
+    showFeature('f1')
+    expect(useSennit.getState().openPlugin).toBeNull()
+    useSennit.setState({ openPlugin: { pluginId: 'a', projectId: 'p1', besideSessionId: 'other' } })
+    showFeature('f1')
+    expect(useSennit.getState().openPlugin).toBeNull()
+    const beside = { pluginId: 'a', projectId: 'p1', besideSessionId: 'req' }
+    useSennit.setState({ openPlugin: beside })
+    showFeature('f1')
+    expect(useSennit.getState().openPlugin).toEqual(beside)
+  })
+
   it('showFeature with a pane that has no chat clears the chat', () => {
     useSennit.setState({ selectedSessionId: 'x', features: { f1: featureView({ requirementsSessionId: 'req' }) } })
     showFeature('f1', { kind: 'spec' })

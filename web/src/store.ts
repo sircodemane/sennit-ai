@@ -78,9 +78,11 @@ const without = <T>(record: Record<string, T>, key: string): Record<string, T> =
   return rest
 }
 
-/** The open plugin after `plugins` changed: closed when its plugin no longer exists. */
-const stillOpen = (open: State['openPlugin'], plugins: Record<string, PluginSummary>): State['openPlugin'] =>
-  open !== null && open.pluginId in plugins ? open : null
+/** The open plugin after plugins or sessions changed: closed when its plugin is gone, on its own when its session is. */
+const stillOpen = (open: State['openPlugin'], plugins: Record<string, PluginSummary>, sessions: Record<string, SessionSummary>): State['openPlugin'] => {
+  if (open === null || !(open.pluginId in plugins)) return null
+  return open.besideSessionId !== null && !(open.besideSessionId in sessions) ? { ...open, besideSessionId: null } : open
+}
 
 /** Pure: what changes in `state` when the server says `e`. Unknown or redundant events return `{}`. */
 export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
@@ -104,7 +106,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         features,
         plugins,
         pluginAsks: e.snapshot.pluginAsks,
-        openPlugin: stillOpen(state.openPlugin, plugins),
+        openPlugin: stillOpen(state.openPlugin, plugins, sessions),
         ...(featureGone ? { selectedFeatureId: null, featurePane: { kind: 'live' } } : {}),
       }
     }
@@ -129,6 +131,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
     case 'session.removed':
       return {
         sessions: without(state.sessions, e.sessionId),
+        openPlugin: stillOpen(state.openPlugin, state.plugins, without(state.sessions, e.sessionId)),
         events: without(state.events, e.sessionId),
         loading: without(state.loading, e.sessionId),
         decisions: state.decisions.filter((d) => d.sessionId !== e.sessionId),
@@ -140,7 +143,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
       return { decisions: state.decisions.filter((d) => d.id !== e.id) }
     case 'plugins': {
       const plugins = Object.fromEntries(e.plugins.map((x) => [x.id, x]))
-      return { plugins, openPlugin: stillOpen(state.openPlugin, plugins) }
+      return { plugins, openPlugin: stillOpen(state.openPlugin, plugins, state.sessions) }
     }
     case 'plugin.ask.opened':
       return state.pluginAsks.some((a) => a.id === e.ask.id) ? {} : { pluginAsks: [...state.pluginAsks, e.ask] }

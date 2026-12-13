@@ -165,6 +165,16 @@ describe('applyServerEvent plugins', () => {
     expect(patch.openPlugin).toBeNull()
   })
 
+  it('a plugin beside a session that is removed or missing from a snapshot stays open on its own', () => {
+    const plugins = { a: plugin('a') }
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: 's1' }
+    const s = state({ plugins, sessions: { s1: session('s1') }, openPlugin: open })
+    expect(applyServerEvent(s, { type: 'session.removed', sessionId: 's1' }).openPlugin).toEqual({ ...open, besideSessionId: null })
+    expect(applyServerEvent(s, { type: 'session.removed', sessionId: 'other' }).openPlugin).toEqual(open)
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [] }
+    expect(applyServerEvent(s, { type: 'snapshot', snapshot }).openPlugin).toEqual({ ...open, besideSessionId: null })
+  })
+
   it('plugin.ask.opened adds once and plugin.ask.closed removes', () => {
     const s = state({ pluginAsks: [pluginAsk('k1')] })
     expect(applyServerEvent(s, { type: 'plugin.ask.opened', ask: pluginAsk('k1') })).toEqual({})

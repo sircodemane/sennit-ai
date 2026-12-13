@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { errorMessage } from '../api.ts'
-import { newPlugin, openPluginOnItsOwn } from '../pluginActions.ts'
+import { currentProjectId, newPlugin, openPluginOnItsOwn } from '../pluginActions.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
 import { ErrorLine } from '../ui/ErrorLine.tsx'
@@ -25,8 +25,7 @@ export function PluginList() {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (name.trim() === '') return
-    const { sessions, selectedSessionId, projects } = useSennit.getState()
-    const projectId = (selectedSessionId !== null ? sessions[selectedSessionId]?.projectId : undefined) ?? projects[0]?.id
+    const projectId = currentProjectId()
     if (projectId === undefined) {
       setError('Add a project first.')
       return

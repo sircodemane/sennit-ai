@@ -6,7 +6,7 @@ import type { PluginSummary } from '../../../shared/plugins.ts'
 import { initialState, useSennit } from '../store.ts'
 import { PluginList } from './PluginList.tsx'
 
-const actions = vi.hoisted(() => ({ openPluginOnItsOwn: vi.fn(), newPlugin: vi.fn(() => Promise.resolve()) }))
+const actions = vi.hoisted(() => ({ openPluginOnItsOwn: vi.fn(), newPlugin: vi.fn(() => Promise.resolve()), currentProjectId: () => 'p1' }))
 vi.mock('../pluginActions.ts', () => actions)
 
 const plugin = (id: string, name: string, over: Partial<PluginSummary> = {}): PluginSummary => ({

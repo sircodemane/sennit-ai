@@ -4,10 +4,15 @@ import { post } from './api.ts'
 import { showSession } from './sessionActions.ts'
 import { useSennit } from './store.ts'
 
-/** Show a plugin in the middle, with no session: in the selected session's project, else the first project. */
-export function openPluginOnItsOwn(pluginId: string): void {
+/** The project new things go in: the selected session's, else the first project's. */
+export function currentProjectId(): string | undefined {
   const { sessions, selectedSessionId, projects } = useSennit.getState()
-  const projectId = (selectedSessionId !== null ? sessions[selectedSessionId]?.projectId : undefined) ?? projects[0]?.id
+  return (selectedSessionId !== null ? sessions[selectedSessionId]?.projectId : undefined) ?? projects[0]?.id
+}
+
+/** Show a plugin in the middle, with no session, in the current project. */
+export function openPluginOnItsOwn(pluginId: string): void {
+  const projectId = currentProjectId()
   if (projectId === undefined) return
   useSennit.setState({
     openPlugin: { pluginId, projectId, besideSessionId: null },
@@ -64,10 +69,9 @@ export async function newPlugin(name: string, projectId: string): Promise<void> 
 
 /** Start a session that changes an existing plugin, and show the plugin beside it. */
 export async function editWithAgent(pluginId: string): Promise<void> {
-  const { plugins, openPlugin, sessions, selectedSessionId, projects } = useSennit.getState()
+  const { plugins, openPlugin } = useSennit.getState()
   const plugin = plugins[pluginId]
-  const projectId =
-    openPlugin?.projectId ?? (selectedSessionId !== null ? sessions[selectedSessionId]?.projectId : undefined) ?? projects[0]?.id
+  const projectId = openPlugin?.projectId ?? currentProjectId()
   if (plugin === undefined || projectId === undefined) return
   const session = await startSession(
     projectId,
