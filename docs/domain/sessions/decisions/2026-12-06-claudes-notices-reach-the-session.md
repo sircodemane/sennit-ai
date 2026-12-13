@@ -11,4 +11,4 @@ Context: the part 1 spec (`docs/superpowers/specs/2026-12-06-sennit-part1-founda
 
 Decision: what Claude Code says about itself (updates, plugin failures, compacting) is carried as a notice and shown in the session where it arrived. Acting on a notice (a reload button, a model switch) is not part of this. Problems that are Sennit's own are not notices: they go in the health strip.
 
-Why: a headless Claude has no terminal to print a notice in, so without this the person would never see one. Two places keep a session's banners from mixing with Sennit-wide problems, at the cost of the person looking in both.
+Why: the part 1 spec states the rule without a reason. Derived, not stated: a headless Claude has no terminal to print a notice in, so without this the person would never see one. A consequence: two places keep a session's banners from mixing with Sennit-wide problems, at the cost of the person looking in both.

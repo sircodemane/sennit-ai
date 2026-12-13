@@ -11,4 +11,4 @@ Context: the user, stated on 2026-12-08. The people building Sennit commit their
 
 Decision: never assume a Sennit behaviour because it is how we work on Sennit. A lesson from our own workflow may inform the product only after it has been made generic, so that it holds for users who work differently.
 
-Why: copying our habits into the product would quietly impose them on every user, and it would be costly to unwind once built in. Without the rule a reader would reasonably take our workflow as a model of the product. The alternative, designing the product around its builders' routine, was rejected for those reasons.
+Why: the user stated that this kept happening, and that copying our habits into the product would impose them on every user. The alternative, designing the product around its builders' routine, was rejected for that reason.

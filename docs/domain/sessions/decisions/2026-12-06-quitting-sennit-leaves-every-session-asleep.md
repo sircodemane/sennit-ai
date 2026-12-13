@@ -11,4 +11,4 @@ Context: the part 1 spec (`docs/superpowers/specs/2026-12-06-sennit-part1-founda
 
 Decision: on shutdown Sennit stops every Claude process. A session that was mid-turn is marked "interrupted when Sennit stopped" and any decision it had open is closed as withdrawn. On the next start every session is asleep, whatever it was doing. If the person quits with turns running, Sennit asks first.
 
-Why: a process that outlives Sennit would run unseen, with decisions nobody can answer. Keeping sessions alive across a restart is not possible, and the alternative of resuming a mid-turn session automatically would act on the person's behalf unasked, so the person sees the interruption and sends the next message themselves.
+Why: the part 1 spec states the rule without a reason. Derived, not stated: a process that outlives Sennit would run unseen, with decisions nobody can answer, and resuming a mid-turn session automatically would act on the person's behalf unasked, so the person sees the interruption and sends the next message themselves.

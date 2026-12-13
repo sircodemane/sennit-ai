@@ -50,7 +50,7 @@ _Avoid_: crashed, lost
 **Crash repair**: Writing into a session's log, when Sennit next starts, what a clean exit would have written if Sennit died without writing it.
 _Avoid_: recovery, restore
 
-**Queued message**: A message the person sent that Claude has not started yet. It shows as queued until it starts, and is cancelled, never sent later, if the session ends first. How it is folded in is its send mode (see agent-connection).
+**Queued message**: A message the person sent that Claude has not started yet; it is cancelled, never sent later, if the session ends first. How it is folded in is its send mode (see agent-connection), and it is not a Message between features (see workflow).
 _Avoid_: pending message, draft
 
 **Stop**: The person's action that ends the running turn and nothing else. It is an interrupt (see agent-connection) that leaves background tasks running.
@@ -58,7 +58,7 @@ _Avoid_: cancel, kill, abort
 
 ## The inbox
 
-**Inbox**: The list of every open decision from every session, oldest first, shown in the Needs you region. A decision is in it only while it waits for an answer; a finished turn is the done (unread) dot, not an inbox item. The region also holds cards for features waiting on the person; those are not decisions and not part of this list (see Feature card in interface). See Decision in agent-connection.
+**Inbox**: The list of every open decision from every session, oldest first, shown in the Needs you region. Only waiting decisions are in it, not finished turns, and not the feature cards the region also holds (see Feature card in interface and Decision in agent-connection).
 _Avoid_: queue, notifications, to-do list
 
 **Withdrawn decision**: A decision Claude no longer waits on, because of an interrupt, a message sent with mode `now`, or the session ending. It leaves the inbox without an answer.
@@ -83,16 +83,16 @@ _Avoid_: running task
 **Ambient task**: A live task Claude flags as a live-update watcher, requested or auto-started. It is counted apart from the other live tasks, shown as "Watching", and still keeps the session awake.
 _Avoid_: watcher, hidden task
 
-**Finished task**: A background task that has ended as `completed`, `failed` or `stopped`, with Claude's one-line summary. It stays listed until the person clears it.
+**Finished task**: A background task that has ended, whether it completed, failed or was stopped, with Claude's one-line summary. It stays listed until the person clears it.
 _Avoid_: dead task, old task
 
-**Clear marker**: The `tasks.cleared` entry Sennit writes in a session's log to hide the finished tasks and agents before it. It never hides a live one and is not sent to Claude.
+**Clear marker**: An entry Sennit writes in a session's log to hide the finished tasks and agents before it. It never hides a live one and is not sent to Claude.
 _Avoid_: reset, delete
 
 ## Subagents
 
-**Subagent**: An agent a session's Claude starts through an `Agent` call (formerly `Task`), whose own calls, thoughts and replies nest under that call. A subagent can start subagents of its own.
+**Subagent**: An agent a session's Claude starts through a call to start an agent, whose own calls, thoughts and replies nest under that call. A subagent can start subagents of its own.
 _Avoid_: child agent, worker, sub-session
 
-**Subagent status**: One of `running`, `done`, `failed` or `stopped`. Task events decide it over the tool result, and an agent with neither a result nor a final task status counts as stopped once its turn or the session ends.
+**Subagent status**: One of running, done, failed or stopped. Task events decide it over the tool result, and an agent with neither a result nor a final task status counts as stopped once its turn or the session ends.
 _Avoid_: agent state

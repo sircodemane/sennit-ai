@@ -11,4 +11,4 @@ Context: the part 1 spec (`docs/superpowers/specs/2026-12-06-sennit-part1-founda
 
 Decision: a decision waiting for a person stays open until it is answered or Claude withdraws it. It never times out, is never answered on the person's behalf, and does not interrupt the session or any other work.
 
-Why: people step away, and a decision that expired would either deny a call the person meant to allow or approve one they never saw. Waiting indefinitely costs a session that sits blocked until someone returns, and was chosen over a timeout because Claude Code itself holds the call open without limit.
+Why: the part 1 spec lists the rule without a reason. Derived, not stated: a decision that expired would either deny a call the person meant to allow or approve one they never saw. The spike findings show only that waiting is feasible, since Claude Code holds the call open. The cost is a session that sits blocked until someone returns.

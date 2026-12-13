@@ -11,4 +11,4 @@ Context: the overview spec (`docs/superpowers/specs/2026-12-06-sennit-overview.m
 
 Decision: a Sennit session loads whatever the person has set up for Claude Code: settings, permission rules, deny rules, plugins, hooks and output style. Sennit works with whatever is there, including strict sandboxes and other people's hooks. Its gates add restrictions on top and never loosen what the person's own settings say.
 
-Why: the alternative is to isolate sessions from the person's setup, which would make Sennit's agents behave differently from the person's terminal and would drop safeguards colleagues rely on. The cost is that start-up is slow (the person's start-up hooks run each time) and that a person's plugins can clash with Sennit's own prompts.
+Why: the part 1 spec lists "Sennit loosening anything in a person's own Claude Code setup" as an anti-goal, and isolating sessions would drop safeguards colleagues rely on. Derived, not stated: isolation would also make Sennit's agents behave differently from the person's terminal. The cost is that start-up is slow (the person's start-up hooks run each time) and that a person's plugins can clash with Sennit's own prompts.

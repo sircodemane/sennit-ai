@@ -1,6 +1,6 @@
 # Gates
 
-A gate is a setting a person makes about something Sennit would otherwise do on its own or let an agent do, and Sennit's code enforces it. This area covers the two kinds of gate (tool gates and workflow gates), how tool gate rules are written and combined, and the options each gate offers. How a gate's question reaches the person belongs to sessions and interface, and the hook that carries tool gates belongs to agent connection.
+A gate is a setting a person makes about something Sennit would otherwise do on its own or let an agent do, and Sennit's code enforces it. This area covers tool gates and workflow gates, how tool gate rules combine, and each gate's options; how a question reaches the person is sessions and interface, and the hook is agent connection.
 
 ## The idea
 

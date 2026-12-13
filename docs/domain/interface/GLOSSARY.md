@@ -30,7 +30,7 @@ _Avoid_: tasks tab
 
 ## Needs you
 
-**Needs you (region)**: The right region, where the inbox is shown, headed "Needs you" with a count. Besides open decisions it holds cards for features waiting on the person. It is not the session state or the task state of the same name (see Needs you in sessions and Needs you (task) in workflow).
+**Needs you (region)**: The right region, headed "Needs you" with a count, that shows the inbox and the cards for features waiting on the person. It is not the session state or the task state of the same name (see Needs you in sessions and Needs you (task) in workflow).
 _Avoid_: inbox pane, notifications
 
 **Decision card**: The one card that shows an open decision, in Needs you and in the conversation, with every way of answering it. A decision's kind (permission, gate ask, question, plan, other) changes what the card shows, not which card it is.
@@ -85,5 +85,5 @@ _Avoid_: agents tab, side panel
 **Panel mode**: Where a subagent's work shows, which depends on the window's width: beside the chat with Needs you kept, beside the chat in Needs you's place, or inline in the chat, opened in place.
 _Avoid_: panel layout
 
-**Task tray**: The tray just above the message box that lists the session's background tasks: running ones with a stop action, watchers on their own line and finished ones folded away. It replaced the chip in the header.
+**Task tray**: The tray just above the message box that lists the session's background tasks: running ones with a stop action, watchers on their own line and finished ones folded away.
 _Avoid_: task bar, background strip, header chip

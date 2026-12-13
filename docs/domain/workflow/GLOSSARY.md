@@ -7,7 +7,7 @@ This model is due to be remodelled from the ground up (issue #33, decided by the
 **Feature**: A piece of work in a project that goes through the workflow, from requirements to a branch of approved work. Several features can be live at once, in one project or several.
 _Avoid_: stream, workstream, ticket
 
-**Task**: One step of a feature's plan, kept as data by Sennit: what is true now, what should be true, how to tell it is done, and what it depends on. It is not a ticket in a tracker, and only Sennit sets its status.
+**Task**: One step of a feature's plan, kept as data by Sennit: what is true now, what should be true, how to tell it is done, and what it depends on. It is not a ticket in a tracker or a Background task in sessions, and only Sennit sets its status.
 _Avoid_: ticket, story, work item
 
 **Phase**: Where a feature is in its life: requirements, planning, plan review, preparing, running or done. The screen calls a phase a stage; Phase is the term used here.
@@ -71,7 +71,7 @@ _Avoid_: worktree, workspace, sandbox
 **Push target**: The commit that should be in the person's checkout when Sennit pushes back (see Push back in the gates glossary): the end of the most recently approved task, or the clone's latest commit once the feature is done. Unreviewed commits are never part of it.
 _Avoid_: branch tip, head
 
-**Include file**: A file in a project that lists the ignored files, such as environment files, to copy into each clone. The copies cannot be changed in the clone.
+**Include file**: A file in a project that lists the ignored files, such as environment files, to copy into each clone. Files matched one by one are read-only in the clone.
 _Avoid_: worktree include
 
 **Setup command**: A per-project command Sennit runs once in a new clone, such as an install, before tasks start.
@@ -91,7 +91,7 @@ _Avoid_: copy, mirror
 **Landing note**: A line the person needs to know to land a feature with the others, such as which feature it builds on or which work is not yet released. Sennit shows them and never acts on them.
 _Avoid_: merge note, release note
 
-**Message**: What one feature tells others, kept by Sennit and sent on by its own rules: an approved task, a changed plan, an announcement, a task request or an overlap warning. Agents add some messages but never choose who receives them.
+**Message**: What one feature tells others, kept by Sennit and sent on by its own rules: an approved task, a changed plan, an announcement, a task request or an overlap warning. Agents add some messages but never choose who receives them; it is not the Queued message in sessions.
 _Avoid_: notification, event
 
 **Overlap**: A warning that approved work touched files another live feature in the same repo plans to change or has changed. It merges nothing and blocks nothing.
