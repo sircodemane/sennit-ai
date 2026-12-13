@@ -20,8 +20,11 @@ export function watchWork(dir: string, onChange: () => void, debounceMs = 200, w
   }
 }
 
-/** The work folders being watched, one per plugin, each change announced as `plugin.work` with a rising revision. */
-/** `watch` and `prepare` (which makes sure the folder exists) are injectable so a test needs no real file system. */
+/**
+ * The work folders being watched, one per plugin, each change announced as `plugin.work` with a rising revision.
+ * Every page showing a plugin watches it; the watcher stops when the last of them unwatches.
+ * `watch` and `prepare` (which makes sure the folder exists) are injectable so a test needs no real file system.
+ */
 export function pluginWatchers(deps: {
   home(): string
   broadcast(e: ServerEvent): void
@@ -33,13 +36,16 @@ export function pluginWatchers(deps: {
   stopAll(): void
 } {
   const stops = new Map<string, () => void>()
+  const watchers = new Map<string, number>()
   const revisions = new Map<string, number>()
-  const unwatch = (id: string): void => {
+  const stop = (id: string): void => {
     stops.get(id)?.()
     stops.delete(id)
+    watchers.delete(id)
   }
   return {
     watch(id) {
+      watchers.set(id, (watchers.get(id) ?? 0) + 1)
       if (stops.has(id)) return
       const dir = workDir(deps.home(), id)
       try {
@@ -56,9 +62,14 @@ export function pluginWatchers(deps: {
         console.warn(`Sennit could not watch the work folder of plugin ${id}: ${(err as Error).message}`)
       }
     },
-    unwatch,
+    unwatch(id) {
+      const left = (watchers.get(id) ?? 0) - 1
+      if (left > 0) watchers.set(id, left)
+      else stop(id)
+    },
     stopAll() {
-      for (const id of [...stops.keys()]) unwatch(id)
+      for (const id of [...stops.keys()]) stop(id)
+      watchers.clear()
     },
   }
 }

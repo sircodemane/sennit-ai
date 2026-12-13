@@ -62,6 +62,26 @@ describe('pluginWatchers', () => {
     expect(state.closed).toBe(1)
   })
 
+  it('shares one watcher between pages: it stops only when the last page unwatches', () => {
+    const { state, watch } = fakeWatch()
+    let opened = 0
+    const counting: typeof watch = (dir, opts, listener) => {
+      opened++
+      return watch(dir, opts, listener)
+    }
+    const w = pluginWatchers({ home: () => '/h', broadcast: () => {}, watch: counting, prepare: () => {} })
+    w.watch('p1')
+    w.watch('p1')
+    expect(opened).toBe(1)
+    w.unwatch('p1')
+    expect(state.closed).toBe(0)
+    w.unwatch('p1')
+    expect(state.closed).toBe(1)
+    w.unwatch('p1') // one too many: nothing to stop, and the next watch starts afresh
+    w.watch('p1')
+    expect(opened).toBe(2)
+  })
+
   it('says why a folder cannot be watched', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const w = pluginWatchers({ home: () => '/h', broadcast: () => {}, watch: () => { throw new Error('nope') }, prepare: () => {} })
