@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fillWork, pluginsDir, readWork, workDiffers, workDir } from './work.ts'
@@ -89,7 +90,7 @@ describe('readWork', () => {
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sennit-target-'))
     try {
       try {
-        fs.symlinkSync(target, path.join(dir, 'out'), 'dir')
+        fs.symlinkSync(target, path.join(dir, 'out'), process.platform === 'win32' ? 'junction' : 'dir')
       } catch {
         return // creating links is not permitted here
       }
@@ -98,6 +99,38 @@ describe('readWork', () => {
     } finally {
       fs.rmSync(target, { recursive: true, force: true })
     }
+  })
+})
+
+describe('readWork limits and failures', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('reports a missing work folder', async () => {
+    const r = await readWork(path.join(dir, 'nope'))
+    expect(r).toEqual({ ok: false, problems: ['the work folder is missing'] })
+  })
+
+  it('reads no file contents past the file cap, apart from the manifest', async () => {
+    put('sennit-plugin.json', manifest)
+    put('index.html', 'x')
+    for (let i = 0; i < 500; i++) put(`f/${i}.txt`, 'a')
+    put('big.bin', Buffer.alloc(5 * 1024 * 1024 + 1))
+    const spy = vi.spyOn(fsp, 'readFile')
+    const r = await readWork(dir)
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.problems).toContain('more than 500 files')
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1)
+  })
+
+  it('reports a version over 20 MB without reading the other files', async () => {
+    put('sennit-plugin.json', manifest)
+    put('index.html', 'x')
+    for (let i = 0; i < 5; i++) put(`b${i}.bin`, Buffer.alloc(4 * 1024 * 1024 + 1))
+    const spy = vi.spyOn(fsp, 'readFile')
+    const r = await readWork(dir)
+    expect(r).toEqual({ ok: false, problems: ['the plugin is over 20 MB'] })
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1)
   })
 })
 
@@ -116,6 +149,17 @@ describe('fillWork and workDiffers', () => {
     expect(await workDiffers(other, first.files)).toBe(false)
     fs.writeFileSync(path.join(other, 'index.html'), 'changed')
     expect(await workDiffers(other, first.files)).toBe(true)
+  })
+
+  it.each(['../x', '/abs.txt', 'C:/abs.txt', 'a/../../x', '\\\\host\\share\\x'])('refuses %s before writing anything', async (bad) => {
+    const target = path.join(dir, 'work')
+    await expect(
+      fillWork(target, [
+        { path: 'index.html', base64: 'eA==' },
+        { path: bad, base64: 'eA==' },
+      ]),
+    ).rejects.toThrow('outside the work folder')
+    expect(fs.existsSync(path.join(target, 'index.html'))).toBe(false)
   })
 
   it('empties stale files', async () => {
