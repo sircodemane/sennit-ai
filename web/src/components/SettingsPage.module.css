@@ -162,6 +162,15 @@
 .swatchMarigold {
   background: var(--swatch-marigold);
 }
+.swatchMoss {
+  background: var(--swatch-moss);
+}
+.swatchBrick {
+  background: var(--swatch-brick);
+}
+.swatchBlossom {
+  background: var(--swatch-blossom);
+}
 
 /* Gate rules */
 .rules {

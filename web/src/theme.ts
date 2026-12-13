@@ -1,11 +1,11 @@
 import { useEffect } from 'react'
+import { ACCENTS } from '../../shared/types.ts'
 import type { Appearance } from '../../shared/types.ts'
 import { useSennit } from './store.ts'
 
 export const APPEARANCE_KEY = 'sennit.appearance'
 
 const THEMES = ['system', 'light', 'dark']
-const ACCENTS = ['lagoon', 'iris', 'marigold']
 
 function defaultStorage(): Storage | null {
   try {
@@ -21,7 +21,7 @@ export function storedAppearance(storage: Storage | null = defaultStorage()): Ap
     const raw = storage?.getItem(APPEARANCE_KEY)
     if (!raw) return null
     const a = JSON.parse(raw) as Partial<Appearance> | null
-    if (a && THEMES.includes(a.theme as string) && ACCENTS.includes(a.accent as string)) return { theme: a.theme!, accent: a.accent! }
+    if (a && THEMES.includes(a.theme as string) && (ACCENTS as readonly string[]).includes(a.accent as string)) return { theme: a.theme!, accent: a.accent! }
   } catch {
     // unreadable: treat as nothing stored
   }

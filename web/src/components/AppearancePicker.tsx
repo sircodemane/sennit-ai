@@ -14,6 +14,9 @@ const ACCENTS: { value: AccentChoice; label: string; swatch: string }[] = [
   { value: 'lagoon', label: 'Lagoon', swatch: styles.swatchLagoon },
   { value: 'iris', label: 'Iris', swatch: styles.swatchIris },
   { value: 'marigold', label: 'Marigold', swatch: styles.swatchMarigold },
+  { value: 'moss', label: 'Moss', swatch: styles.swatchMoss },
+  { value: 'brick', label: 'Brick', swatch: styles.swatchBrick },
+  { value: 'blossom', label: 'Blossom', swatch: styles.swatchBlossom },
 ]
 
 /** Choose an appearance: applied at once, then saved from the store's settings (never the page's draft). */

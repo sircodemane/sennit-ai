@@ -26,6 +26,12 @@ describe('appearance', () => {
     localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ theme: 'sepia', accent: 'lagoon' }))
     expect(storedAppearance(localStorage)).toBeNull()
   })
+  it('keeps a stored Moss, Brick or Blossom accent', () => {
+    for (const accent of ['moss', 'brick', 'blossom'] as const) {
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ theme: 'dark', accent }))
+      expect(storedAppearance(localStorage)).toEqual({ theme: 'dark', accent })
+    }
+  })
   it('survives storage that throws', () => {
     const broken = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } } as unknown as Storage
     expect(storedAppearance(broken)).toBeNull()

@@ -150,6 +150,16 @@ describe('appearance', () => {
     expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'sepia', accent: 'lagoon' } })).toThrow(/appearance/);
     expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'dark', accent: 'teal' } })).toThrow(/appearance/);
   });
+  it('accepts the Moss, Brick and Blossom accents', () => {
+    for (const accent of ['moss', 'brick', 'blossom']) {
+      expect(validateSettings({ ...defaultSettings(), appearance: { theme: 'dark', accent } }).appearance.accent).toBe(accent);
+    }
+  });
+  it('names every accent when it rejects one', () => {
+    expect(() => validateSettings({ ...defaultSettings(), appearance: { theme: 'dark', accent: 'teal' } })).toThrow(
+      'appearance.accent must be lagoon, iris, marigold, moss, brick or blossom',
+    );
+  });
   it('has launch options off by default, also for a file without them', async () => {
     expect(defaultSettings().launch).toEqual({ thinkingSummaries: false, promptSuggestions: false });
     const db = testDb();

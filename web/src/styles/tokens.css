@@ -53,6 +53,9 @@
   --swatch-lagoon: #0A7C9A;
   --swatch-iris: #5B5BD6;
   --swatch-marigold: #F0AE32;
+  --swatch-moss: #4D7C0F;
+  --swatch-brick: #A8432F;
+  --swatch-blossom: #F4A3C4;
 }
 
 :root[data-accent='lagoon'] {
@@ -75,6 +78,30 @@
   --accent-text: #8A5A00;
   --sel: #FCF0D6;
   --focus: #8A5A00;
+}
+
+/* Moss and Brick sit away from the --ok green and the --need pink-red, so they never read as status. */
+:root[data-accent='moss'] {
+  --accent: #4D7C0F;
+  --on-accent: #FFFFFF;
+  --accent-text: #4A7510;
+  --sel: #EAF3DA;
+}
+
+:root[data-accent='brick'] {
+  --accent: #A8432F;
+  --on-accent: #FFFFFF;
+  --accent-text: #A8432F;
+  --sel: #F7E6E1;
+}
+
+/* Blossom shares --need's hue but is far lighter; the pale fill is under 3:1 on white, so the ring uses the text colour. */
+:root[data-accent='blossom'] {
+  --accent: #F4A3C4;
+  --on-accent: #3B0A22;
+  --accent-text: #A1306A;
+  --sel: #FCE8F0;
+  --focus: #A1306A;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -114,6 +141,25 @@
   --on-accent: #2E1F00;
   --accent-text: #F5C25E;
   --sel: #463A20;
+  --focus: var(--accent);
+  }
+  :root:not([data-theme='light'])[data-accent='moss'] {
+  --accent: #A6D45E;
+  --on-accent: #1A2604;
+  --accent-text: #A6D45E;
+  --sel: #36421F;
+  }
+  :root:not([data-theme='light'])[data-accent='brick'] {
+  --accent: #EE9580;
+  --on-accent: #2E0E06;
+  --accent-text: #EE9580;
+  --sel: #47302A;
+  }
+  :root:not([data-theme='light'])[data-accent='blossom'] {
+  --accent: #F7B3CF;
+  --on-accent: #3B0A22;
+  --accent-text: #F7B3CF;
+  --sel: #4A3340;
   --focus: var(--accent);
   }
 }
@@ -163,5 +209,27 @@
   --on-accent: #2E1F00;
   --accent-text: #F5C25E;
   --sel: #463A20;
+  --focus: var(--accent);
+}
+
+:root[data-theme='dark'][data-accent='moss'] {
+  --accent: #A6D45E;
+  --on-accent: #1A2604;
+  --accent-text: #A6D45E;
+  --sel: #36421F;
+}
+
+:root[data-theme='dark'][data-accent='brick'] {
+  --accent: #EE9580;
+  --on-accent: #2E0E06;
+  --accent-text: #EE9580;
+  --sel: #47302A;
+}
+
+:root[data-theme='dark'][data-accent='blossom'] {
+  --accent: #F7B3CF;
+  --on-accent: #3B0A22;
+  --accent-text: #F7B3CF;
+  --sel: #4A3340;
   --focus: var(--accent);
 }
