@@ -10,6 +10,7 @@ import { usePanelMode } from '../useWide.ts'
 import type { Decision, EventEnvelope, Health, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
 
 vi.mock('../useWide.ts', async (orig) => ({ ...(await orig<typeof import('../useWide.ts')>()), usePanelMode: vi.fn(() => 'inline') }))
+vi.mock('./PluginFrame.tsx', () => ({ PluginFrame: () => <div data-testid="frame" /> }))
 const mockMode = vi.mocked(usePanelMode)
 
 const okHealth: Health = { claude: { status: 'ok', message: 'fine' }, account: null, store: { path: 'p', writable: true } }
@@ -224,5 +225,44 @@ describe('NoticeStrip', () => {
   it('renders nothing without a notice', () => {
     render(<App />)
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
+  })
+})
+
+describe('App with a plugin open', () => {
+  const ask = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read' as const, what: 'read a.ts', createdAt: 't' }
+  const plug = { id: 'p', name: 'Diff viewer', description: '', currentVersion: 1, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't' }
+  const session = { id: 's1', projectId: 'p1', title: 'Builder', cwd: '/x', model: 'm', permissionMode: 'default' as const, createdAt: 't', lastActiveAt: 't', state: 'idle' as const, openDecisions: 0, liveTasks: [] }
+
+  beforeEach(() => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'post').mockResolvedValue(undefined)
+  })
+
+  it('on its own: PluginView in the middle and Needs you showing', () => {
+    useSennit.setState({ plugins: { p: plug }, pluginAsks: [ask], openPlugin: { pluginId: 'p', projectId: 'p1', besideSessionId: null } })
+    render(<App />)
+    expect(screen.getByRole('region', { name: 'Plugin Diff viewer' })).toBeTruthy()
+    expect(screen.queryByRole('main', { name: 'Conversation' })).toBeNull()
+    expect(screen.getByRole('complementary', { name: 'Needs you' }).hasAttribute('hidden')).toBe(false)
+    expect(screen.getAllByRole('button', { name: 'Allow once' })).toHaveLength(2)
+  })
+
+  it('beside a session: conversation and PluginView, Needs you behind its tab with plugin asks counted', () => {
+    useSennit.setState({
+      plugins: { p: plug }, pluginAsks: [ask], sessions: { s1: session }, selectedSessionId: 's1',
+      openPlugin: { pluginId: 'p', projectId: 'p1', besideSessionId: 's1' },
+    })
+    render(<App />)
+    expect(screen.getByRole('main', { name: 'Conversation' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Plugin Diff viewer' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Needs you, 1 waiting' })).toBeTruthy()
+    expect(document.querySelector('[data-region="inbox"]')?.hasAttribute('hidden')).toBe(true)
+  })
+
+  it('an ask closing removes it from the strip and Needs you', () => {
+    useSennit.setState({ plugins: { p: plug }, pluginAsks: [ask], openPlugin: { pluginId: 'p', projectId: 'p1', besideSessionId: null } })
+    render(<App />)
+    act(() => handleServerEvent({ type: 'plugin.ask.closed', id: 'k1' } as never))
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
   })
 })
