@@ -63,7 +63,7 @@ _Avoid_: Claude details, CLI info
 **Minimum supported version**: The oldest Claude Code version Sennit runs. Below it, Sennit refuses to start sessions and says why.
 _Avoid_: required version, MIN_CLI_VERSION
 
-**Tested version**: The newest Claude Code version Sennit was checked against. Newer versions run normally, with a quiet note.
+**Tested version**: The newest Claude Code version Sennit was checked against. Newer versions run normally, with a quiet note in Settings.
 _Avoid_: latest version, supported version
 
 **Startup refusal**: Sennit declining to run a session because Claude Code cannot guarantee the gate hook blocks on failure, is older than the minimum supported version, or exited during start-up.

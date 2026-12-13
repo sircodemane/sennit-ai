@@ -4,7 +4,7 @@ A gate is a setting a person makes about something Sennit would otherwise do on 
 
 ## The idea
 
-**Gate**: A per-person setting that governs one automatic action or checkpoint and is enforced by Sennit's code, never by an agent's instructions. Each gate has its own set of options; for an automatic action they are auto, ask or off, and for a checkpoint they name who reviews.
+**Gate**: A per-person setting that governs one automatic action or checkpoint and is enforced by Sennit's code, never by an agent's instructions. Each gate has its own set of options: tool gates are allow, ask or block, workflow actions are auto or ask (some with off), and a checkpoint names who reviews.
 _Avoid_: policy, guardrail, checkpoint, toggle
 
 **Tool gate**: A gate on the tool calls a session's agent makes, written as a list of rules and answered every time a call is about to run.

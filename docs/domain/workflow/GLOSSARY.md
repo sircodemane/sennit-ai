@@ -10,8 +10,8 @@ _Avoid_: stream, workstream, ticket
 **Task**: One step of a feature's plan, kept as data by Sennit: what is true now, what should be true, how to tell it is done, and what it depends on. It is not a ticket in a tracker or a Background task in sessions, and only Sennit sets its status.
 _Avoid_: ticket, story, work item
 
-**Phase**: Where a feature is in its life: requirements, planning, plan review, preparing, running or done. The screen calls a phase a stage; Phase is the term used here.
-_Avoid_: step
+**Stage**: Where a feature is in its life: requirements, planning, plan review, preparing, running or done. The code calls it a phase (`FeaturePhase`); the user chose Stage on 2026-12-12, and it may change with the remodel (issue #33).
+_Avoid_: phase, step
 
 **Spec**: The written statement of what a feature should build, agreed in the requirements conversation and saved in Sennit's store. It can be replaced by a newer version.
 _Avoid_: requirements doc, design
