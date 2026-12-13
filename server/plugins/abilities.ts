@@ -57,6 +57,12 @@ export class PluginAbilities {
     const projectRoot = this.deps.projectPath(req.projectId);
     if (projectRoot === undefined) throw new Refusal('project not found');
 
+    // Refuse a path that leads outside by its text alone before the gate, so the person is never asked about it.
+    const call = req.call;
+    if ((call.op === 'files.read' || call.op === 'files.list') && lexicallyOutside(await canonicalPath(projectRoot), call.path)) {
+      throw new Refusal('outside the project');
+    }
+
     const manifest = await this.manifestFor(req);
     const ability = abilityForCall(req.call);
     const action = abilityAction(store, req.pluginId, manifest.abilities, ability);
@@ -141,14 +147,8 @@ export class PluginAbilities {
   private async inside(projectRoot: string, requested: string): Promise<string> {
     const root = await canonicalPath(projectRoot);
     const target = path.resolve(root, requested);
-    const win = process.platform === 'win32';
-    const fold = (p: string) => (win ? p.toLowerCase() : p);
-    const escapes = (p: string) => {
-      const relative = path.relative(fold(root), fold(p));
-      return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
-    };
     // Refuse a lexical escape before touching the disk (a UNC path would reach out to the network).
-    if (escapes(target)) throw new Refusal('outside the project');
+    if (lexicallyOutside(root, requested)) throw new Refusal('outside the project');
     // Real path of the target, or of its nearest existing parent with the rest appended.
     let existing = target;
     const rest: string[] = [];
@@ -166,7 +166,19 @@ export class PluginAbilities {
       }
     }
     const real = path.join(existing, ...rest);
-    if (escapes(real)) throw new Refusal('outside the project');
+    if (escapes(root, real)) throw new Refusal('outside the project');
     return real;
   }
+}
+
+/** Whether `p` lies outside `root`, by their text alone (case-folded on Windows). */
+function escapes(root: string, p: string): boolean {
+  const fold = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const relative = path.relative(fold(root), fold(p));
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+/** Whether `requested`, resolved against the project's real `root`, leads outside it before any link is followed. */
+function lexicallyOutside(root: string, requested: string): boolean {
+  return escapes(root, path.resolve(root, requested));
 }

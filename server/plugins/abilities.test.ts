@@ -188,6 +188,19 @@ describe('PluginAbilities', () => {
       expect(asks.list()).toEqual([]);
     });
 
+    it('refuses a path outside the project before asking', async () => {
+      store.setGate(id, 'files.read', 'ask', 'person');
+      expect(await read('../x')).toEqual({ ok: false, error: 'outside the project' });
+      const list = await abilities.call({
+        pluginId: id,
+        projectId: 'p1',
+        source: 'version',
+        call: { op: 'files.list', path: '..' },
+      });
+      expect(list).toEqual({ ok: false, error: 'outside the project' });
+      expect(asks.list()).toEqual([]);
+    });
+
     it('refuses at block', async () => {
       store.setGate(id, 'files.read', 'block', 'person');
       expect(await read('src/app.ts')).toEqual({
