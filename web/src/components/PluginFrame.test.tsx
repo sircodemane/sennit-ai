@@ -13,8 +13,6 @@ const files = {
 }
 
 beforeEach(() => {
-  URL.createObjectURL = vi.fn(() => 'blob:fake/1')
-  URL.revokeObjectURL = vi.fn()
   useSennit.setState({
     ...initialState,
     projects: [{ id: 'p1', name: 'One', path: '/one' }],
@@ -37,14 +35,13 @@ describe('PluginFrame', () => {
     expect(frame.getAttribute('srcdoc')).toContain('Content-Security-Policy')
   })
 
-  it('fetches the work folder and refetches on a new revision, revoking the old files', async () => {
+  it('fetches the work folder and refetches on a new revision', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue(files)
     const { rerender } = render(<PluginFrame pluginId="plug" projectId="p1" source="work" revision={1} />)
     await screen.findByTitle('Diff viewer')
     expect(get).toHaveBeenCalledWith('/api/plugins/plug/files?source=work')
     rerender(<PluginFrame pluginId="plug" projectId="p1" source="work" revision={2} />)
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-    expect(URL.revokeObjectURL).toHaveBeenCalled()
   })
 
   it('shows the problems of a broken work folder', async () => {
@@ -61,5 +58,37 @@ describe('PluginFrame', () => {
     const send = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
     act(() => useSennit.setState({ settings: { appearance: { theme: 'dark', accent: 'lagoon' } } as Settings }))
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ sennit: expect.any(String), theme: expect.any(Object) }), '*'))
+  })
+
+  describe('when the OS colour scheme changes', () => {
+    let listeners: (() => void)[] = []
+    const osChanges = () => act(() => listeners.forEach((l) => l()))
+    beforeEach(() => {
+      listeners = []
+      window.matchMedia = vi.fn(() => ({
+        addEventListener: (_: string, l: () => void) => listeners.push(l),
+        removeEventListener: (_: string, l: () => void) => (listeners = listeners.filter((x) => x !== l)),
+      })) as unknown as typeof window.matchMedia
+    })
+
+    it('sends the theme again when the appearance follows the system', async () => {
+      useSennit.setState({ settings: { appearance: { theme: 'system', accent: 'lagoon' } } as Settings })
+      vi.spyOn(api, 'get').mockResolvedValue(files)
+      render(<PluginFrame pluginId="plug" projectId="p1" source="version" revision={0} />)
+      const frame = (await screen.findByTitle('Diff viewer')) as HTMLIFrameElement
+      const send = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+      osChanges()
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ theme: expect.any(Object) }), '*')
+    })
+
+    it('sends nothing when the appearance is a fixed theme', async () => {
+      vi.spyOn(api, 'get').mockResolvedValue(files)
+      render(<PluginFrame pluginId="plug" projectId="p1" source="version" revision={0} />)
+      const frame = (await screen.findByTitle('Diff viewer')) as HTMLIFrameElement
+      const send = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+      osChanges()
+      expect(listeners).toHaveLength(0)
+      expect(send).not.toHaveBeenCalled()
+    })
   })
 })

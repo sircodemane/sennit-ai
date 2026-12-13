@@ -55,7 +55,7 @@ function problemsOf(err: unknown): string[] {
 
 /**
  * A plugin, running in a frame sandboxed to scripts only (an opaque origin: no access to this page, its storage or its
- * token). Each build gets a fresh nonce and its own relay; both end, and the blob URLs are freed, on change or unmount.
+ * token). Each build gets a fresh nonce and its own relay; both end on change or unmount.
  */
 export function PluginFrame({ pluginId, projectId, source, revision }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null)
@@ -102,11 +102,12 @@ export function PluginFrame({ pluginId, projectId, source, revision }: Props) {
     nonceRef.current = nonce
   }, [nonce])
   useEffect(() => {
+    if (theme !== 'system') return
     const media = typeof window.matchMedia === 'function' ? window.matchMedia(DARK) : null
     const send = () => sendTheme(frameRef.current, nonceRef.current)
     media?.addEventListener('change', send)
     return () => media?.removeEventListener('change', send)
-  }, [])
+  }, [theme])
   useEffect(() => {
     const key = `${theme}/${accent}`
     if (sentFor.current === key) return

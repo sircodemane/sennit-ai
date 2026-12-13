@@ -48,6 +48,12 @@ describe('startRelay', () => {
     expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 1, error: 'blocked' }, '*')
   })
 
+  it('saves an undefined value as null', async () => {
+    send({ sennit: 'n-1', id: 3, call: { op: 'data.set', key: 'k', value: undefined } })
+    await settle()
+    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'data.set', key: 'k', value: null } })
+  })
+
   it('replies with the error when the request itself fails', async () => {
     postFn.mockRejectedValue(new Error("Couldn't reach Sennit."))
     send({ sennit: 'n-1', id: 2, call: { op: 'data.get', key: 'k' } })

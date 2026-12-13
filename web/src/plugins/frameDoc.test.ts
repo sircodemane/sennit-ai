@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { PluginFile } from '../../../shared/plugins.ts'
 import { setToken } from '../api.ts'
 import { buildFrameDoc, FRAME_CSP } from './frameDoc.ts'
@@ -7,24 +7,14 @@ import { buildFrameDoc, FRAME_CSP } from './frameDoc.ts'
 const file = (path: string, text: string): PluginFile => ({ path, base64: btoa(text) })
 
 const files: PluginFile[] = [
-  file('index.html', '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><img src="./img/logo.png"><a href="https://example.com/x">x</a><script src="./app.js"></script></body></html>'),
-  file('app.js', 'console.log(1)'),
+  file('index.html', '<!doctype html><html><head><link rel="stylesheet" href="style.css" media="screen"><link rel="icon" href="img/logo.png"></head><body><img src="./img/logo.png"><a href="https://example.com/x">x</a><script type="module" src="./app.js"></script></body></html>'),
+  file('app.js', 'console.log("app")'),
   file('style.css', 'body { color: red }'),
   file('img/logo.png', 'png'),
 ]
 const context = { pluginName: 'Diff viewer', projectName: 'One', session: false }
+const parse = (srcdoc: string) => new DOMParser().parseFromString(srcdoc, 'text/html')
 
-let made: Blob[] = []
-let urlCount = 0
-beforeEach(() => {
-  made = []
-  urlCount = 0
-  URL.createObjectURL = vi.fn((b: Blob) => {
-    made.push(b)
-    return `blob:fake/${++urlCount}`
-  })
-  URL.revokeObjectURL = vi.fn()
-})
 afterEach(() => {
   setToken(null)
   localStorage.clear()
@@ -34,28 +24,71 @@ describe('buildFrameDoc', () => {
   it('carries the CSP meta tag and puts the bridge before any plugin script', () => {
     const { srcdoc } = buildFrameDoc(files, { '--accent': '#0A7C9A' }, context, 'n-1')
     expect(FRAME_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:")
-    const doc = new DOMParser().parseFromString(srcdoc, 'text/html')
+    const doc = parse(srcdoc)
     const head = doc.head.firstElementChild
     expect(head?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
     expect(head?.getAttribute('content')).toBe(FRAME_CSP)
     const scripts = [...doc.querySelectorAll('script')]
-    expect(scripts[0].getAttribute('src')).toBeNull()
     expect(scripts[0].textContent).toContain('"n-1"')
     expect(scripts[0].textContent).toContain("defineProperty(window, 'sennit'")
-    expect(scripts.findIndex((s) => s.getAttribute('src')?.startsWith('blob:'))).toBeGreaterThan(0)
+    expect(scripts.findIndex((s) => s.textContent === 'console.log("app")')).toBeGreaterThan(0)
     expect(srcdoc.toLowerCase().startsWith('<!doctype html>')).toBe(true)
   })
 
-  it('points plugin file references at blob URLs and leaves other links alone', () => {
+  it('inlines plugin scripts and stylesheets and turns other plugin files into data: URLs', () => {
     const { srcdoc } = buildFrameDoc(files, {}, context, 'n-1')
-    const doc = new DOMParser().parseFromString(srcdoc, 'text/html')
+    const doc = parse(srcdoc)
     expect(srcdoc).not.toContain('./app.js')
-    expect(doc.querySelector('script[src]')?.getAttribute('src')).toMatch(/^blob:/)
-    expect(doc.querySelector('link')?.getAttribute('href')).toMatch(/^blob:/)
-    expect(doc.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/)
+    expect(srcdoc).not.toContain('blob:fake')
+    const app = [...doc.querySelectorAll('script')].at(-1)!
+    expect(app.getAttribute('src')).toBeNull()
+    expect(app.getAttribute('type')).toBe('module')
+    expect(app.textContent).toBe('console.log("app")')
+    expect(doc.querySelector('link[rel="stylesheet"]')).toBeNull()
+    const style = doc.querySelector('style')!
+    expect(style.textContent).toBe('body { color: red }')
+    expect(style.getAttribute('media')).toBe('screen')
+    const png = `data:image/png;base64,${btoa('png')}`
+    expect(doc.querySelector('img')?.getAttribute('src')).toBe(png)
+    expect(doc.querySelector('link[rel="icon"]')?.getAttribute('href')).toBe(png)
     expect(doc.querySelector('a')?.getAttribute('href')).toBe('https://example.com/x')
-    expect(made).toHaveLength(3)
-    expect(made.map((b) => b.type).sort()).toEqual(['image/png', 'text/css', 'text/javascript'])
+  })
+
+  it('falls back to application/octet-stream for an unknown file type', () => {
+    const { srcdoc } = buildFrameDoc([file('index.html', '<a href="notes.xyz">n</a>'), file('notes.xyz', 'n')], {}, context, 'n-1')
+    expect(parse(srcdoc).querySelector('a')?.getAttribute('href')).toBe(`data:application/octet-stream;base64,${btoa('n')}`)
+  })
+
+  it('keeps a plugin script or stylesheet from closing its element', () => {
+    const { srcdoc } = buildFrameDoc(
+      [
+        file('index.html', '<head><link rel="stylesheet" href="s.css"></head><body><script src="a.js"></script><p id="after">after</p></body>'),
+        file('a.js', 'var s = "</script><p id=evil>x</p>"; var t = "</SCRIPT>"'),
+        file('s.css', 'a::after { content: "</style><p id=evil2>" }'),
+      ],
+      {},
+      context,
+      'n-1',
+    )
+    const doc = parse(srcdoc)
+    expect(doc.getElementById('evil')).toBeNull()
+    expect(doc.getElementById('evil2')).toBeNull()
+    expect(doc.getElementById('after')).not.toBeNull()
+    const script = [...doc.querySelectorAll('script')].at(-1)!
+    expect(script.textContent).toBe(String.raw`var s = "<\/script><p id=evil>x</p>"; var t = "<\/SCRIPT>"`)
+    expect(doc.querySelector('style')?.textContent).toBe(String.raw`a::after { content: "<\/style><p id=evil2>" }`)
+  })
+
+  it('runs a deferred classic script after the document, as the external one would have', () => {
+    const { srcdoc } = buildFrameDoc(
+      [file('index.html', '<head><script defer src="a.js"></script></head><body><p>x</p></body>'), file('a.js', 'go()')],
+      {},
+      context,
+      'n-1',
+    )
+    const doc = parse(srcdoc)
+    expect(doc.body.lastElementChild?.textContent).toBe('go()')
+    expect(doc.head.querySelectorAll('script')).toHaveLength(1)
   })
 
   it('never names allow-same-origin or the token', () => {
@@ -68,13 +101,11 @@ describe('buildFrameDoc', () => {
 
   it('keeps theme and context values from closing the bridge script', () => {
     const { srcdoc } = buildFrameDoc(files, { '--x': '</script><script>alert(1)</script>' }, { ...context, pluginName: '</script>' }, 'n-1')
-    const doc = new DOMParser().parseFromString(srcdoc, 'text/html')
-    expect(doc.querySelectorAll('script')).toHaveLength(2)
+    expect(parse(srcdoc).querySelectorAll('script')).toHaveLength(2)
   })
 
-  it('revokes every blob URL it made', () => {
+  it('keeps revoke for callers, with nothing to free', () => {
     const { revoke } = buildFrameDoc(files, {}, context, 'n-1')
-    revoke()
-    expect(vi.mocked(URL.revokeObjectURL).mock.calls.map((c) => c[0]).sort()).toEqual(['blob:fake/1', 'blob:fake/2', 'blob:fake/3'])
+    expect(() => revoke()).not.toThrow()
   })
 })

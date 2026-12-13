@@ -1,14 +1,13 @@
 import type { PluginFile } from '../../../shared/plugins.ts'
 import { BOOT_PLACEHOLDER, BRIDGE_SCRIPT } from './bridgeScript.ts'
 
-/** The frame's Content-Security-Policy: no network, only inline code and the plugin's own files as blob URLs. */
+/** The frame's Content-Security-Policy: no network, only inline code and data the document carries itself. */
 export const FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:"
 
 export type FrameContext = { pluginName: string; projectName: string; session: boolean }
 
 const ENTRY = 'index.html'
 
-// Stylesheets and module scripts are refused without the right type, so each blob carries one.
 const TYPES: Record<string, string> = {
   js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', html: 'text/html', json: 'application/json',
   svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
@@ -20,35 +19,66 @@ function typeOf(path: string): string {
   return (dot === -1 ? undefined : TYPES[path.slice(dot + 1).toLowerCase()]) ?? 'application/octet-stream'
 }
 
-function bytes(base64: string): Uint8Array<ArrayBuffer> {
+function text(base64: string): string {
   const raw = atob(base64)
   const out = new Uint8Array(raw.length)
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
-  return out
+  return new TextDecoder().decode(out)
 }
 
 /** JSON that is safe inside a <script>: no `<` can close it or open a comment. */
 const scriptJson = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
 
+/** Text that cannot end the raw-text element (`script` or `style`) it is put in. */
+const rawText = (body: string, tag: 'script' | 'style'): string => body.replace(new RegExp(`</${tag}`, 'gi'), (m) => `<\\/${m.slice(2)}`)
+
+const isStylesheet = (el: Element): boolean => el.localName === 'link' && (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('stylesheet')
+
 /**
- * Builds a plugin frame's document from its files: every file but index.html becomes a blob URL, and each `src` or
- * `href` in index.html naming one (relative to the root, `./` allowed) points at it. The CSP meta tag and the bridge
- * come first in the head. `revoke` frees the blob URLs.
+ * Builds a plugin frame's document from its files. A frame with an opaque origin cannot load the page's blob URLs,
+ * so everything goes into the one document: a `<script src>` naming a plugin file becomes an inline script, a
+ * stylesheet `<link>` a `<style>`, and any other `src` or `href` naming one a `data:` URL. Names are relative to the
+ * root, `./` allowed. The CSP meta tag and the bridge come first in the head. `revoke` has nothing to free now and
+ * stays for callers.
  */
 export function buildFrameDoc(files: PluginFile[], theme: Record<string, string>, context: FrameContext, nonce: string): { srcdoc: string; revoke(): void } {
-  const urls = new Map<string, string>()
-  let entry = ''
-  for (const f of files) {
-    if (f.path === ENTRY) entry = new TextDecoder().decode(bytes(f.base64))
-    else urls.set(f.path, URL.createObjectURL(new Blob([bytes(f.base64)], { type: typeOf(f.path) })))
+  const byPath = new Map<string, PluginFile>()
+  for (const f of files) byPath.set(f.path, f)
+  const entry = byPath.get(ENTRY)
+  const named = (value: string | null): PluginFile | undefined => {
+    if (value === null) return undefined
+    const v = value.trim()
+    const path = v.startsWith('./') ? v.slice(2) : v
+    return path === ENTRY ? undefined : byPath.get(path)
   }
 
-  const doc = new DOMParser().parseFromString(entry, 'text/html')
+  const doc = new DOMParser().parseFromString(entry ? text(entry.base64) : '', 'text/html')
+  const deferred: HTMLScriptElement[] = []
+  for (const el of [...doc.querySelectorAll('script[src]')]) {
+    const file = named(el.getAttribute('src'))
+    if (!file) continue
+    const script = doc.createElement('script')
+    const type = el.getAttribute('type')
+    if (type !== null) script.setAttribute('type', type)
+    script.textContent = rawText(text(file.base64), 'script')
+    el.replaceWith(script)
+    // An inline classic script ignores `defer`: run it after the document is parsed, as the external one would have.
+    if (el.hasAttribute('defer') && type !== 'module') deferred.push(script)
+  }
+  doc.body.append(...deferred)
+  for (const el of [...doc.querySelectorAll('link[href]')]) {
+    const file = isStylesheet(el) ? named(el.getAttribute('href')) : undefined
+    if (!file) continue
+    const style = doc.createElement('style')
+    const media = el.getAttribute('media')
+    if (media !== null) style.setAttribute('media', media)
+    style.textContent = rawText(text(file.base64), 'style')
+    el.replaceWith(style)
+  }
   for (const attr of ['src', 'href']) {
     for (const el of doc.querySelectorAll(`[${attr}]`)) {
-      const value = el.getAttribute(attr)!.trim()
-      const url = urls.get(value.startsWith('./') ? value.slice(2) : value)
-      if (url !== undefined) el.setAttribute(attr, url)
+      const file = named(el.getAttribute(attr))
+      if (file) el.setAttribute(attr, `data:${typeOf(file.path)};base64,${file.base64}`)
     }
   }
 
@@ -62,8 +92,6 @@ export function buildFrameDoc(files: PluginFile[], theme: Record<string, string>
 
   return {
     srcdoc: `<!doctype html>\n${doc.documentElement.outerHTML}`,
-    revoke() {
-      for (const url of urls.values()) URL.revokeObjectURL(url)
-    },
+    revoke() {},
   }
 }
