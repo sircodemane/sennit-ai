@@ -22,9 +22,6 @@ _Avoid_: status colour, semantic colour
 **Needs you colour**: The pink-red that means something is waiting on the person (badges, dots, the bar on an open card, Denied) and nothing else.
 _Avoid_: alert red, error colour
 
-**Status dot**: The small mark before a session's title whose shape and fill say its state: filled, ringed, dashed or small, so the state never rests on colour alone.
-_Avoid_: indicator, light, badge
-
 **Contrast pair**: A text colour on the background it is drawn on. Every pair, in both themes and all three accents, is held to the WCAG AA contrast level.
 _Avoid_: legibility check
 
@@ -45,7 +42,7 @@ _Avoid_: radius, pill shape
 **Focus ring**: The outline drawn around an interactive element when it is reached by keyboard. It is the accent, except where the accent is too light to be seen, where it is the accent's darker text form.
 _Avoid_: focus outline, highlight
 
-**Calm**: The look's central idea: mostly grey, the accent and Needs you colour used sparingly and one thing moving, the spinner on the activity line, which stops when the person has asked for reduced motion.
+**Calm**: The look's central idea: mostly grey, the accent and Needs you colour used sparingly and one thing moving, the ring on the Activity line (defined in interface), which stops when the person has asked for reduced motion.
 _Avoid_: minimal, quiet mode
 
 **Logo**: Three strands braided, two curves crossing over a straight middle line, one in the accent and the other two in grey. It sits beside the name "Sennit" at the top of the session list and is the page's favicon.
