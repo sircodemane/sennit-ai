@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type { GateAction } from '../../shared/types.ts';
 import {
-  ABILITY_DEFAULTS,
   type Ability,
   type PluginFile,
   type PluginManifest,
@@ -61,14 +60,6 @@ export class PluginStore {
         'INSERT INTO plugin_files (plugin_id, number, path, content) VALUES (?, ?, ?, ?)',
       );
       for (const f of files) insertFile.run(id, number, f.path, Buffer.from(f.base64, 'base64'));
-      // An ability declared in the first version starts at its default; one declared later starts at ask.
-      // A stored setting is never touched.
-      const insertGate = this.db.prepare(
-        "INSERT OR IGNORE INTO plugin_gates (plugin_id, ability, action, set_by) VALUES (?, ?, ?, 'default')",
-      );
-      for (const ability of manifest.abilities) {
-        insertGate.run(id, ability, number === 1 ? ABILITY_DEFAULTS[ability] : 'ask');
-      }
       this.db
         .prepare('UPDATE plugins SET current_version = ?, updated_at = ? WHERE id = ?')
         .run(number, now, id);
@@ -104,6 +95,10 @@ export class PluginStore {
   }
 
   setCurrent(id: string, version: number): void {
+    const exists = this.db
+      .prepare('SELECT 1 AS x FROM plugin_versions WHERE plugin_id = ? AND number = ?')
+      .get(id, version);
+    if (!exists) throw new Error(`plugin ${id} has no version ${version}`);
     this.db
       .prepare('UPDATE plugins SET current_version = ?, updated_at = ? WHERE id = ?')
       .run(version, new Date().toISOString(), id);

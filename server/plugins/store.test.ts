@@ -54,17 +54,17 @@ describe('PluginStore', () => {
     expect(store.versions(p.id)[0]!.abilities).toEqual(['files.read']);
   });
 
-  it('starts first-version abilities at their default and later ones at ask, keeping stored settings', () => {
+  it('refuses to make a missing version current', () => {
+    const p = store.create('a', '');
+    store.saveVersion(p.id, manifest(), [], '');
+    expect(() => store.setCurrent(p.id, 5)).toThrow('no version 5');
+    expect(store.get(p.id)!.currentVersion).toBe(1);
+  });
+
+  it('writes no gate rows when saving a version', () => {
     const p = store.create('a', '');
     store.saveVersion(p.id, manifest(['files.read']), [], '');
-    expect(store.gate(p.id, 'files.read')).toBe('allow');
-    store.setGate(p.id, 'files.read', 'block', 'person');
-    store.saveVersion(p.id, manifest(['files.read', 'data']), [], '');
-    expect(store.gate(p.id, 'data')).toBe('ask');
-    expect(store.gate(p.id, 'files.read')).toBe('block');
-    store.saveVersion(p.id, manifest([]), [], '');
-    expect(store.gate(p.id, 'data')).toBe('ask');
-    expect(store.gate(p.id, 'files.write')).toBeUndefined();
+    expect(store.gate(p.id, 'files.read')).toBeUndefined();
   });
 
   it('sets and reads gates', () => {
