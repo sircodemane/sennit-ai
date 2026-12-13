@@ -25,5 +25,6 @@ export function abilityAction(
   ability: Ability,
 ): GateAction | 'undeclared' {
   if (!declared.includes(ability)) return 'undeclared';
-  return store.gate(id, ability) ?? ABILITY_DEFAULTS[ability];
+  // Every declared ability gets a row when it is declared; a missing one fails closed.
+  return store.gate(id, ability) ?? 'ask';
 }

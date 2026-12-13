@@ -53,4 +53,9 @@ describe('plugin ability gates', () => {
     expect(abilityAction(store, id, [], 'data')).toBe('undeclared');
     expect(abilityAction(store, id, ['data'], 'data')).toBe('allow');
   });
+
+  it('answers ask for a declared ability with no stored row, whatever its default', () => {
+    expect(abilityAction(store, id, ['data'], 'data')).toBe('ask');
+    expect(abilityAction(store, id, ['files.read'], 'files.read')).toBe('ask');
+  });
 });
