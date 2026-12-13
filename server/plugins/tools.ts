@@ -93,8 +93,8 @@ export function pluginTools(deps: { home: string; store: PluginStore; sessionId:
     if (typeof description !== 'string') return fail(description.error)
     const p = store.create(name.trim(), description)
     const dir = workDir(home, p.id)
-    await fs.mkdir(dir, { recursive: true })
     store.setWork(p.id, { holderSessionId: sessionId, baseVersion: null })
+    await fs.mkdir(dir, { recursive: true })
     onChange()
     return ok(`created plugin ${p.name} (id ${p.id})\nwork folder: ${dir}\n\n${PLUGIN_GUIDE}`)
   }
@@ -108,17 +108,24 @@ export function pluginTools(deps: { home: string; store: PluginStore; sessionId:
     const held = heldElsewhere(p)
     if (held) return fail(held)
     const dir = workDir(home, p.id)
+    const oldBase = p.work?.baseVersion ?? p.currentVersion
+    // Claim the plugin before any await, so two concurrent calls cannot both win.
+    store.setWork(p.id, { holderSessionId: sessionId, baseVersion: oldBase })
     let note = ''
+    let base = p.currentVersion
     if (p.currentVersion === null) {
       await fs.mkdir(dir, { recursive: true })
     } else {
-      const base = p.work?.baseVersion ?? p.currentVersion
       const exists = await fs.stat(dir).then(() => true, () => false)
-      const hasEdits = exists && (await workDiffers(dir, store.files(p.id, base)))
-      if (hasEdits && args.discard !== true) note = '\nThe work folder holds unsaved edits, so it was left as it is. Call edit_plugin with discard to replace them with the saved version.'
-      else await fillWork(dir, store.files(p.id, p.currentVersion))
+      const hasEdits = exists && oldBase !== null && (await workDiffers(dir, store.files(p.id, oldBase)))
+      if (hasEdits && args.discard !== true) {
+        base = oldBase // keeping stale edits must not lift a rollback refusal
+        note = '\nThe work folder holds unsaved edits, so it was left as it is.'
+        if (oldBase !== p.currentVersion) note += ` The plugin was rolled back or changed since those edits began (they are based on version ${oldBase}; the current version is ${p.currentVersion}); call edit_plugin with discard: true to start from the current version.`
+        else note += ' Call edit_plugin with discard: true to replace them with the saved version.'
+      } else await fillWork(dir, store.files(p.id, p.currentVersion))
     }
-    store.setWork(p.id, { holderSessionId: sessionId, baseVersion: p.currentVersion })
+    store.setWork(p.id, { holderSessionId: sessionId, baseVersion: base })
     onChange()
     return ok(`work folder for ${p.name} (id ${p.id}): ${dir}${note}\n\n${PLUGIN_GUIDE}`)
   }

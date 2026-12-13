@@ -166,9 +166,9 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(init.request.sdkMcpServers).toEqual(['sennit'])
 
     await t.manager.create(t.request({ prompt: 'plan', workflow: { featureId: 'f', role: 'planning', kind: 'planning' } }))
-    expect(plainLaunch).toHaveBeenCalledTimes(1)
     const [wfHead] = await waitFor(async () => (await t.transcript(1).catch(() => [])).length > 0 && (await t.transcript(1)), 'transcript')
     expect(wfHead.argv).not.toContain('--add-dir')
+    expect(plainLaunch).toHaveBeenCalledTimes(1)
   })
 
   it('ignores a title on a plain session', async () => {

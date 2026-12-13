@@ -86,7 +86,7 @@ describe('pluginTools', () => {
     const id = await create()
     const r = await call(host('s2'), 'save_plugin', { plugin: id, note: 'n' })
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.error).toContain('s1')
+    expect(r).toEqual({ ok: false, error: 'held by session s1; ask the person to release it' })
   })
 
   it('a valid save makes version 1, sets the base and calls onChange', async () => {
@@ -110,6 +110,25 @@ describe('pluginTools', () => {
     const r = await call(host(), 'save_plugin', { plugin: id, note: 'c' })
     expect(r).toEqual({ ok: false, error: 'the plugin was rolled back or changed since you started; call edit_plugin with discard' })
     expect(store.get(id)!.currentVersion).toBe(1)
+  })
+
+  it('edit_plugin keeping stale edits does not lift the rollback refusal', async () => {
+    const id = await create()
+    writeWork(id, { 'sennit-plugin.json': manifest(), 'index.html': 'one' })
+    await call(host(), 'save_plugin', { plugin: id, note: 'a' })
+    writeWork(id, { 'index.html': 'two' })
+    await call(host(), 'save_plugin', { plugin: id, note: 'b' })
+    store.setCurrent(id, 1)
+    writeWork(id, { 'index.html': 'two plus edits' })
+    const kept = await call(host(), 'edit_plugin', { plugin: id })
+    expect(kept.ok).toBe(true)
+    if (kept.ok) expect(kept.text).toContain('rolled back')
+    const refused = await call(host(), 'save_plugin', { plugin: id, note: 'c' })
+    expect(refused.ok).toBe(false)
+    expect(store.get(id)!.currentVersion).toBe(1)
+    await call(host(), 'edit_plugin', { plugin: id, discard: true })
+    const saved = await call(host(), 'save_plugin', { plugin: id, note: 'c' })
+    expect(saved).toEqual({ ok: true, text: 'saved version 3' })
   })
 
   it('edit_plugin keeps unsaved edits, and replaces them with discard', async () => {
