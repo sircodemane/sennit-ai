@@ -4,7 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ServerEvent, SessionSummary } from '../../shared/types.ts'
-import { startTestServer } from '../../test/http-harness.ts'
+import { startTestServer, TOKEN } from '../../test/http-harness.ts'
 import { waitFor } from '../../test/wait.ts'
 import type { TestServer } from '../../test/http-harness.ts'
 import { tmpHome } from '../../test/helpers.ts'
@@ -737,6 +737,29 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     await expect(pending).resolves.toEqual({ allow: true, always: false })
     expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true })).status).toBe(409)
     expect((await s.api('POST', '/api/plugin-asks/nope/answer', { allow: 'yes' })).status).toBe(400)
+  })
+
+  it('withdraws the ask of a call whose request the page abandons', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const project = await addProject(s)
+    const id = await makePlugin(s)
+    s.pluginStore.saveVersion(id, manifest, [html('x')], 'v1')
+    s.pluginStore.setGate(id, 'data', 'ask', 'person')
+    const abort = new AbortController()
+    const call = fetch(`${s.base}/api/plugins/${id}/call`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sennit-token': TOKEN },
+      body: JSON.stringify({ projectId: project.id, source: 'version', call: { op: 'data.get', key: 'k' } }),
+      signal: abort.signal,
+    }).catch(() => 'aborted')
+    const opened = await sse.next(is('plugin.ask.opened'), 'ask opened')
+    abort.abort()
+    expect(await call).toBe('aborted')
+    await sse.next(is('plugin.ask.closed', (e) => e.id === opened.ask.id), 'ask withdrawn')
+    expect(s.pluginAsks.list()).toEqual([])
+    expect((await s.api('POST', `/api/plugin-asks/${opened.ask.id}/answer`, { allow: true, always: true })).status).toBe(409)
+    expect(s.pluginStore.gate(id, 'data')).toBe('ask')
   })
 
   it('starts and stops watching the work folder', async () => {

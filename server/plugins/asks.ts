@@ -4,12 +4,16 @@ import type { ServerEvent } from '../../shared/types.ts'
 import { InboxGone } from '../sessions/inbox.ts'
 
 type Answer = { allow: boolean; always: boolean }
-type Entry = { ask: PluginAsk; resolvers: ((a: Answer) => void)[] }
+type Resolve = (a: Answer) => void
+type Entry = { ask: PluginAsk; resolvers: Resolve[] }
+
+const DENIED: Answer = { allow: false, always: false }
 
 /**
  * Every plugin's open asks. An ask identical to a pending one (same plugin, ability and what) joins it rather than
  * opening another: a rebuilt frame asking again shows one card, and its answer settles every caller. The first
- * answer wins; later ones, and answers to withdrawn asks, get InboxGone.
+ * answer wins; later ones, and answers to withdrawn asks, get InboxGone. A caller whose signal aborts (its page went
+ * away) is denied and leaves; an ask with no caller left is withdrawn.
  */
 export class PluginAsks {
   private readonly entries = new Map<string, Entry>()
@@ -20,16 +24,35 @@ export class PluginAsks {
     this.broadcast = broadcast
   }
 
-  ask(a: Omit<PluginAsk, 'id' | 'createdAt'>): Promise<Answer> {
-    const same = [...this.entries.values()].find(
+  ask(a: Omit<PluginAsk, 'id' | 'createdAt'>, signal?: AbortSignal): Promise<Answer> {
+    if (signal?.aborted) return Promise.resolve(DENIED)
+    let entry = [...this.entries.values()].find(
       (e) => e.ask.pluginId === a.pluginId && e.ask.ability === a.ability && e.ask.what === a.what,
     )
-    if (same) return new Promise((resolve) => same.resolvers.push(resolve))
-    const ask: PluginAsk = { ...a, id: randomUUID(), createdAt: new Date().toISOString() }
-    return new Promise((resolve) => {
-      this.entries.set(ask.id, { ask, resolvers: [resolve] })
-      this.broadcast({ type: 'plugin.ask.opened', ask })
+    const opened = entry === undefined
+    if (entry === undefined) {
+      const ask: PluginAsk = { ...a, id: randomUUID(), createdAt: new Date().toISOString() }
+      entry = { ask, resolvers: [] }
+      this.entries.set(ask.id, entry)
+    }
+    const joined = entry
+    const answer = new Promise<Answer>((resolve) => {
+      joined.resolvers.push(resolve)
+      signal?.addEventListener('abort', () => this.leave(joined, resolve), { once: true })
     })
+    if (opened) this.broadcast({ type: 'plugin.ask.opened', ask: joined.ask })
+    return answer
+  }
+
+  /** One caller goes away: it is denied, and an ask nobody waits on any more is withdrawn. */
+  private leave(entry: Entry, resolve: Resolve): void {
+    const i = entry.resolvers.indexOf(resolve)
+    if (i === -1 || this.entries.get(entry.ask.id) !== entry) return // already answered
+    entry.resolvers.splice(i, 1)
+    resolve(DENIED)
+    if (entry.resolvers.length > 0) return
+    this.entries.delete(entry.ask.id)
+    this.broadcast({ type: 'plugin.ask.closed', id: entry.ask.id })
   }
 
   answer(id: string, a: Answer): void {
@@ -43,7 +66,7 @@ export class PluginAsks {
   /** Denies and closes every open ask of one plugin. */
   withdrawFor(pluginId: string): void {
     for (const entry of [...this.entries.values()]) {
-      if (entry.ask.pluginId === pluginId) this.answer(entry.ask.id, { allow: false, always: false })
+      if (entry.ask.pluginId === pluginId) this.answer(entry.ask.id, DENIED)
     }
   }
 

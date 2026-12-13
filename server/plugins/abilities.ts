@@ -19,6 +19,8 @@ export type AbilityRequest = {
   projectId: string;
   source: 'version' | 'work';
   call: PluginCall;
+  /** Aborts when the page that made the call stops waiting; an ask it opened is then withdrawn. */
+  signal?: AbortSignal;
 };
 export type AbilityResult = { ok: true; result: unknown } | { ok: false; error: string };
 
@@ -74,7 +76,7 @@ export class PluginAbilities {
         pluginName: plugin.name,
         ability,
         what: describeCall(req.call),
-      });
+      }, req.signal);
       if (!answer.allow) throw new Refusal('denied');
       if (answer.always) store.setGate(req.pluginId, ability, 'allow', 'person');
     }

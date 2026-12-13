@@ -36,7 +36,7 @@ describe('startRelay', () => {
   it('posts a valid call and replies with the result', async () => {
     send({ sennit: 'n-1', id: 7, call: { op: 'files.read', path: 'src/app.ts' } })
     await settle()
-    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'files.read', path: 'src/app.ts' } })
+    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'files.read', path: 'src/app.ts' } }, expect.any(AbortSignal))
     expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 7, result: 'file text' }, '*')
   })
 
@@ -44,14 +44,14 @@ describe('startRelay', () => {
     postFn.mockResolvedValue({ ok: false, error: 'blocked' })
     send({ sennit: 'n-1', id: 1, call: { op: 'data.set', key: 'k', value: { a: 1 } } })
     await settle()
-    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'data.set', key: 'k', value: { a: 1 } } })
+    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'data.set', key: 'k', value: { a: 1 } } }, expect.any(AbortSignal))
     expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 1, error: 'blocked' }, '*')
   })
 
   it('saves an undefined value as null', async () => {
     send({ sennit: 'n-1', id: 3, call: { op: 'data.set', key: 'k', value: undefined } })
     await settle()
-    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'data.set', key: 'k', value: null } })
+    expect(postFn).toHaveBeenCalledWith('/api/plugins/plug/call', { projectId: 'p1', source: 'work', call: { op: 'data.set', key: 'k', value: null } }, expect.any(AbortSignal))
   })
 
   it('replies with the error when the request itself fails', async () => {
@@ -106,5 +106,15 @@ describe('startRelay', () => {
     finish({ ok: true, result: 'late' })
     await settle()
     expect(frameWin.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('aborts its calls still waiting when it stops, so the server withdraws their asks', async () => {
+    postFn.mockReturnValue(new Promise(() => {}))
+    send({ sennit: 'n-1', id: 1, call: { op: 'files.read', path: 'a' } })
+    await settle()
+    const signal = postFn.mock.calls[0]![2] as AbortSignal | undefined
+    expect(signal?.aborted).toBe(false)
+    stop()
+    expect(signal?.aborted).toBe(true)
   })
 })

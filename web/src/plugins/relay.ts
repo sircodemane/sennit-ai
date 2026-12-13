@@ -30,11 +30,13 @@ function toCall(raw: unknown): PluginCall | null {
 /**
  * Relays the open plugin's bridge calls to the server. Trust rests on the message's source being the frame's window
  * and carrying this frame's nonce (the frame's origin is opaque, so `event.origin` says nothing). Returns the stop
- * function; after it, messages and late replies are dropped.
+ * function; after it, messages and late replies are dropped, and calls still waiting are aborted (the server then
+ * withdraws any ask they wait on).
  */
 export function startRelay(opts: RelayOptions): () => void {
   const { frame, nonce, pluginId, projectId, source, post } = opts
   let stopped = false
+  const calls = new AbortController()
 
   const reply = (to: Window, message: object) => {
     if (stopped || frame() !== to) return
@@ -51,7 +53,7 @@ export function startRelay(opts: RelayOptions): () => void {
     const id = m.id
     const call = toCall(m.call)
     if (call === null) return reply(win, { id, error: 'unknown call' })
-    post<CallReply>(`/api/plugins/${encodeURIComponent(pluginId)}/call`, { projectId, source, call }).then(
+    post<CallReply>(`/api/plugins/${encodeURIComponent(pluginId)}/call`, { projectId, source, call }, calls.signal).then(
       (r) => reply(win, r.ok ? { id, result: r.result } : { id, error: r.error }),
       (err: unknown) => reply(win, { id, error: errorMessage(err) }),
     )
@@ -61,5 +63,6 @@ export function startRelay(opts: RelayOptions): () => void {
   return () => {
     stopped = true
     window.removeEventListener('message', onMessage)
+    calls.abort()
   }
 }

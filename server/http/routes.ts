@@ -453,14 +453,19 @@ function apiRoutes(app: App): Route[] {
     route('GET /api/plugins/:id/versions', ({ params: [id] }) => app.plugins.versions(plugin(id).id)),
 
     // Any failure of the call itself (a file the project cannot be read, a bad path) is the call's error, never a 500.
-    route('POST /api/plugins/:id/call', async ({ params: [id], body }) => {
+    // A page that goes away before the reply (closed, reloaded, another plugin opened) withdraws the ask it is waiting on.
+    route('POST /api/plugins/:id/call', async ({ params: [id], body, res }) => {
       const p = plugin(id)
       const o = object(body)
       const projectId = text(o, 'projectId')
       const source = oneOf(o, 'source', ['version', 'work'] as const)
       const call = pluginCall(o.call)
+      const gone = new AbortController()
+      res.once('close', () => {
+        if (!res.writableEnded) gone.abort()
+      })
       try {
-        return await app.pluginAbilities.call({ pluginId: p.id, projectId, source, call })
+        return await app.pluginAbilities.call({ pluginId: p.id, projectId, source, call, signal: gone.signal })
       } catch (err) {
         return { ok: false, error: `cannot complete: ${message(err)}` }
       }
