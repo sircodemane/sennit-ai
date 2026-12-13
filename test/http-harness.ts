@@ -13,6 +13,10 @@ import { ProjectStore } from '../server/store/projects.ts'
 import { openStore } from '../server/db/migrations.ts'
 import { loadSettings, saveSettings } from '../server/store/settings.ts'
 import { PickerBusy } from '../server/pick-folder.ts'
+import { PluginAbilities } from '../server/plugins/abilities.ts'
+import { PluginAsks } from '../server/plugins/asks.ts'
+import { PluginStore } from '../server/plugins/store.ts'
+import { readWork, workDir } from '../server/plugins/work.ts'
 import type { PickOutcome } from '../server/pick-folder.ts'
 import { fakeLaunch, tmpHome } from './helpers.ts'
 import { waitFor } from './wait.ts'
@@ -159,7 +163,20 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     async remove(...args: unknown[]) { this.calls.push({ method: 'remove', args }); return this.removeResult },
     gatesChanged(...args: unknown[]) { this.calls.push({ method: 'gatesChanged', args }) },
   }
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: [], pluginAsks: [] }))
+  const pluginStore = new PluginStore(db)
+  const pluginAsks = new PluginAsks((e) => hub.broadcast(e))
+  const pluginAbilities = new PluginAbilities({
+    store: pluginStore,
+    asks: pluginAsks,
+    projectPath: (id) => projects.get(id)?.path,
+    workManifest: async (id) => {
+      const read = await readWork(workDir(home, id))
+      return read.ok ? read.manifest : undefined
+    },
+  })
+  // A stand-in for the watchers: routes tests read `calls`.
+  const pluginWork = { calls: [] as string[], watch(id: string) { this.calls.push(`watch ${id}`) }, unwatch(id: string) { this.calls.push(`unwatch ${id}`) } }
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: pluginStore.list(), pluginAsks: pluginAsks.list() }))
   manager = new SessionManager({
     home,
     db,
@@ -191,6 +208,11 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     inbox,
     hub,
     workflow: workflowStub as unknown as WorkflowRunner,
+    plugins: pluginStore,
+    pluginAbilities,
+    pluginAsks,
+    pluginWork,
+    home: () => home,
     pickFolder: {
       available: async () => picker.availableResult,
       pick: async (start) => {
@@ -255,7 +277,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     await tmp.cleanup()
   }
 
-  return { home, projectDir, projects, inbox, hub, manager, app, workflow: workflowStub, picker, calls, server, base, api, events, close, getSettings: () => settings }
+  return { home, projectDir, projects, inbox, hub, pluginStore, pluginAsks, pluginWork, manager, app, workflow: workflowStub, picker, calls, server, base, api, events, close, getSettings: () => settings }
 }
 
 export type TestServer = Awaited<ReturnType<typeof startTestServer>>

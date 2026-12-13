@@ -3,7 +3,9 @@ import fsp from 'node:fs/promises'
 import type http from 'node:http'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import type { DecisionAnswer, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
+import { ABILITIES } from '../../shared/plugins.ts'
+import type { Ability, PluginCall } from '../../shared/plugins.ts'
+import type { DecisionAnswer, GateAction, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
 import { canonicalPath, samePath } from '../paths.ts'
 import { PickerBusy, PickerUnavailable } from '../pick-folder.ts'
@@ -12,6 +14,10 @@ import { InboxGone } from '../sessions/inbox.ts'
 import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
 import { NotRunning } from '../sessions/manager.ts'
+import type { PluginAbilities } from '../plugins/abilities.ts'
+import type { PluginAsks } from '../plugins/asks.ts'
+import type { PluginStore } from '../plugins/store.ts'
+import { readWork, workDir } from '../plugins/work.ts'
 import type { ProjectStore } from '../store/projects.ts'
 import { parseFeatureAction } from '../workflow/actions.ts'
 import type { WorkflowRunner } from '../workflow/runner.ts'
@@ -24,6 +30,13 @@ export type App = {
   inbox: Inbox
   hub: SseHub
   workflow: WorkflowRunner
+  plugins: PluginStore
+  pluginAbilities: PluginAbilities
+  pluginAsks: PluginAsks
+  /** Starts and stops watching a plugin's work folder for live reload. */
+  pluginWork: { watch(id: string): void; unwatch(id: string): void }
+  /** Where Sennit keeps its files; plugin work folders are under it. */
+  home(): string
   /** Opens the OS folder dialog on this machine, for Add project's Browse…. */
   pickFolder: FolderPicker
   getSettings(): Settings
@@ -180,6 +193,18 @@ function oneOf<T extends string>(o: Fields, key: string, values: readonly T[]): 
   return v as T
 }
 
+const GATE_ACTIONS: readonly GateAction[] = ['allow', 'ask', 'block']
+
+/** The call a plugin's page relays, checked for the fields its op needs. Unknown ops pass through to be refused as not available yet. */
+function pluginCall(raw: unknown): PluginCall {
+  const o = object(raw)
+  const op = text(o, 'op')
+  if (op === 'files.read' || op === 'files.list') return { op, path: text(o, 'path') }
+  if (op === 'data.get') return { op, key: text(o, 'key') }
+  if (op === 'data.set') return { op, key: text(o, 'key'), value: o.value }
+  return o as PluginCall
+}
+
 function decisionAnswer(o: Fields): DecisionAnswer {
   const kind = oneOf(o, 'kind', ['allow', 'deny', 'answers'] as const)
   if (kind === 'allow') {
@@ -293,6 +318,12 @@ function apiRoutes(app: App): Route[] {
     const clones = app.workflow.list().flatMap((f) => (f.projectId === projectId && f.clone ? [{ path: f.clone.sessionCwd, branch: f.clone.branch }] : []))
     return [...(await app.projects.worktrees(projectId)), ...clones]
   }
+  const plugin = (id: string) => {
+    const p = app.plugins.get(id)
+    if (!p) throw new HttpError(404, `Unknown plugin: ${id}`)
+    return p
+  }
+  const broadcastPlugins = () => app.hub.broadcast({ type: 'plugins', plugins: app.plugins.list() })
   const broadcastProjects = () => app.hub.broadcast({ type: 'projects', projects: app.projects.list() })
   const route = (spec: string, run: Route['run']): Route => {
     const [method, p] = spec.split(' ') as [Route['method'], string]
@@ -392,6 +423,97 @@ function apiRoutes(app: App): Route[] {
     route('GET /api/features/:id/unpushed', async ({ params: [id] }) => ({ count: await app.workflow.unpushed(feature(id)) })),
 
     route('GET /api/projects/:id/worktrees', ({ params: [id] }) => projectFolders(project(id).id)),
+
+    route('POST /api/plugins', ({ body }) => {
+      const o = object(body)
+      const name = text(o, 'name').trim()
+      if (name === '' || name.length > 60) throw bad('name must be 1 to 60 characters.')
+      const created = app.plugins.create(name, optionalText(o, 'description') ?? '')
+      broadcastPlugins()
+      return created
+    }),
+
+    route('GET /api/plugins/:id/files', async ({ params: [id], query }) => {
+      const p = plugin(id)
+      const source = query.get('source') ?? 'version'
+      if (source === 'work') {
+        const read = await readWork(workDir(app.home(), p.id))
+        if (!read.ok) return new Reply(409, { error: 'The work folder is not valid.', problems: read.problems })
+        return { manifest: read.manifest, files: read.files, version: null }
+      }
+      if (source !== 'version') throw bad('source must be one of: version, work.')
+      const raw = query.get('version')
+      if (raw !== null && !/^[1-9]d*$/.test(raw)) throw bad('version must be a positive whole number.')
+      const version = raw === null ? p.currentVersion : Number(raw)
+      if (version === null) throw new HttpError(404, 'Nothing saved yet.')
+      if (!app.plugins.versions(p.id).some((v) => v.number === version)) throw new HttpError(404, `No version ${version}.`)
+      return { manifest: app.plugins.manifestOf(p.id, version), files: app.plugins.files(p.id, version), version }
+    }),
+
+    route('GET /api/plugins/:id/versions', ({ params: [id] }) => app.plugins.versions(plugin(id).id)),
+
+    // Any failure of the call itself (a file the project cannot be read, a bad path) is the call's error, never a 500.
+    route('POST /api/plugins/:id/call', async ({ params: [id], body }) => {
+      const p = plugin(id)
+      const o = object(body)
+      const projectId = text(o, 'projectId')
+      const source = oneOf(o, 'source', ['version', 'work'] as const)
+      const call = pluginCall(o.call)
+      try {
+        return await app.pluginAbilities.call({ pluginId: p.id, projectId, source, call })
+      } catch (err) {
+        return { ok: false, error: `cannot complete: ${message(err)}` }
+      }
+    }),
+
+    route('POST /api/plugins/:id/gates', ({ params: [id], body }) => {
+      const o = object(body)
+      const ability: Ability = oneOf(o, 'ability', ABILITIES)
+      const action: GateAction = oneOf(o, 'action', GATE_ACTIONS)
+      app.plugins.setGate(plugin(id).id, ability, action, 'person')
+      broadcastPlugins()
+      return {}
+    }),
+
+    route('POST /api/plugins/:id/rollback', ({ params: [id], body }) => {
+      const p = plugin(id)
+      const version = object(body).version
+      if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw bad('version must be a positive whole number.')
+      if (!app.plugins.versions(p.id).some((v) => v.number === version)) throw new HttpError(404, `No version ${version}.`)
+      app.plugins.setCurrent(p.id, version)
+      broadcastPlugins()
+      return {}
+    }),
+
+    route('POST /api/plugins/:id/seen', ({ params: [id] }) => {
+      app.plugins.markAbilitiesChanged(plugin(id).id, false)
+      broadcastPlugins()
+      return {}
+    }),
+
+    route('POST /api/plugins/:id/release', ({ params: [id] }) => {
+      app.plugins.setWork(plugin(id).id, null)
+      broadcastPlugins()
+      return {}
+    }),
+
+    route('POST /api/plugins/:id/watch', ({ params: [id] }) => {
+      app.pluginWork.watch(plugin(id).id)
+      return {}
+    }),
+
+    route('POST /api/plugins/:id/unwatch', ({ params: [id] }) => {
+      app.pluginWork.unwatch(plugin(id).id)
+      return {}
+    }),
+
+    route('POST /api/plugin-asks/:id/answer', ({ params: [id], body }) => {
+      const o = object(body)
+      const allow = optionalBoolean(o, 'allow')
+      if (allow === undefined) throw bad('allow must be true or false.')
+      app.pluginAsks.answer(id, { allow, always: optionalBoolean(o, 'always') ?? false }) // unknown or answered: InboxGone, 409
+      return {}
+    }),
 
     route('POST /api/sessions', async ({ body }) => {
       const o = object(body)

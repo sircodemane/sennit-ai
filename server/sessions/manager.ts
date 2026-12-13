@@ -52,7 +52,7 @@ export type SessionManagerDeps = {
   /** The launch for a workflow session (called on every start and wake); undefined when its feature is gone. */
   workflowLaunch?(meta: SessionMeta): WorkflowLaunch | undefined
   /** The Sennit tools and extra folders a plain (non-workflow) session launches with. */
-  plainLaunch?(meta: SessionMeta): { tools: ToolHost; addDirs: string[] }
+  plainLaunch?(meta: SessionMeta): { tools: ToolHost; addDirs: string[]; allowedTools?: string[] }
   /** Write into a crashed session's log what a clean exit would have. Default: `repairCrash`. */
   repairCrash?(log: SessionLog): Promise<boolean>
 }
@@ -520,7 +520,7 @@ export class SessionManager {
         thinkingSummaries: this.deps.settings().launch.thinkingSummaries,
         promptSuggestions: this.deps.settings().launch.promptSuggestions,
         ...(wfLaunch ? { briefFile: wfLaunch.briefFile, allowedTools: wfLaunch.allowedTools } : {}),
-        ...(plain ? { addDirs: plain.addDirs } : {}),
+        ...(plain ? { addDirs: plain.addDirs, ...(plain.allowedTools?.length ? { allowedTools: plain.allowedTools } : {}) } : {}),
       }, {
         // Read on every callback, so gate changes apply to running sessions.
         gate: (call) => {

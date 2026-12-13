@@ -23,3 +23,13 @@ describe('built-in workflow gates', () => {
     expect(evaluateGate(call('Skill'), rulesFor([], project, 'planning')).action).toBe('block')
   })
 })
+
+describe('plugin tools in a plain session', () => {
+  it('the default settings do not gate mcp__sennit__ tools', async () => {
+    const { defaultSettings } = await import('../store/settings.ts')
+    const rules = rulesFor(defaultSettings().gates.personal, [], undefined)
+    for (const name of ['create_plugin', 'edit_plugin', 'save_plugin', 'list_plugins']) {
+      expect(evaluateGate(call(`mcp__sennit__${name}`), rules).action).toBe('allow')
+    }
+  })
+})

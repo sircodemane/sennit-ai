@@ -152,7 +152,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
 
   it('launches a plain session with plainLaunch tools and dirs, and a workflow session without them', async () => {
     const host: ToolHost = { tools: () => [], call: async () => ({ ok: true, text: 'ok' }) }
-    const plainLaunch = vi.fn((_meta: SessionMeta) => ({ tools: host, addDirs: ['/p/plugins'] }))
+    const plainLaunch = vi.fn((_meta: SessionMeta) => ({ tools: host, addDirs: ['/p/plugins'], allowedTools: ['mcp__sennit__list_plugins'] }))
     const t = await setup(['turn.json'], {
       plainLaunch,
       workflowLaunch: () => ({ briefFile: '/b/x.md', allowedTools: [], tools: host }),
@@ -160,7 +160,7 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     const plain = await t.manager.create(t.request({ prompt: 'hi' }))
     await t.stateIs(plain.id, 'done_unread')
     const [head] = await t.transcript(0)
-    expect(head.argv).toEqual(expect.arrayContaining(['--add-dir', '/p/plugins']))
+    expect(head.argv).toEqual(expect.arrayContaining(['--add-dir', '/p/plugins', '--allowedTools', 'mcp__sennit__list_plugins']))
     expect(plainLaunch).toHaveBeenCalledWith(expect.objectContaining({ id: plain.id }))
     const init = await waitFor(async () => (await t.transcript(0)).find((f) => f.type === 'control_request' && f.request?.subtype === 'initialize'), 'initialize')
     expect(init.request.sdkMcpServers).toEqual(['sennit'])

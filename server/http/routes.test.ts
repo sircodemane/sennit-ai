@@ -587,3 +587,159 @@ describe('pick-folder', { timeout: 60_000 }, () => {
     expect(s.picker.closes).toBe(0)
   })
 })
+
+describe('plugin routes', { timeout: 60_000 }, () => {
+  const html = (text: string) => ({ path: 'index.html', base64: Buffer.from(text).toString('base64') })
+  const manifest = { name: 'Notes', description: 'd', abilities: ['data' as const] }
+
+  async function makePlugin(s: TestServer): Promise<string> {
+    const res = await s.api('POST', '/api/plugins', { name: 'Notes', description: 'd' })
+    expect(res.status).toBe(200)
+    return (res.body as { id: string }).id
+  }
+  const workPath = (s: TestServer, id: string, ...rest: string[]) => path.join(s.home, 'plugins', id, 'work', ...rest)
+
+  it('creates a plugin, answers its summary and broadcasts the list', async () => {
+    const s = await start()
+    const sse = await s.events()
+    await sse.next(is('snapshot'), 'snapshot')
+    const res = await s.api('POST', '/api/plugins', { name: 'Notes', description: 'd' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ name: 'Notes', description: 'd', currentVersion: null, work: null })
+    const event = await sse.next(is('plugins'), 'plugins event')
+    expect(event.plugins.map((p) => p.id)).toEqual([res.body.id])
+    expect((await s.api('POST', '/api/plugins', { description: 'x' })).status).toBe(400)
+  })
+
+  it('needs the token', async () => {
+    const s = await start()
+    expect((await fetch(`${s.base}/api/plugins`, { method: 'POST', body: '{}' })).status).toBe(401)
+    expect((await fetch(`${s.base}/api/plugins/x/versions`)).status).toBe(401)
+  })
+
+  it('answers 404 for an unknown plugin on every route', async () => {
+    const s = await start()
+    const gets = ['/api/plugins/nope/files', '/api/plugins/nope/versions']
+    for (const r of gets) expect((await s.api('GET', r)).status, r).toBe(404)
+    const posts: Array<[string, unknown]> = [
+      ['/api/plugins/nope/call', { projectId: 'p', source: 'version', call: { op: 'data.get', key: 'k' } }],
+      ['/api/plugins/nope/gates', { ability: 'data', action: 'ask' }],
+      ['/api/plugins/nope/rollback', { version: 1 }],
+      ['/api/plugins/nope/seen', {}],
+      ['/api/plugins/nope/release', {}],
+      ['/api/plugins/nope/watch', {}],
+      ['/api/plugins/nope/unwatch', {}],
+    ]
+    for (const [r, body] of posts) expect((await s.api('POST', r, body)).status, r).toBe(404)
+  })
+
+  it('reads a saved version or the work folder, and lists versions', async () => {
+    const s = await start()
+    const id = await makePlugin(s)
+    expect((await s.api('GET', `/api/plugins/${id}/files`)).status).toBe(404) // nothing saved yet
+    s.pluginStore.saveVersion(id, manifest, [html('one')], 'first')
+    s.pluginStore.saveVersion(id, manifest, [html('two')], 'second')
+
+    const current = await s.api('GET', `/api/plugins/${id}/files?source=version`)
+    expect(current.body).toEqual({ manifest, files: [html('two')], version: 2 })
+    const older = await s.api('GET', `/api/plugins/${id}/files?source=version&version=1`)
+    expect(older.body).toEqual({ manifest, files: [html('one')], version: 1 })
+    expect((await s.api('GET', `/api/plugins/${id}/files?version=9`)).status).toBe(404)
+    expect((await s.api('GET', `/api/plugins/${id}/files?source=elsewhere`)).status).toBe(400)
+
+    const versions = await s.api('GET', `/api/plugins/${id}/versions`)
+    expect((versions.body as Array<{ number: number; note: string }>).map((v) => [v.number, v.note])).toEqual([[2, 'second'], [1, 'first']])
+
+    await fs.mkdir(workPath(s, id), { recursive: true })
+    await fs.writeFile(workPath(s, id, 'index.html'), 'draft')
+    await fs.writeFile(workPath(s, id, 'sennit-plugin.json'), JSON.stringify(manifest))
+    const work = await s.api('GET', `/api/plugins/${id}/files?source=work`)
+    expect(work.status).toBe(200)
+    expect(work.body).toMatchObject({ manifest, version: null })
+    expect(work.body.files.map((f: { path: string }) => f.path)).toEqual(['index.html', 'sennit-plugin.json'])
+
+    await fs.rm(workPath(s, id, 'index.html'))
+    const broken = await s.api('GET', `/api/plugins/${id}/files?source=work`)
+    expect(broken.status).toBe(409)
+    expect(broken.body.problems).toEqual(['index.html is missing'])
+  })
+
+  it('carries out a call, and answers a work folder with problems as an error', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const id = await makePlugin(s)
+    s.pluginStore.saveVersion(id, manifest, [html('x')], 'v1')
+    const call = (c: unknown, source = 'version') => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source, call: c })
+    expect((await call({ op: 'data.set', key: 'k', value: { a: 1 } })).body).toEqual({ ok: true, result: null })
+    expect((await call({ op: 'data.get', key: 'k' })).body).toEqual({ ok: true, result: { a: 1 } })
+    expect((await call({ op: 'files.write', path: 'x' })).body).toEqual({ ok: false, error: 'not available yet' })
+
+    const work = await call({ op: 'data.get', key: 'k' }, 'work') // the folder is empty
+    expect(work.status).toBe(200)
+    expect(work.body).toEqual({ ok: false, error: 'the work folder has no valid sennit-plugin.json' })
+    expect((await call({ op: 'data.get' })).status).toBe(400)
+    expect((await s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'frame', call: {} })).status).toBe(400)
+  })
+
+  it('answers a call that rejects as an error with status 200, never a 500', async () => {
+    const s = await start()
+    const id = await makePlugin(s)
+    s.app.pluginAbilities.call = async () => { throw new Error('EACCES: permission denied') }
+    const res = await s.api('POST', `/api/plugins/${id}/call`, { projectId: 'p', source: 'version', call: { op: 'files.read', path: 'a' } })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ ok: false, error: 'cannot complete: EACCES: permission denied' })
+  })
+
+  it('stores a gate by the person, and clears the seen flag and the holder, each with a plugins broadcast', async () => {
+    const s = await start()
+    const sse = await s.events()
+    const id = await makePlugin(s)
+    s.pluginStore.setWork(id, { holderSessionId: 'sess', baseVersion: null })
+    s.pluginStore.markAbilitiesChanged(id, true)
+    const latest = async (pred: (p: { gates: Record<string, string>; abilitiesChanged: boolean; work: unknown }) => boolean, what: string) =>
+      sse.next((e): e is Of<'plugins'> => e.type === 'plugins' && pred(e.plugins[0] as never), what)
+
+    expect((await s.api('POST', `/api/plugins/${id}/gates`, { ability: 'data', action: 'block' })).status).toBe(200)
+    expect(s.pluginStore.gate(id, 'data')).toBe('block')
+    await latest((p) => p.gates.data === 'block', 'gate broadcast')
+    expect((await s.api('POST', `/api/plugins/${id}/gates`, { ability: 'bogus', action: 'block' })).status).toBe(400)
+    expect((await s.api('POST', `/api/plugins/${id}/gates`, { ability: 'data', action: 'maybe' })).status).toBe(400)
+
+    expect((await s.api('POST', `/api/plugins/${id}/seen`)).status).toBe(200)
+    expect(s.pluginStore.get(id)?.abilitiesChanged).toBe(false)
+    await latest((p) => !p.abilitiesChanged, 'seen broadcast')
+
+    expect((await s.api('POST', `/api/plugins/${id}/release`)).status).toBe(200)
+    expect(s.pluginStore.get(id)?.work).toBeNull()
+    await latest((p) => p.work === null, 'release broadcast')
+  })
+
+  it('rolls back to a saved version, and refuses one that does not exist', async () => {
+    const s = await start()
+    const id = await makePlugin(s)
+    s.pluginStore.saveVersion(id, manifest, [html('one')], 'first')
+    s.pluginStore.saveVersion(id, manifest, [html('two')], 'second')
+    expect((await s.api('POST', `/api/plugins/${id}/rollback`, { version: 1 })).status).toBe(200)
+    expect(s.pluginStore.get(id)?.currentVersion).toBe(1)
+    expect((await s.api('POST', `/api/plugins/${id}/rollback`, { version: 7 })).status).toBe(404)
+    expect((await s.api('POST', `/api/plugins/${id}/rollback`, { version: 'one' })).status).toBe(400)
+  })
+
+  it('answers a plugin ask once, and 409 when it is gone', async () => {
+    const s = await start()
+    const pending = s.pluginAsks.ask({ pluginId: 'p', pluginName: 'Notes', ability: 'files.read', what: 'read a' })
+    const [ask] = s.pluginAsks.list()
+    expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true, always: false })).status).toBe(200)
+    await expect(pending).resolves.toEqual({ allow: true, always: false })
+    expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true })).status).toBe(409)
+    expect((await s.api('POST', '/api/plugin-asks/nope/answer', { allow: 'yes' })).status).toBe(400)
+  })
+
+  it('starts and stops watching the work folder', async () => {
+    const s = await start()
+    const id = await makePlugin(s)
+    expect((await s.api('POST', `/api/plugins/${id}/watch`)).status).toBe(200)
+    expect((await s.api('POST', `/api/plugins/${id}/unwatch`)).status).toBe(200)
+    expect(s.pluginWork.calls).toEqual([`watch ${id}`, `unwatch ${id}`])
+  })
+})
