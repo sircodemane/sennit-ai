@@ -9,7 +9,7 @@ import { waitFor } from '../../test/wait.ts'
 import { killTree } from '../claude/kill-tree.ts'
 import type { KillOnCloseJob } from '../claude/job-object.ts'
 import { canonicalPath } from '../paths.ts'
-import { CommandError, PluginCommands, commandEnv } from './commands.ts'
+import { CommandError, PluginCommands, commandEnv, resolveProgram } from './commands.ts'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 const node = process.execPath
@@ -51,7 +51,87 @@ describe('commandEnv', () => {
   })
 })
 
+describe('resolveProgram', () => {
+  const win = process.platform === 'win32'
+  /** A folder with an empty program file in it (named with .exe on Windows, made executable elsewhere). */
+  const binWith = async (dir: string, file: string) => {
+    await fs.mkdir(dir, { recursive: true })
+    const p = path.join(dir, file)
+    await fs.writeFile(p, '')
+    if (!win) await fs.chmod(p, 0o755)
+    return p
+  }
+  const env = (dirs: string[], extra: Record<string, string> = {}) => ({ PATH: dirs.join(path.delimiter), ...extra })
+
+  it('finds a bare name on PATH and answers its absolute path', async () => {
+    const root = await canonicalPath(await tempDir())
+    const tool = await binWith(path.join(root, 'bin'), win ? 'tool.exe' : 'tool')
+    expect(resolveProgram('tool', env([path.join(root, 'bin')]), path.join(root, 'project'))).toBe(tool)
+  })
+
+  it('takes the first PATH folder that has it', async () => {
+    const root = await canonicalPath(await tempDir())
+    const first = await binWith(path.join(root, 'a'), win ? 'tool.exe' : 'tool')
+    await binWith(path.join(root, 'b'), win ? 'tool.exe' : 'tool')
+    expect(resolveProgram('tool', env([path.join(root, 'a'), path.join(root, 'b')]), path.join(root, 'project'))).toBe(first)
+  })
+
+  it('never looks in empty or relative PATH entries (the current folder)', async () => {
+    const root = await canonicalPath(await tempDir())
+    await binWith(path.join(root, 'bin'), win ? 'tool.exe' : 'tool')
+    // A relative path to the folder that has it; across Windows drives there is none, and only '' and '.' are tried.
+    const relative = path.relative(process.cwd(), path.join(root, 'bin'))
+    const entries = path.isAbsolute(relative) ? ['', '.'] : ['', '.', relative]
+    expect(() => resolveProgram('tool', env(entries), path.join(root, 'project'))).toThrow(
+      new CommandError(`program not found: tool${windowsHint}`),
+    )
+  })
+
+  it('refuses a program that resolves inside the project', async () => {
+    const root = await canonicalPath(await tempDir())
+    const project = path.join(root, 'project')
+    await binWith(path.join(project, 'bin'), win ? 'tool.exe' : 'tool')
+    expect(() => resolveProgram('tool', env([path.join(project, 'bin')]), project)).toThrow(
+      new CommandError('tool resolves inside the project; plugin commands run programs from the system PATH only'),
+    )
+  })
+
+  it('leaves a program named by its path as it is', () => {
+    expect(resolveProgram(node, env([]), process.cwd())).toBe(node)
+  })
+
+  it.runIf(win)('tries each PATHEXT extension in order, and refuses a .cmd or .bat', async () => {
+    const root = await canonicalPath(await tempDir())
+    const bin = path.join(root, 'bin')
+    await binWith(bin, 'tool.cmd')
+    const exe = await binWith(bin, 'tool.exe')
+    const project = path.join(root, 'project')
+    expect(resolveProgram('tool', env([bin], { PATHEXT: '.COM;.EXE;.CMD' }), project)).toBe(exe)
+    expect(() => resolveProgram('tool', env([bin], { PATHEXT: '.CMD;.EXE' }), project)).toThrow(
+      new CommandError(`program not found: tool${windowsHint}`),
+    )
+    expect(resolveProgram('tool.exe', env([bin]), project)).toBe(exe)
+  })
+})
+
 describe('PluginCommands.run', () => {
+  it.runIf(process.platform === 'win32')('never runs a program from the project folder, even when Windows would look there', async () => {
+    const project = await canonicalPath(await tempDir())
+    await fs.copyFile(node, path.join(project, 'node.exe'))
+    const saved = { flag: process.env.NoDefaultCurrentDirectoryInExePath, path: process.env.PATH }
+    delete process.env.NoDefaultCurrentDirectoryInExePath // as in a Sennit started outside Claude Code
+    process.env.PATH = `${path.dirname(node)}${path.delimiter}${saved.path ?? ''}`
+    try {
+      const result = await make().run('p', ['node', '-e', 'console.log(process.execPath)'], project)
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.trim().toLowerCase()).not.toContain(project.toLowerCase())
+    } finally {
+      if (saved.flag === undefined) delete process.env.NoDefaultCurrentDirectoryInExePath
+      else process.env.NoDefaultCurrentDirectoryInExePath = saved.flag
+      process.env.PATH = saved.path
+    }
+  })
+
   it('runs the program with its arguments, without a shell', async () => {
     const result = await make().run('p', [node, fixture('echo.mjs'), 'a b'], process.cwd())
     expect(result).toEqual({ exitCode: 0, stdout: 'a b\n', stderr: '', truncated: false })
@@ -194,7 +274,7 @@ describe('PluginCommands.run', () => {
     it('a stop after the command exited leaves its result alone', async () => {
       const child = fakeChild()
       const { c } = withChild(child)
-      const run = c.run('p', ['prog'], process.cwd())
+      const run = c.run('p', [node], process.cwd())
       child.stdout!.write('done\n')
       child.emit('exit', 0, null) // a leftover still holds the pipe, so no 'close' yet
       const stopped = c.stopFor('p')
@@ -207,7 +287,7 @@ describe('PluginCommands.run', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const child = fakeChild()
       const { c, tree } = withChild(child, { timeoutMs: 1000 })
-      const run = c.run('p', ['prog'], process.cwd())
+      const run = c.run('p', [node], process.cwd())
       child.emit('exit', 0, null)
       await vi.advanceTimersByTimeAsync(1000)
       child.emit('close', 0, null)
@@ -219,7 +299,7 @@ describe('PluginCommands.run', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const child = fakeChild()
       const { c } = withChild(child, { closeGraceMs: 50 })
-      const run = c.run('p', ['prog'], process.cwd())
+      const run = c.run('p', [node], process.cwd())
       child.emit('exit', 7, null)
       await vi.advanceTimersByTimeAsync(50)
       await expect(run).resolves.toMatchObject({ exitCode: 7 })
@@ -230,7 +310,7 @@ describe('PluginCommands.run', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const child = fakeChild()
       const { c, tree } = withChild(child, { closeGraceMs: 50 })
-      const run = c.run('p', ['prog'], process.cwd())
+      const run = c.run('p', [node], process.cwd())
       run.catch(() => {})
       const stopped = c.stopFor('p')
       await vi.advanceTimersByTimeAsync(0)
@@ -243,10 +323,10 @@ describe('PluginCommands.run', () => {
     it('survives a spawn that fails with no stdio (EMFILE)', async () => {
       const child = fakeChild({ pid: undefined, stdio: false })
       const { c } = withChild(child)
-      const run = c.run('p', ['prog'], process.cwd())
+      const run = c.run('p', [node], process.cwd())
       expect(c.running('p')).toBe(1)
       child.emit('error', Object.assign(new Error('spawn prog EMFILE'), { code: 'EMFILE' }))
-      await expect(run).rejects.toThrow(new CommandError('could not start prog: spawn prog EMFILE'))
+      await expect(run).rejects.toThrow(new CommandError(`could not start ${node}: spawn prog EMFILE`))
       expect(c.running('p')).toBe(0)
     })
   })

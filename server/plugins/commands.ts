@@ -1,6 +1,8 @@
 // Runs the commands a plugin's manifest declares: without a shell, in the project folder, under a time limit and in a
 // process tree Sennit can always kill (a Windows kill-on-close job, else killTree on the process or its group).
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { createKillOnCloseJob } from '../claude/job-object.ts'
 import type { KillOnCloseJob } from '../claude/job-object.ts'
@@ -26,6 +28,70 @@ export function commandEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /** A command that could not run or finish; its message goes to the plugin as the call's error. */
 export class CommandError extends Error {}
+
+const SHELL_HINT = '; a .cmd or .bat program cannot run without a shell'
+
+/** An environment value by name, the name compared upper-cased on Windows (where `Path` is PATH). */
+function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (process.platform !== 'win32') return env[name]
+  const key = Object.keys(env).find((k) => k.toUpperCase() === name)
+  return key === undefined ? undefined : env[key]
+}
+
+function isProgramFile(p: string): boolean {
+  try {
+    if (!fs.statSync(p).isFile()) return false
+    if (process.platform !== 'win32') fs.accessSync(p, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync.native(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+/**
+ * The absolute path of the program a bare name runs, found in Sennit itself on `env`'s PATH (and, on Windows, with
+ * each PATHEXT extension) and never in the command's folder: Windows would otherwise look in the project first, where
+ * a plugin can write a program of its own. Empty and relative PATH entries are skipped (they mean the current folder).
+ * A program named by its path is answered as it is. Throws CommandError when nothing is found, when it is a .cmd or
+ * .bat (it cannot run without a shell), or when it is inside the project.
+ */
+export function resolveProgram(program: string, env: NodeJS.ProcessEnv, projectRoot: string): string {
+  const win = process.platform === 'win32'
+  if (program.includes('/') || (win && (program.includes('\\') || program.includes(':')))) return program
+  const notFound = new CommandError(`program not found: ${program}${win ? SHELL_HINT : ''}`)
+  const extensions = win
+    ? [
+        ...(path.extname(program) !== '' ? [''] : []),
+        ...(envValue(env, 'PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((e) => e !== ''),
+      ]
+    : ['']
+  for (const raw of (envValue(env, 'PATH') ?? '').split(path.delimiter)) {
+    const dir = win ? raw.replace(/^"(.*)"$/, '$1') : raw
+    if (dir === '' || !path.isAbsolute(dir)) continue
+    for (const ext of extensions) {
+      const candidate = path.join(dir, program + ext)
+      if (!isProgramFile(candidate)) continue
+      if (win && /\.(cmd|bat)$/i.test(candidate)) throw notFound
+      // Its real path, so a link on PATH that leads into the project is caught and the name is as it is on disk.
+      const real = realOr(candidate)
+      const fold = (s: string) => (win ? s.toLowerCase() : s)
+      const relative = path.relative(fold(realOr(projectRoot)), fold(real))
+      if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+        throw new CommandError(`${program} resolves inside the project; plugin commands run programs from the system PATH only`)
+      }
+      return real
+    }
+  }
+  throw notFound
+}
 
 function startError(program: string, e: unknown): CommandError {
   const code = (e as NodeJS.ErrnoException | null)?.code
@@ -108,6 +174,12 @@ export class PluginCommands {
     if (argv.length === 0) return Promise.reject(new CommandError('no program given'))
     if (this.running(pluginId) >= this.perPlugin) {
       return Promise.reject(new CommandError(`too many commands running (${this.perPlugin} at most)`))
+    }
+    // Found here, on PATH only: Windows would otherwise look in the project folder first, where a plugin can write.
+    try {
+      argv = [resolveProgram(argv[0], process.env, cwd), ...argv.slice(1)]
+    } catch (e) {
+      return Promise.reject(e)
     }
     let set = this.runs.get(pluginId)
     if (!set) this.runs.set(pluginId, (set = new Set()))
