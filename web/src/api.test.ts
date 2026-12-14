@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, connectEvents, get, initToken, post, setToken } from './api.ts'
+import { ApiError, connectEvents, get, PAGE_ID, initToken, post, setToken } from './api.ts'
 import type { ServerEvent } from '../../shared/types.ts'
 
 describe('initToken', () => {
@@ -40,6 +40,18 @@ describe('get and post', () => {
     expect(init.method).toBe('POST')
     expect(init.body).toBe('{}')
     expect(init.headers).toMatchObject({ 'x-sennit-token': 'tok', 'content-type': 'application/json' })
+  })
+
+  it('sends the page id on every request', async () => {
+    expect(PAGE_ID).toMatch(/^[A-Za-z0-9-]{8,64}$/)
+    setToken('tok')
+    const fetchMock = vi.fn(async () => jsonResponse(200, {}))
+    vi.stubGlobal('fetch', fetchMock)
+    await get('/api/x')
+    await post('/api/y')
+    for (const [, init] of fetchMock.mock.calls as unknown as [string, RequestInit][]) {
+      expect(init.headers).toMatchObject({ 'x-sennit-page': PAGE_ID })
+    }
   })
 
   it('throws ApiError with the server message', async () => {
@@ -101,6 +113,16 @@ describe('connectEvents', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('sends the page id header', async () => {
+    const s = stream()
+    const fetchMock = vi.fn(async () => s.response)
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = connectEvents(() => {}, () => {})
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>)['x-sennit-page']).toBe(PAGE_ID)
+    stop()
   })
 
   it('uses fetch with the token header, parses chunks split anywhere, skips comments and retry', async () => {

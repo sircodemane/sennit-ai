@@ -129,3 +129,41 @@ describe('buildFrameDoc', () => {
     expect(() => revoke()).not.toThrow()
   })
 })
+
+describe('the bridge in the frame', () => {
+  type Posted = { call: Record<string, unknown> }
+  function bridge() {
+    const { srcdoc } = buildFrameDoc(files, {}, context, 'n-1')
+    const script = parse(srcdoc).querySelectorAll('script')[0].textContent ?? ''
+    const posted: Posted[] = []
+    const fakeWindow: Record<string, unknown> = { addEventListener: () => {} }
+    const parentWin = { postMessage: (m: Posted) => void posted.push(m) }
+    new Function('window', 'parent', script)(fakeWindow, parentWin)
+    return { sennit: fakeWindow.sennit as { files: Record<string, (...a: unknown[]) => Promise<unknown>>; run: (n: string) => Promise<unknown> }, posted }
+  }
+
+  it('sends a text write as is, and bytes as base64 in chunks', () => {
+    const { sennit, posted } = bridge()
+    void sennit.files.write('a.txt', 'hi')
+    expect(posted[0].call).toEqual({ op: 'files.write', path: 'a.txt', content: 'hi' })
+    const bytes = new Uint8Array(70_000).map((_, i) => i % 251)
+    void sennit.files.write('b.bin', bytes)
+    void sennit.files.write('c.bin', bytes.buffer)
+    const expected = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
+    expect(posted[1].call).toEqual({ op: 'files.write', path: 'b.bin', content: { base64: expected } })
+    expect(posted[2].call).toEqual({ op: 'files.write', path: 'c.bin', content: { base64: expected } })
+  })
+
+  it('rejects content that is not text or bytes without posting', async () => {
+    const { sennit, posted } = bridge()
+    await expect(sennit.files.write('a', 5)).rejects.toThrow(TypeError)
+    expect(posted).toHaveLength(0)
+  })
+
+  it('sends remove and run', () => {
+    const { sennit, posted } = bridge()
+    void sennit.files.remove('a.txt')
+    void sennit.run('build')
+    expect(posted.map((p) => p.call)).toEqual([{ op: 'files.remove', path: 'a.txt' }, { op: 'run', command: 'build' }])
+  })
+})

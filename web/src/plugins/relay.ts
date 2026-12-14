@@ -21,6 +21,16 @@ function toCall(raw: unknown): PluginCall | null {
   if (typeof raw !== 'object' || raw === null) return null
   const o = raw as Record<string, unknown>
   if ((o.op === 'files.read' || o.op === 'files.list') && isText(o.path)) return { op: o.op, path: o.path }
+  if (o.op === 'files.remove' && isText(o.path)) return { op: 'files.remove', path: o.path }
+  if (o.op === 'run' && isText(o.command)) return { op: 'run', command: o.command }
+  if (o.op === 'files.write' && isText(o.path)) {
+    const c = o.content
+    if (isText(c)) return { op: 'files.write', path: o.path, content: c }
+    if (typeof c === 'object' && c !== null && isText((c as Record<string, unknown>).base64)) {
+      return { op: 'files.write', path: o.path, content: { base64: (c as { base64: string }).base64 } }
+    }
+    return null
+  }
   if (o.op === 'data.get' && isText(o.key)) return { op: 'data.get', key: o.key }
   // JSON drops an undefined value, which the server would refuse: save it as null.
   if (o.op === 'data.set' && isText(o.key) && 'value' in o) return { op: 'data.set', key: o.key, value: o.value === undefined ? null : o.value }

@@ -5,6 +5,11 @@ const TOKEN_HEADER = 'x-sennit-token'
 const BASE_DELAY_MS = 1000
 const MAX_DELAY_MS = 10_000
 
+const PAGE_HEADER = 'x-sennit-page'
+
+/** This page load's id: the server counts its event streams and tracks its open plugin by it. */
+export const PAGE_ID: string = crypto.randomUUID()
+
 let token: string | null = null
 
 export function setToken(value: string | null): void {
@@ -44,7 +49,7 @@ export class ApiError extends Error {
 export const UNREACHABLE = "Couldn't reach Sennit. Check that it's still running."
 
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const headers: Record<string, string> = { [TOKEN_HEADER]: token ?? '' }
+  const headers: Record<string, string> = { [TOKEN_HEADER]: token ?? '', [PAGE_HEADER]: PAGE_ID }
   const init: RequestInit = signal === undefined ? { method, headers } : { method, headers, signal }
   if (method === 'POST') {
     headers['content-type'] = 'application/json'
@@ -116,7 +121,7 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onStatus: (s: C
 
   async function run(): Promise<void> {
     try {
-      const res = await fetch('/api/events', { headers: { [TOKEN_HEADER]: token ?? '' }, signal: abort.signal })
+      const res = await fetch('/api/events', { headers: { [TOKEN_HEADER]: token ?? '', [PAGE_HEADER]: PAGE_ID }, signal: abort.signal })
       if (stopped) return
       if (res.status === 401) {
         void res.body?.cancel()
