@@ -18,7 +18,7 @@ const state = (over: Partial<State> = {}): State => ({ ...initialState, ...over 
 
 describe('applyServerEvent', () => {
   it('snapshot replaces data, clears events, keeps an existing selection and the view', () => {
-    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [] }
+    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [], drafts: {} }
     const s = state({ selectedSessionId: 's1', view: 'settings', events: { s1: [envelope(1)] }, sessions: { old: session('old') } })
     const patch = applyServerEvent(s, { type: 'snapshot', snapshot })
     expect(Object.keys(patch.sessions ?? {})).toEqual(['s1'])
@@ -33,7 +33,7 @@ describe('applyServerEvent', () => {
   })
 
   it('snapshot drops a selection whose session is gone', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [], drafts: {} }
     expect(applyServerEvent(state({ selectedSessionId: 'gone' }), { type: 'snapshot', snapshot }).selectedSessionId).toBeNull()
   })
 
@@ -93,7 +93,7 @@ describe('applyServerEvent', () => {
   })
 
   it('loads features from the snapshot and keeps a selected feature that still exists', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView(), featureView({ id: 'f2' })], plugins: [], pluginAsks: [] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView(), featureView({ id: 'f2' })], plugins: [], pluginAsks: [], drafts: {} }
     const pane = { kind: 'spec' } as const
     const s = state({ selectedFeatureId: 'f1', featurePane: pane })
     const next = { ...s, ...applyServerEvent(s, { type: 'snapshot', snapshot }) }
@@ -103,7 +103,7 @@ describe('applyServerEvent', () => {
   })
 
   it('drops the selection when the snapshot no longer has the feature', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })], plugins: [], pluginAsks: [] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })], plugins: [], pluginAsks: [], drafts: {} }
     const s = state({ sessions: { a: session('a') }, selectedFeatureId: 'f1', selectedSessionId: 'a', featurePane: { kind: 'plan' } })
     const patch = applyServerEvent(s, { type: 'snapshot', snapshot: { ...snapshot, sessions: [session('a')] } })
     expect(patch.selectedFeatureId).toBeNull()
@@ -149,7 +149,7 @@ const pluginAsk = (id: string): PluginAsk => ({ id, pluginId: 'a', pluginName: '
 
 describe('applyServerEvent plugins', () => {
   it('snapshot fills plugins and asks, and closes an open plugin that is gone', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [pluginAsk('k1')] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [pluginAsk('k1')], drafts: {} }
     const open = { pluginId: 'a', projectId: 'p1', besideSessionId: null }
     const kept = applyServerEvent(state({ openPlugin: open }), { type: 'snapshot', snapshot })
     expect(Object.keys(kept.plugins ?? {})).toEqual(['a'])
@@ -171,7 +171,7 @@ describe('applyServerEvent plugins', () => {
     const s = state({ plugins, sessions: { s1: session('s1') }, openPlugin: open })
     expect(applyServerEvent(s, { type: 'session.removed', sessionId: 's1' }).openPlugin).toEqual({ ...open, besideSessionId: null })
     expect(applyServerEvent(s, { type: 'session.removed', sessionId: 'other' }).openPlugin).toEqual(open)
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [], drafts: {} }
     expect(applyServerEvent(s, { type: 'snapshot', snapshot }).openPlugin).toEqual({ ...open, besideSessionId: null })
   })
 
