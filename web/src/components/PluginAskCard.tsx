@@ -35,9 +35,10 @@ export function PluginAskCard({ ask, onOpen }: { ask: PluginAsk; onOpen?: () => 
         {' wants to '}
         {ask.what}
       </div>
+      {ask.detail !== null && <div className={styles.note}>{ask.detail}</div>}
       <div className={styles.btns}>
         <Button variant="primary" disabled={busy} onClick={() => void answer(true, false)}>Allow once</Button>
-        <Button disabled={busy} onClick={() => void answer(true, true)}>Always allow</Button>
+        {ask.allowAlways && <Button disabled={busy} onClick={() => void answer(true, true)}>Always allow</Button>}
         <Button disabled={busy} onClick={() => void answer(false, false)}>Deny</Button>
       </div>
       {error !== null && <div className={styles.error} role="alert">{error}</div>}
