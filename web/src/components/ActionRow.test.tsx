@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActionItem } from '../timeline.ts'
 import { ActionRow } from './ActionRow.tsx'
 
@@ -39,5 +39,29 @@ describe('ActionRow verdict', () => {
     const row = screen.getByRole('button')
     expect(row.textContent).toContain('failed')
     expect(row.textContent).not.toMatch(/Allowed|Denied/)
+  })
+})
+
+describe('ActionRow copy', () => {
+  it('copies the whole result even while only its first lines are shown', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    try {
+      const content = Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join('\n')
+      render(<ActionRow item={call({ result: { ok: true, content } })} />)
+      fireEvent.click(screen.getByRole('button', { name: /Bash/ }))
+      expect(screen.getByText('Show all 250 lines')).toBeTruthy()
+      const [inputCopy, resultCopy] = screen.getAllByRole('button', { name: 'Copy' })
+      await act(async () => {
+        fireEvent.click(resultCopy!)
+      })
+      expect(writeText).toHaveBeenLastCalledWith(content)
+      await act(async () => {
+        fireEvent.click(inputCopy!)
+      })
+      expect(writeText).toHaveBeenLastCalledWith(JSON.stringify({ command: 'git push' }, null, 2))
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+    }
   })
 })

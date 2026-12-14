@@ -1,0 +1,39 @@
+/* A code box's Copy button: top-right, quiet until the box is hovered or something in it has focus. */
+.box {
+  position: relative;
+}
+.copy {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  padding: 2px var(--space-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.box:hover .copy,
+.box:focus-within .copy,
+.copy[data-state='copied'],
+.copy[data-state='failed'] {
+  opacity: 1;
+}
+.copy:hover {
+  color: var(--text);
+}
+.copy[data-state='failed'] {
+  color: var(--need);
+}
+/* No hover on touch screens: always show it. */
+@media (hover: none) {
+  .copy {
+    opacity: 1;
+  }
+}

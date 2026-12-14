@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { actionSummary } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { Button } from '../ui/Button.tsx'
+import { CodeBox } from '../ui/CodeBox.tsx'
 import styles from './ActionRow.module.css'
 import verdictStyles from './ClosedDecision.module.css'
 import { ALLOWED, DENIED } from './ClosedDecision.tsx'
@@ -34,14 +35,16 @@ export function actionResultLabel(item: ActionItem): string | undefined {
   return undefined
 }
 
-/** Plain preformatted text in a code block, cut to the first lines until "Show all". */
+/** Plain preformatted text in a code block, cut to the first lines until "Show all". Copy always takes all of it. */
 function CappedText({ text }: { text: string }) {
   const [all, setAll] = useState(false)
   const lines = text.split('\n')
   const cut = !all && lines.length > RESULT_LINES
   return (
     <>
-      <pre className={styles.code}>{cut ? lines.slice(0, RESULT_LINES).join('\n') : text}</pre>
+      <CodeBox text={text}>
+        <pre className={styles.code}>{cut ? lines.slice(0, RESULT_LINES).join('\n') : text}</pre>
+      </CodeBox>
       {cut && (
         <Button onClick={() => setAll(true)}>
           Show all {lines.length} lines
