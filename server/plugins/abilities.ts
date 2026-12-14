@@ -30,7 +30,8 @@ const KNOWN_OPS: readonly string[] = [
 ];
 const GIT_REFUSAL = 'Sennit never lets a plugin change anything inside .git';
 // Opens for writing without following a link in the final part where the system can (not Windows: checked by lstat).
-const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+// Not truncating: the open file's link count is checked first.
+const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 
 export type AbilityRequest = {
   pluginId: string;
@@ -97,7 +98,8 @@ export class PluginAbilities {
         if (bytes.length > WRITE_MAX_BYTES) throw new Refusal('file too large (512 KB at most)');
       }
       // And what is wrong by the disk as it stands (a link, a short name of .git); checked again when carried out.
-      await this.changeable(projectRoot, call.path);
+      const { stat } = await this.changeable(projectRoot, call.path);
+      if (call.op === 'files.write' && stat !== undefined) refuseOtherLinks(call.path, stat);
     }
 
     const manifest = await this.manifestFor(req);
@@ -190,7 +192,14 @@ export class PluginAbilities {
         await this.fileOp(call.path, () => fs.mkdir(dir, { recursive: true }));
         // The folders now exist: check their real path once more before the file goes in.
         const file = path.join(await this.changeableFolder(projectRoot, dir), path.basename(real));
-        await this.fileOp(call.path, () => fs.writeFile(file, bytes ?? Buffer.alloc(0), { flag: WRITE_FLAGS }));
+        const handle = await this.fileOp(call.path, () => fs.open(file, WRITE_FLAGS));
+        try {
+          refuseOtherLinks(call.path, await handle.stat());
+          await handle.truncate(0);
+          await handle.writeFile(bytes ?? Buffer.alloc(0));
+        } finally {
+          await handle.close();
+        }
         return null;
       }
       case 'files.remove': {
@@ -318,6 +327,14 @@ export class PluginAbilities {
     if (escapes(root, real)) throw new Refusal('outside the project');
     return real;
   }
+}
+
+/**
+ * A file with more than one hard link is the same file under other names, perhaps outside the project (pnpm links
+ * node_modules to its store this way): a write would change them all. Deleting this one name is harmless.
+ */
+function refuseOtherLinks(requested: string, stat: Stats): void {
+  if (!stat.isDirectory() && stat.nlink > 1) throw new Refusal(`${requested} has other links; plugins cannot write through links`);
 }
 
 /** Whether `p` lies outside `root`, by their text alone (case-folded on Windows). */

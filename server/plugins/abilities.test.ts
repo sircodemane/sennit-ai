@@ -417,6 +417,31 @@ describe('PluginAbilities', () => {
       return Promise.race([call, asked]);
     };
 
+    // A hard link (pnpm links node_modules to its store this way) is the same file under another name, maybe outside.
+    it('refuses writing a file with other hard links, before asking; deleting one only removes this name', async () => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(project, 'shared.txt'));
+      const refusal = { ok: false, error: 'shared.txt has other links; plugins cannot write through links' };
+      expect(await write('shared.txt', 'changed')).toEqual(refusal); // at allow
+      store.setGate(id, 'files.write', 'ask', 'person');
+      expect(await unasked(write('shared.txt', 'changed'))).toEqual(refusal);
+      expect(asks.list()).toEqual([]);
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret');
+      store.setGate(id, 'files.write', 'allow', 'person');
+      expect(await remove('shared.txt')).toEqual({ ok: true, result: null });
+      expect(fs.existsSync(path.join(project, 'shared.txt'))).toBe(false);
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret');
+    });
+
+    it('refuses writing a file that gained another hard link while the ask waited', async () => {
+      store.setGate(id, 'files.write', 'ask', 'person');
+      const p = write('late.txt', 'changed');
+      await opened;
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(project, 'late.txt'));
+      asks.answer(asks.list()[0].id, { allow: true, always: false });
+      expect(await p).toEqual({ ok: false, error: 'late.txt has other links; plugins cannot write through links' });
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret');
+    });
+
     // A Windows volume with 8.3 names gives .git a short name such as GIT~1; a worktree's or submodule's .git is a file.
     it('refuses a short name of a .git file, before asking', async (ctx) => {
       fs.rmSync(path.join(project, '.git'), { recursive: true });
