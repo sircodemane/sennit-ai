@@ -5,6 +5,7 @@ import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { closeAgentPanel, isAgentPanelOpen, openAgentPanel } from '../agentPanel.ts'
 import { useSennit } from '../store.ts'
 import { clearedIds, listBackgroundTasks } from '../backgroundTasks.ts'
+import { useDraftCadence } from '../draftCadence.ts'
 import { listSubagents, pickAgent, shownAgents, topAgentFor } from '../subagents.ts'
 import { buildTimeline, draftItem, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
@@ -135,8 +136,9 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
     const split = splitUpNext(buildTimeline(events))
     return { ...split, timeline: foldRuns(split.timeline) }
   }, [events])
-  // The reply being written goes last, apart from the timeline above: a draft update never rebuilds it.
-  const draft = useSennit((s) => (s.selectedSessionId ? s.drafts[s.selectedSessionId] : undefined))
+  // The reply being written goes last, apart from the timeline above: a draft update never rebuilds it. A long draft
+  // renders slowly, so its text is updated at a cadence that leaves the page time for everything else.
+  const draft = useDraftCadence(useSennit((s) => (s.selectedSessionId ? s.drafts[s.selectedSessionId] : undefined)))
   const rows = useMemo(() => (draft ? [...items, draftItem(items, draft)] : items), [items, draft])
 
   const mode = usePanelMode()
