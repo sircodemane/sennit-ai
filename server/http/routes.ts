@@ -16,6 +16,7 @@ import type { SessionManager } from '../sessions/manager.ts'
 import { NotRunning } from '../sessions/manager.ts'
 import type { PluginAbilities } from '../plugins/abilities.ts'
 import type { PluginAsks } from '../plugins/asks.ts'
+import type { OpenPlugin, OpenPlugins } from '../plugins/pages.ts'
 import type { PluginStore } from '../plugins/store.ts'
 import { readWork, workDir } from '../plugins/work.ts'
 import type { ProjectStore } from '../store/projects.ts'
@@ -33,6 +34,8 @@ export type App = {
   plugins: PluginStore
   pluginAbilities: PluginAbilities
   pluginAsks: PluginAsks
+  /** Which plugin each page has open: a plugin call is accepted only from a page that has that plugin open. */
+  openPlugins: OpenPlugins
   /** Starts and stops watching a plugin's work folder for live reload. */
   pluginWork: { watch(id: string): void; unwatch(id: string): void }
   /** Where Sennit keeps its files; plugin work folders are under it. */
@@ -197,6 +200,14 @@ function oneOf<T extends string>(o: Fields, key: string, values: readonly T[]): 
   return v as T
 }
 
+const PAGE_ID = /^[A-Za-z0-9-]{8,64}$/
+
+/** The page id a request names in its x-sennit-page header, when it is well formed. */
+export function pageIdOf(req: http.IncomingMessage): string | undefined {
+  const v = req.headers['x-sennit-page']
+  return typeof v === 'string' && PAGE_ID.test(v) ? v : undefined
+}
+
 const GATE_ACTIONS: readonly GateAction[] = ['allow', 'ask', 'block']
 
 /** The call a plugin's page relays, checked for the fields its op needs. Unknown ops pass through to be refused as not available yet. */
@@ -335,9 +346,9 @@ function apiRoutes(app: App): Route[] {
   }
 
   return [
-    route('GET /api/events', ({ res }) => {
+    route('GET /api/events', ({ req, res }) => {
       res.setHeader('x-content-type-options', 'nosniff')
-      app.hub.attach(res)
+      app.hub.attach(res, pageIdOf(req))
       return HANDLED
     }),
 
@@ -458,12 +469,15 @@ function apiRoutes(app: App): Route[] {
 
     // Any failure of the call itself (a file the project cannot be read, a bad path) is the call's error, never a 500.
     // A page that goes away before the reply (closed, reloaded, another plugin opened) withdraws the ask it is waiting on.
-    route('POST /api/plugins/:id/call', async ({ params: [id], body, res }) => {
+    route('POST /api/plugins/:id/call', async ({ req, params: [id], body, res }) => {
       const p = plugin(id)
       const o = object(body)
       const projectId = text(o, 'projectId')
       const source = oneOf(o, 'source', ['version', 'work'] as const)
       const call = pluginCall(o.call)
+      const pageId = pageIdOf(req)
+      const open = pageId === undefined ? undefined : app.openPlugins.openIn(pageId)
+      if (!open || open.pluginId !== p.id || open.projectId !== projectId) return { ok: false, error: 'the plugin is not open in this page' }
       const gone = new AbortController()
       res.once('close', () => {
         if (!res.writableEnded) gone.abort()
@@ -473,6 +487,22 @@ function apiRoutes(app: App): Route[] {
       } catch (err) {
         return { ok: false, error: `cannot complete: ${message(err)}` }
       }
+    }),
+
+    // A page says which plugin it has open (or none). Only a page with a live event stream can; its drop forgets it.
+    route('POST /api/page/plugin', ({ req, body }) => {
+      const pageId = pageIdOf(req)
+      if (pageId === undefined) throw bad('x-sennit-page must be 8 to 64 letters, digits or hyphens.')
+      if (!app.hub.hasPage(pageId)) throw new HttpError(409, 'This page has no live connection.')
+      const raw = object(body).open
+      let open: OpenPlugin | null = null
+      if (raw !== null) {
+        const o = object(raw)
+        const besideSessionId = o.besideSessionId === null || o.besideSessionId === undefined ? null : text(o, 'besideSessionId')
+        open = { pluginId: plugin(text(o, 'pluginId')).id, projectId: project(text(o, 'projectId')).id, besideSessionId }
+      }
+      app.openPlugins.set(pageId, open)
+      return {}
     }),
 
     route('POST /api/plugins/:id/gates', ({ params: [id], body }) => {

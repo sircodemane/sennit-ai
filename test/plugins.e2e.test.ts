@@ -97,8 +97,24 @@ describe('end to end: a plugin', () => {
     expect(text['index.html']).toBe('<!doctype html><h1>Hello</h1>')
 
     // files.read is at its default, allow: a project file is read, a path out of the project is refused.
-    const call = (filePath: string) =>
-      api('POST', `/api/plugins/${plugin.id}/call`, { projectId: project.id, source: 'version', call: { op: 'files.read', path: filePath } })
+    // The page announces the plugin on its own event stream before calling.
+    const page = 'e2e-page-0001'
+    const pageStream = await SseReader.open(base, { token: TOKEN, page })
+    cleanups.push(async () => pageStream.reader.close())
+    const announced = await fetch(`${base}/api/page/plugin`, {
+      method: 'POST',
+      headers: { 'x-sennit-token': TOKEN, 'x-sennit-page': page, 'content-type': 'application/json' },
+      body: JSON.stringify({ open: { pluginId: plugin.id, projectId: project.id, besideSessionId: null } }),
+    })
+    expect(announced.status).toBe(200)
+    const call = async (filePath: string) => {
+      const res = await fetch(`${base}/api/plugins/${plugin.id}/call`, {
+        method: 'POST',
+        headers: { 'x-sennit-token': TOKEN, 'x-sennit-page': page, 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId: project.id, source: 'version', call: { op: 'files.read', path: filePath } }),
+      })
+      return res.json()
+    }
     expect(await call('README.md')).toEqual({ ok: true, result: 'project\n' })
     expect(await call('../outside.txt')).toEqual({ ok: false, error: 'outside the project' })
   }, 30_000)

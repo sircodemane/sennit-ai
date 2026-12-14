@@ -15,6 +15,7 @@ import { loadSettings, saveSettings } from '../server/store/settings.ts'
 import { PickerBusy } from '../server/pick-folder.ts'
 import { PluginAbilities } from '../server/plugins/abilities.ts'
 import { PluginAsks } from '../server/plugins/asks.ts'
+import { OpenPlugins } from '../server/plugins/pages.ts'
 import { PluginStore } from '../server/plugins/store.ts'
 import { readWork, workDir } from '../server/plugins/work.ts'
 import type { PickOutcome } from '../server/pick-folder.ts'
@@ -36,10 +37,10 @@ export class SseReader {
   /** Aborted, with why as an Error, once nothing more can be waited for. */
   private readonly failed = new AbortController()
 
-  static async open(base: string, init: { token?: string; query?: string } = {}): Promise<{ status: number; reader: SseReader }> {
+  static async open(base: string, init: { token?: string; query?: string; page?: string } = {}): Promise<{ status: number; reader: SseReader }> {
     const r = new SseReader()
     const res = await fetch(`${base}/api/events${init.query ?? ''}`, {
-      headers: init.token === undefined ? {} : { 'x-sennit-token': init.token },
+      headers: { ...(init.token === undefined ? {} : { 'x-sennit-token': init.token }), ...(init.page === undefined ? {} : { 'x-sennit-page': init.page }) },
       signal: r.abort.signal,
     })
     if (res.status === 200 && res.body) void r.pump(res.body)
@@ -176,8 +177,9 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     onPluginsChanged: () => hub.broadcast({ type: 'plugins', plugins: pluginStore.list() }),
   })
   // A stand-in for the watchers: routes tests read `calls`.
+  const openPlugins = new OpenPlugins({ onLastClosed: () => {} })
   const pluginWork = { calls: [] as string[], watch(id: string) { this.calls.push(`watch ${id}`) }, unwatch(id: string) { this.calls.push(`unwatch ${id}`) } }
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: pluginStore.list(), pluginAsks: pluginAsks.list() }))
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: pluginStore.list(), pluginAsks: pluginAsks.list() }), undefined, (pageId) => openPlugins.dropPage(pageId))
   manager = new SessionManager({
     home,
     db,
@@ -212,6 +214,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     plugins: pluginStore,
     pluginAbilities,
     pluginAsks,
+    openPlugins,
     pluginWork,
     home: () => home,
     pickFolder: {
@@ -259,11 +262,22 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     return { status: res.status, headers: res.headers, body: parsed }
   }
 
-  async function events(): Promise<SseReader> {
-    const { status, reader } = await SseReader.open(base, { token: TOKEN })
+  async function events(page?: string): Promise<SseReader> {
+    const { status, reader } = await SseReader.open(base, { token: TOKEN, ...(page === undefined ? {} : { page }) })
     if (status !== 200) throw new Error(`GET /api/events answered ${status}`)
     readers.push(reader)
     return reader
+  }
+
+  let pages = 0
+  /** A page with a live event stream that has announced the plugin: the state a plugin's frame is in when it calls. */
+  async function openPage(pluginId: string, projectId: string): Promise<{ page: string; headers: Record<string, string>; reader: SseReader }> {
+    const page = `test-page-${++pages}-${Math.random().toString(36).slice(2, 10)}`
+    const reader = await events(page)
+    const headers = { 'x-sennit-page': page }
+    const res = await api('POST', '/api/page/plugin', { open: { pluginId, projectId, besideSessionId: null } }, headers)
+    if (res.status !== 200) throw new Error(`POST /api/page/plugin answered ${res.status}`)
+    return { page, headers, reader }
   }
 
   let closed = false
@@ -278,7 +292,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
     await tmp.cleanup()
   }
 
-  return { home, projectDir, projects, inbox, hub, pluginStore, pluginAsks, pluginWork, manager, app, workflow: workflowStub, picker, calls, server, base, api, events, close, getSettings: () => settings }
+  return { home, projectDir, projects, inbox, hub, pluginStore, pluginAsks, pluginWork, manager, app, workflow: workflowStub, picker, calls, server, base, api, events, openPage, close, getSettings: () => settings }
 }
 
 export type TestServer = Awaited<ReturnType<typeof startTestServer>>

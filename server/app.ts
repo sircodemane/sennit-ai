@@ -18,6 +18,7 @@ import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { PluginAbilities } from './plugins/abilities.ts'
+import { OpenPlugins } from './plugins/pages.ts'
 import { PluginAsks } from './plugins/asks.ts'
 import { PluginStore } from './plugins/store.ts'
 import { pluginTools } from './plugins/tools.ts'
@@ -121,6 +122,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
   })
 
+  // Task 5 wires onLastClosed to stop the plugin's commands.
+  const openPlugins = new OpenPlugins({ onLastClosed: () => {} })
   const hub = new SseHub(() => ({
     projects: loaded(projects, 'Projects are').list(),
     sessions: loaded(manager, 'Sessions are').list(),
@@ -131,7 +134,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     features: runner?.list() ?? [],
     plugins: pluginStore?.list() ?? [],
     pluginAsks: pluginAsks.list(),
-  }))
+  }), undefined, (pageId) => openPlugins.dropPage(pageId))
   const pluginAsks = new PluginAsks((e) => hub.broadcast(e))
   const pluginWork = pluginWatchers({ home: () => home, broadcast: (e) => hub.broadcast(e) })
 
@@ -226,6 +229,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       return loaded(pluginAbilities, 'Plugins are')
     },
     pluginAsks,
+    openPlugins,
     pluginWork,
     home: () => home,
     pickFolder,

@@ -671,7 +671,8 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     const id = await makePlugin(s)
     s.pluginStore.saveVersion(id, manifest, [html('x')], 'v1')
     s.pluginStore.setGate(id, 'data', 'allow', 'default') // as save_plugin stores it; a missing row would ask
-    const call = (c: unknown, source = 'version') => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source, call: c })
+    const { headers } = await s.openPage(id, project.id)
+    const call = (c: unknown, source = 'version') => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source, call: c }, headers)
     expect((await call({ op: 'data.set', key: 'k', value: { a: 1 } })).body).toEqual({ ok: true, result: null })
     expect((await call({ op: 'data.get', key: 'k' })).body).toEqual({ ok: true, result: { a: 1 } })
     expect((await call({ op: 'files.write', path: 'x' })).body).toEqual({ ok: false, error: 'not available yet' })
@@ -680,14 +681,16 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     expect(work.status).toBe(200)
     expect(work.body).toEqual({ ok: false, error: 'the work folder has no valid sennit-plugin.json' })
     expect((await call({ op: 'data.get' })).status).toBe(400)
-    expect((await s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'frame', call: {} })).status).toBe(400)
+    expect((await s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'frame', call: {} }, headers)).status).toBe(400)
   })
 
   it('answers a call that rejects as an error with status 200, never a 500', async () => {
     const s = await start()
+    const project = await addProject(s)
     const id = await makePlugin(s)
+    const { headers } = await s.openPage(id, project.id)
     s.app.pluginAbilities.call = async () => { throw new Error('EACCES: permission denied') }
-    const res = await s.api('POST', `/api/plugins/${id}/call`, { projectId: 'p', source: 'version', call: { op: 'files.read', path: 'a' } })
+    const res = await s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'version', call: { op: 'files.read', path: 'a' } }, headers)
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ ok: false, error: 'cannot complete: EACCES: permission denied' })
   })
@@ -741,15 +744,15 @@ describe('plugin routes', { timeout: 60_000 }, () => {
 
   it('withdraws the ask of a call whose request the page abandons', async () => {
     const s = await start()
-    const sse = await s.events()
     const project = await addProject(s)
     const id = await makePlugin(s)
+    const { page, reader: sse } = await s.openPage(id, project.id)
     s.pluginStore.saveVersion(id, manifest, [html('x')], 'v1')
     s.pluginStore.setGate(id, 'data', 'ask', 'person')
     const abort = new AbortController()
     const call = fetch(`${s.base}/api/plugins/${id}/call`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-sennit-token': TOKEN },
+      headers: { 'content-type': 'application/json', 'x-sennit-token': TOKEN, 'x-sennit-page': page },
       body: JSON.stringify({ projectId: project.id, source: 'version', call: { op: 'data.get', key: 'k' } }),
       signal: abort.signal,
     }).catch(() => 'aborted')
@@ -760,6 +763,60 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     expect(s.pluginAsks.list()).toEqual([])
     expect((await s.api('POST', `/api/plugin-asks/${opened.ask.id}/answer`, { allow: true, always: true })).status).toBe(409)
     expect(s.pluginStore.gate(id, 'data')).toBe('ask')
+  })
+
+  it('takes the plugin a page has open only from a page with a live stream, and 400 without a page id', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const id = await makePlugin(s)
+    const open = { open: { pluginId: id, projectId: project.id, besideSessionId: null } }
+    expect((await s.api('POST', '/api/page/plugin', open)).status).toBe(400)
+    expect((await s.api('POST', '/api/page/plugin', open, { 'x-sennit-page': 'short' })).status).toBe(400)
+    const noStream = await s.api('POST', '/api/page/plugin', open, { 'x-sennit-page': 'page-without-stream' })
+    expect(noStream.status).toBe(409)
+    expect(noStream.body).toEqual({ error: 'This page has no live connection.' })
+
+    const page = 'page-with-a-stream'
+    await s.events(page)
+    const headers = { 'x-sennit-page': page }
+    expect((await s.api('POST', '/api/page/plugin', { open: { pluginId: 'nope', projectId: project.id, besideSessionId: null } }, headers)).status).toBe(404)
+    expect((await s.api('POST', '/api/page/plugin', { open: { pluginId: id, projectId: 'nope', besideSessionId: null } }, headers)).status).toBe(404)
+    expect((await s.api('POST', '/api/page/plugin', open, headers)).status).toBe(200)
+    expect(s.app.openPlugins.openIn(page)).toEqual(open.open)
+    expect((await s.api('POST', '/api/page/plugin', { open: null }, headers)).status).toBe(200)
+    expect(s.app.openPlugins.openIn(page)).toBeUndefined()
+  })
+
+  it('refuses a call from a page that does not have that plugin open in that project', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const other = await addProject(s, await fs.mkdtemp(path.join(s.home, 'other-')))
+    const id = await makePlugin(s)
+    const otherId = await makePlugin(s)
+    const body = { projectId: project.id, source: 'version', call: { op: 'data.get', key: 'k' } }
+    const refused = { ok: false, error: 'the plugin is not open in this page' }
+    const call = (headers?: Record<string, string>) => s.api('POST', `/api/plugins/${id}/call`, body, headers)
+
+    expect((await call()).body).toEqual(refused)
+    const { page, headers } = await s.openPage(id, other.id)
+    expect((await call(headers)).body).toEqual(refused) // another project
+    await s.api('POST', '/api/page/plugin', { open: { pluginId: otherId, projectId: project.id, besideSessionId: null } }, headers)
+    expect((await call(headers)).body).toEqual(refused) // another plugin
+    await s.api('POST', '/api/page/plugin', { open: null }, headers)
+    expect((await call(headers)).body).toEqual(refused) // nothing open
+    expect((await call({ 'x-sennit-page': 'not-announced-page' })).body).toEqual(refused)
+    expect(page).toBeTruthy()
+  })
+
+  it('forgets the plugin a page has open when its last stream closes', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const id = await makePlugin(s)
+    const { page, reader } = await s.openPage(id, project.id)
+    const second = await s.events(page) // a reconnect overlapping the first stream
+    reader.close()
+    second.close()
+    await waitFor(() => s.app.openPlugins.openIn(page) === undefined, 'the page is forgotten')
   })
 
   it('starts and stops watching the work folder', async () => {
