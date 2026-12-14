@@ -229,7 +229,7 @@ describe('NoticeStrip', () => {
 })
 
 describe('App with a plugin open', () => {
-  const ask = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read' as const, what: 'read a.ts', createdAt: 't' }
+  const ask = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read' as const, what: 'read a.ts', detail: null, allowAlways: true, createdAt: 't' }
   const plug = { id: 'p', name: 'Diff viewer', description: '', currentVersion: 1, abilities: [], commands: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't' }
   const session = { id: 's1', projectId: 'p1', title: 'Builder', cwd: '/x', model: 'm', permissionMode: 'default' as const, createdAt: 't', lastActiveAt: 't', state: 'idle' as const, openDecisions: 0, liveTasks: [] }
 

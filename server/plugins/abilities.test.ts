@@ -2,6 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { formatArgv } from '../../shared/plugins.ts';
 import type { Ability, PluginCall, PluginManifest } from '../../shared/plugins.ts';
 import { openDb } from '../db/db.ts';
 import { migrate } from '../db/migrations.ts';
@@ -25,6 +26,13 @@ describe('PluginAbilities', () => {
   let ran: { pluginId: string; argv: string[]; cwd: string }[];
   let signals: (AbortSignal | undefined)[];
   let runError: CommandError | undefined;
+  // The hooks folder stand-in: what `git rev-parse --git-path hooks` would name, and the roots it was asked about.
+  let hooksRel: string | null;
+  let hooksAsked: string[];
+  const fakeHooksFolder = async (projectRoot: string) => {
+    hooksAsked.push(projectRoot);
+    return hooksRel;
+  };
 
   const save = (list: Ability[]) =>
     store.saveVersion(id, { name: 'Viewer', description: '', abilities: list, commands: {} }, [], '');
@@ -60,6 +68,8 @@ describe('PluginAbilities', () => {
     ran = [];
     signals = [];
     runError = undefined;
+    hooksRel = null;
+    hooksAsked = [];
     const commands = {
       async run(pluginId: string, argv: string[], cwd: string, signal?: AbortSignal) {
         if (runError) throw runError;
@@ -75,6 +85,7 @@ describe('PluginAbilities', () => {
       workManifest: async () => work,
       onPluginsChanged: () => changes++,
       commands,
+      hooksFolder: fakeHooksFolder,
     });
     id = store.create('Viewer', '').id;
     save(['files.read', 'data']);
@@ -540,6 +551,138 @@ describe('PluginAbilities', () => {
       expect(await p).toEqual({ ok: false, error: 'the plugin is not open in this page' });
       expect(fs.existsSync(path.join(project, 'a.txt'))).toBe(false);
     });
+
+    describe('git hooks', () => {
+      const HOOK_DETAIL = 'This file runs when you commit.';
+
+      it('asks before writing .husky/pre-commit even at allow, offering no always; allow once writes it', async () => {
+        const p = write('.husky/pre-commit', 'npm test');
+        await opened;
+        const [ask] = asks.list();
+        expect(ask).toMatchObject({
+          ability: 'files.write',
+          what: 'write .husky/pre-commit',
+          detail: HOOK_DETAIL,
+          allowAlways: false,
+        });
+        expect(() => asks.answer(ask.id, { allow: true, always: true })).toThrow();
+        asks.answer(ask.id, { allow: true, always: false });
+        expect(await p).toEqual({ ok: true, result: null });
+        expect(fs.readFileSync(path.join(project, '.husky', 'pre-commit'), 'utf8')).toBe('npm test');
+        expect(store.gate(id, 'files.write')).toBe('allow');
+      });
+
+      it('asks before writing lefthook.yml, and deny writes nothing', async () => {
+        const p = write('lefthook.yml');
+        await opened;
+        const [ask] = asks.list();
+        expect(ask).toMatchObject({ what: 'write lefthook.yml', detail: HOOK_DETAIL, allowAlways: false });
+        asks.answer(ask.id, { allow: false, always: false });
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        expect(fs.existsSync(path.join(project, 'lefthook.yml'))).toBe(false);
+      });
+
+      it('asks before deleting a hook', async () => {
+        fs.mkdirSync(path.join(project, '.githooks'));
+        fs.writeFileSync(path.join(project, '.githooks', 'pre-push'), 'x');
+        const p = remove('.githooks/pre-push');
+        await opened;
+        const [ask] = asks.list();
+        expect(ask).toMatchObject({ what: 'delete .githooks/pre-push', detail: HOOK_DETAIL, allowAlways: false });
+        asks.answer(ask.id, { allow: true, always: false });
+        expect(await p).toEqual({ ok: true, result: null });
+      });
+
+      it('at ask, a hook write opens only the hook ask', async () => {
+        store.setGate(id, 'files.write', 'ask', 'person');
+        const p = write('.husky/pre-commit');
+        await opened;
+        expect(asks.list()).toHaveLength(1);
+        expect(asks.list()[0]).toMatchObject({ detail: HOOK_DETAIL, allowAlways: false });
+        armOpened();
+        asks.answer(asks.list()[0].id, { allow: true, always: false });
+        expect(await p).toEqual({ ok: true, result: null });
+        expect(asks.list()).toEqual([]);
+      });
+
+      it('refuses a hook write at block without asking', async () => {
+        store.setGate(id, 'files.write', 'block', 'person');
+        expect(await write('.husky/pre-commit')).toEqual({ ok: false, error: 'blocked by your setting for files.write' });
+        expect(asks.list()).toEqual([]);
+        expect(fs.existsSync(path.join(project, '.husky'))).toBe(false);
+      });
+
+      it('asks before writing into the folder core.hooksPath names, and only that one', async () => {
+        hooksRel = 'hooks';
+        const p = write('hooks/pre-commit');
+        await opened;
+        expect(asks.list()[0]).toMatchObject({ what: 'write hooks/pre-commit', detail: HOOK_DETAIL, allowAlways: false });
+        asks.answer(asks.list()[0].id, { allow: false, always: false });
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        hooksRel = null;
+        expect(await write('hooks/pre-commit')).toEqual({ ok: true, result: null });
+      });
+
+      it('asks the hooks folder once per write or delete, and never for a read', async () => {
+        await read('src/app.ts');
+        expect(hooksAsked).toEqual([]);
+        await write('a.txt');
+        expect(hooksAsked).toEqual([project]);
+        await remove('a.txt');
+        expect(hooksAsked).toEqual([project, project]);
+      });
+
+      it("writes an ordinary file at allow without asking when the project isn't a git repo", async () => {
+        hooksRel = null; // what hooksFolder gives for a folder git doesn't know
+        expect(await write('src/a.ts')).toEqual({ ok: true, result: null });
+        expect(asks.list()).toEqual([]);
+      });
+
+      it('writes an ordinary file when finding the hooks folder fails', async () => {
+        abilities = new PluginAbilities({
+          store,
+          asks,
+          projectPath: () => project,
+          workManifest: async () => undefined,
+          onPluginsChanged: () => {},
+          commands: new PluginCommands(),
+          hooksFolder: async () => Promise.reject(new Error('git exploded')),
+        });
+        expect(await write('src/a.ts')).toEqual({ ok: true, result: null });
+      });
+    });
+
+    describe('what a plugin changed', () => {
+      it('records a write and a delete, with whether the path is sensitive', async () => {
+        expect(await write('src/a.ts')).toEqual({ ok: true, result: null });
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([{ path: 'src/a.ts', sensitive: false }]);
+        expect(await write('Makefile')).toEqual({ ok: true, result: null });
+        expect(await remove('src/app.ts')).toEqual({ ok: true, result: null });
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([
+          { path: 'src/a.ts', sensitive: false },
+          { path: 'Makefile', sensitive: true },
+          { path: 'src/app.ts', sensitive: false },
+        ]);
+        expect(store.changesAfter(id, 'p2', 0)).toEqual([]);
+      });
+
+      it("records a file by its name on disk, so another spelling of it is one change", async () => {
+        expect(await write('Makefile')).toEqual({ ok: true, result: null });
+        expect(await write('./sub/../Makefile')).toEqual({ ok: true, result: null });
+        if (process.platform === 'win32') expect(await write('MAKEFILE')).toEqual({ ok: true, result: null });
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([{ path: 'Makefile', sensitive: true }]);
+      });
+
+      it('records nothing for a refused or denied write', async () => {
+        await write('src');
+        store.setGate(id, 'files.write', 'ask', 'person');
+        const p = write('b.txt');
+        await opened;
+        asks.answer(asks.list()[0].id, { allow: false, always: false });
+        await p;
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([]);
+      });
+    });
   });
 
   describe('commands', () => {
@@ -681,12 +824,157 @@ describe('PluginAbilities', () => {
         workManifest: async () => undefined,
         onPluginsChanged: () => {},
         commands: real,
+        hooksFolder: fakeHooksFolder,
       });
       const argv = [process.execPath, '-e', 'console.log(1)'];
       saveCommands({ one: argv });
       store.approveCommand(id, argv);
       store.setGate(id, 'commands', 'allow', 'person');
       expect(await run('one')).toEqual({ ok: true, result: { exitCode: 0, stdout: '1\n', stderr: '', truncated: false } });
+    });
+
+    it('a new command and a plain ask carry no detail and offer always', async () => {
+      const p = run('diff');
+      const ask = await answerNext({ allow: false, always: false });
+      expect(ask).toMatchObject({ detail: null, allowAlways: true });
+      await p;
+    });
+
+    describe('asking again after the plugin changed its files', () => {
+      const ASKED_AGAIN = 'It changed these since you last allowed it: ';
+      const NODE_DIFF = [process.execPath, '-e', '1'];
+      const write = (p: string, projectId = 'p1') =>
+        abilities.call({ pluginId: id, projectId, source: 'version', call: { op: 'files.write', path: p, content: 'x' } });
+      const runOn = (command: string, projectId: string) =>
+        abilities.call({ pluginId: id, projectId, source: 'version', call: { op: 'run', command } });
+      // The call's result, or the ask it opened (left open for the test to answer).
+      const askedOrRan = async (call: Promise<unknown>) => {
+        const asked = opened.then(() => 'asked' as const);
+        return Promise.race([call, asked]);
+      };
+      const setUp = (commands: Record<string, string[]>) => {
+        store.saveVersion(
+          id,
+          { name: 'Viewer', description: '', abilities: ['files.read', 'data', 'files.write', 'commands'], commands },
+          [],
+          '',
+        );
+        store.setGate(id, 'files.write', 'allow', 'person');
+        store.setGate(id, 'commands', 'allow', 'person');
+        for (const argv of Object.values(commands)) store.approveCommand(id, argv);
+      };
+
+      it('asks again after a sensitive change, naming it; allow once runs and the next run does not ask', async () => {
+        setUp({ diff: NODE_DIFF });
+        expect(await run('diff')).toMatchObject({ ok: true });
+        expect(await write('Makefile')).toEqual({ ok: true, result: null });
+        const p = run('diff');
+        const ask = await answerNext({ allow: true, always: false });
+        expect(ask).toMatchObject({
+          ability: 'commands',
+          what: `run diff (${formatArgv(NODE_DIFF)})`,
+          detail: `${ASKED_AGAIN}Makefile`,
+          allowAlways: true,
+        });
+        expect(await p).toMatchObject({ ok: true });
+        expect(ran).toHaveLength(2);
+        expect(await run('diff')).toMatchObject({ ok: true });
+        expect(asks.list()).toEqual([]);
+        expect(ran).toHaveLength(3);
+      });
+
+      it('deny leaves the change unseen: the next run asks again', async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('build.sh');
+        const p = run('diff');
+        await answerNext({ allow: false, always: false });
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        const again = run('diff');
+        const ask = await answerNext({ allow: true, always: true });
+        expect(ask.detail).toBe(`${ASKED_AGAIN}build.sh`);
+        expect((await again).ok).toBe(true);
+        expect(ran).toHaveLength(1);
+      });
+
+      it('a change made while the re-ask waits is still asked about next time', async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('Makefile');
+        const p = run('diff');
+        await opened;
+        expect(await write('setup.py')).toEqual({ ok: true, result: null });
+        await answerNext({ allow: true, always: false });
+        expect((await p).ok).toBe(true);
+        const again = run('diff');
+        const ask = await answerNext({ allow: true, always: false });
+        expect(ask.detail).toBe(`${ASKED_AGAIN}setup.py`);
+        await again;
+      });
+
+      it('does not ask after an ordinary source change the command does not name', async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('src/a.ts');
+        expect(await askedOrRan(run('diff'))).toMatchObject({ ok: true });
+      });
+
+      it('asks after any change for a command that runs project code', async () => {
+        setUp({ test: ['npm', 'test'] });
+        await write('src/a.ts');
+        const p = run('test');
+        const ask = await answerNext({ allow: true, always: false });
+        expect(ask.detail).toBe(`${ASKED_AGAIN}src/a.ts`);
+        expect((await p).ok).toBe(true);
+        expect(ran.map((r) => r.argv)).toEqual([['npm', 'test']]);
+      });
+
+      it('asks after a change to a file the command names', async () => {
+        setUp({ tool: [process.execPath, 'tool.js'] });
+        await write('tool.js');
+        const p = run('tool');
+        const ask = await answerNext({ allow: false, always: false });
+        expect(ask.detail).toBe(`${ASKED_AGAIN}tool.js`);
+        await p;
+      });
+
+      it('matches a command part given as an absolute path inside the project', async () => {
+        const program = path.join(project, 'tools', 'run.js');
+        setUp({ tool: [process.execPath, path.join(project, 'tool.js')], own: [program] });
+        await write('tool.js');
+        await write('tools/run.js');
+        const p = run('tool');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}tool.js`);
+        await p;
+        const q = run('own');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}tools/run.js`);
+        await q;
+      });
+
+      it("a change on one project never asks again on another, and allowing there doesn't mark it seen", async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('Makefile', 'p2');
+        expect(await askedOrRan(runOn('diff', 'p1'))).toMatchObject({ ok: true });
+        const p = runOn('diff', 'p2');
+        expect((await answerNext({ allow: true, always: false })).detail).toBe(`${ASKED_AGAIN}Makefile`);
+        expect((await p).ok).toBe(true);
+        expect(await askedOrRan(runOn('diff', 'p2'))).toMatchObject({ ok: true });
+      });
+
+      it('lists at most 10 changed files, then how many more', async () => {
+        setUp({ test: ['npm', 'test'] });
+        for (let i = 1; i <= 12; i++) await write(`src/f${i}.ts`);
+        const p = run('test');
+        const ask = await answerNext({ allow: false, always: false });
+        const ten = Array.from({ length: 10 }, (_, i) => `src/f${i + 1}.ts`).join(', ');
+        expect(ask.detail).toBe(`${ASKED_AGAIN}${ten}, and 2 more`);
+        await p;
+      });
+
+      it('at block, refuses without asking even after a change', async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('Makefile');
+        store.setGate(id, 'commands', 'block', 'person');
+        expect(await run('diff')).toEqual({ ok: false, error: 'blocked by your setting for commands' });
+        expect(asks.list()).toEqual([]);
+      });
     });
   });
 

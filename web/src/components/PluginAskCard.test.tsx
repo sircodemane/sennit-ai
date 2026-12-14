@@ -6,7 +6,7 @@ import type { PluginAsk } from '../../../shared/plugins.ts'
 import * as api from '../api.ts'
 import { PluginAskCard } from './PluginAskCard.tsx'
 
-const ask: PluginAsk = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read', what: 'read src/app.ts', createdAt: 't' }
+const ask: PluginAsk = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read', what: 'read src/app.ts', detail: null, allowAlways: true, createdAt: 't' }
 
 afterEach(() => {
   cleanup()

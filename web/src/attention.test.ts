@@ -129,7 +129,7 @@ describe('watchAttention', () => {
 
 describe('attentionCount plugin asks', () => {
   it('counts plugin asks with decisions', () => {
-    const ask = { id: 'k', pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' } as const
+    const ask = { id: 'k', pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', detail: null, allowAlways: true, createdAt: 't' } as const
     expect(attentionCount({ ...initialState, decisions: [dec('d1')], pluginAsks: [ask, { ...ask, id: 'k2' }] })).toBe(3)
   })
 })

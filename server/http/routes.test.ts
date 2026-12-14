@@ -758,12 +758,40 @@ describe('plugin routes', { timeout: 60_000 }, () => {
 
   it('answers a plugin ask once, and 409 when it is gone', async () => {
     const s = await start()
-    const pending = s.pluginAsks.ask({ pluginId: 'p', projectId: 'pr', pluginName: 'Notes', ability: 'files.read', what: 'read a' })
+    const pending = s.pluginAsks.ask({
+      pluginId: 'p',
+      projectId: 'pr',
+      pluginName: 'Notes',
+      ability: 'files.read',
+      what: 'read a',
+      detail: null,
+      allowAlways: true,
+    })
     const [ask] = s.pluginAsks.list()
     expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true, always: false })).status).toBe(200)
     await expect(pending).resolves.toEqual({ allow: true, always: false })
     expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true })).status).toBe(409)
     expect((await s.api('POST', '/api/plugin-asks/nope/answer', { allow: 'yes' })).status).toBe(400)
+  })
+
+  it('refuses always on an ask that does not offer it with 400, and keeps the ask open', async () => {
+    const s = await start()
+    const pending = s.pluginAsks.ask({
+      pluginId: 'p',
+      projectId: 'pr',
+      pluginName: 'Notes',
+      ability: 'files.write',
+      what: 'write .husky/pre-commit',
+      detail: 'This file runs when you commit.',
+      allowAlways: false,
+    })
+    const [ask] = s.pluginAsks.list()
+    const refused = await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true, always: true })
+    expect(refused.status).toBe(400)
+    expect(refused.body).toEqual({ error: "This ask can't be always allowed." })
+    expect(s.pluginAsks.list().map((a) => a.id)).toEqual([ask.id])
+    expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true, always: false })).status).toBe(200)
+    await expect(pending).resolves.toEqual({ allow: true, always: false })
   })
 
   it('withdraws the ask of a call whose request the page abandons', async () => {

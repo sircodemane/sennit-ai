@@ -4,8 +4,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   abilityForCall,
+  changedLine,
   describeCall,
   formatArgv,
+  isSensitivePath,
+  namesPath,
+  normalizePluginPath,
+  runsProjectCode,
   type PluginCall,
   type PluginManifest,
 } from '../../shared/plugins.ts';
@@ -15,6 +20,7 @@ import type { PluginAsks } from './asks.ts';
 import { CommandError } from './commands.ts';
 import type { PluginCommands } from './commands.ts';
 import { abilityAction, declareAbilities } from './gates.ts';
+import { hooksFolder, isHookPath } from './hooks.ts';
 import type { PluginStore } from './store.ts';
 
 const VALUE_MAX_BYTES = 1024 * 1024;
@@ -32,6 +38,9 @@ const GIT_REFUSAL = 'Sennit never lets a plugin change anything inside .git';
 // Opens for writing without following a link in the final part where the system can (not Windows: checked by lstat).
 // Not truncating: the open file's link count is checked first.
 const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
+const HOOK_DETAIL = 'This file runs when you commit.';
+// Paths are compared case-folded where the file system is (Windows).
+const FOLD = process.platform === 'win32';
 
 export type AbilityRequest = {
   pluginId: string;
@@ -53,6 +62,8 @@ type Deps = {
   /** A plugin's summary changed here (new abilities marked, a gate or a command approved): tell the pages. */
   onPluginsChanged(): void;
   commands: PluginCommands;
+  /** The project's configured git hooks folder, project-relative, or null; defaults to asking git. */
+  hooksFolder?(projectRoot: string): Promise<string | null>;
 };
 
 class Refusal extends Error {}
@@ -89,6 +100,8 @@ export class PluginAbilities {
       throw new Refusal('outside the project');
     }
     let bytes: Buffer | undefined;
+    // The project-relative paths a write or delete names: as written, and where it lands on disk.
+    let changing: string[] = [];
     if (call.op === 'files.write' || call.op === 'files.remove') {
       const root = await canonicalPath(projectRoot);
       if (lexicallyOutside(root, call.path)) throw new Refusal('outside the project');
@@ -100,8 +113,9 @@ export class PluginAbilities {
         if (bytes.length > WRITE_MAX_BYTES) throw new Refusal('file too large (512 KB at most)');
       }
       // And what is wrong by the disk as it stands (a link, a short name of .git); checked again when carried out.
-      const { stat } = await this.changeable(projectRoot, call.path);
+      const { real, stat } = await this.changeable(projectRoot, call.path);
       if (call.op === 'files.write' && stat !== undefined) refuseOtherLinks(call.path, stat);
+      changing = [path.relative(root, target), path.relative(root, real)];
     }
 
     const manifest = await this.manifestFor(req);
@@ -110,16 +124,20 @@ export class PluginAbilities {
     if (action === 'undeclared') throw new Refusal(`${ability} is not declared`);
     if (call.op === 'run') return this.runCommand(req, call.command, plugin.name, manifest, action, projectRoot);
     if (action === 'block') throw new Refusal(`blocked by your setting for ${ability}`);
-    if (action === 'ask') {
+    // A git hook runs on the person's next commit, outside any gate: writing one asks whatever the gate, and only once.
+    const hook = changing.length > 0 && (await this.touchesHook(projectRoot, changing));
+    if (action === 'ask' || hook) {
       const answer = await asks.ask({
         pluginId: req.pluginId,
         projectId: req.projectId,
         pluginName: plugin.name,
         ability,
         what: describeCall(req.call),
+        detail: hook ? HOOK_DETAIL : null,
+        allowAlways: !hook,
       }, req.signal);
       if (!answer.allow) throw new Refusal('denied');
-      if (answer.always) {
+      if (answer.always && !hook) {
         store.setGate(req.pluginId, ability, 'allow', 'person');
         this.deps.onPluginsChanged();
       }
@@ -146,7 +164,16 @@ export class PluginAbilities {
     if (argv === undefined) throw new Refusal(`no command named "${name}"`);
     if (action === 'block') throw new Refusal('blocked by your setting for commands');
     const approved = store.isCommandApproved(req.pluginId, argv);
-    if (!approved || action === 'ask') {
+    // What this plugin changed in this project since the command was last allowed here, and what of it the command
+    // depends on: everything for a command that runs project code, else scripts, build files and paths it names.
+    const words = await inProjectWords(projectRoot, argv);
+    // Read before the ask opens, so a change made while it waits is still unseen afterwards.
+    const seen = store.latestChangeSeq();
+    const changes = store.changesAfter(req.pluginId, req.projectId, store.commandAllowedAt(req.pluginId, req.projectId, argv));
+    const relevant = runsProjectCode(argv)
+      ? changes
+      : changes.filter((c) => c.sensitive || namesPath(words, c.path, FOLD));
+    if (!approved || action === 'ask' || relevant.length > 0) {
       const shown = `${name} (${formatArgv(argv)})`;
       const answer = await asks.ask({
         pluginId: req.pluginId,
@@ -154,8 +181,11 @@ export class PluginAbilities {
         pluginName,
         ability: 'commands',
         what: approved ? `run ${shown}` : `run a new command, ${shown}`,
+        detail: relevant.length > 0 ? changedLine(relevant.map((c) => c.path)) : null,
+        allowAlways: true,
       }, req.signal);
       if (!answer.allow) throw new Refusal('denied');
+      store.markCommandAllowed(req.pluginId, req.projectId, argv, seen);
       if (answer.always) {
         store.approveCommand(req.pluginId, argv);
         store.setGate(req.pluginId, 'commands', 'allow', 'person');
@@ -207,6 +237,7 @@ export class PluginAbilities {
         } finally {
           await handle.close();
         }
+        await this.recordChange(req, projectRoot, file);
         return null;
       }
       case 'files.remove': {
@@ -214,6 +245,7 @@ export class PluginAbilities {
         if (stat === undefined) throw new Refusal(`not found: ${call.path}`);
         if (stat.isDirectory()) throw new Refusal(`${call.path} is a folder`);
         await this.fileOp(call.path, () => fs.unlink(real));
+        await this.recordChange(req, projectRoot, real);
         return null;
       }
       case 'run':
@@ -250,6 +282,23 @@ export class PluginAbilities {
         return null;
       }
     }
+  }
+
+  /** Notes a file this plugin wrote or deleted, by its project-relative name on disk, so a command depending on it asks again. */
+  private async recordChange(req: AbilityRequest, projectRoot: string, file: string): Promise<void> {
+    const rel = normalizePluginPath(path.relative(await canonicalPath(projectRoot), file), false);
+    this.deps.store.recordChange(req.pluginId, req.projectId, rel, isSensitivePath(rel, FOLD));
+  }
+
+  /** Whether any of `rels` (project-relative) is a git hook or hook config; asks git for the hooks folder once. */
+  private async touchesHook(projectRoot: string, rels: string[]): Promise<boolean> {
+    let hooks: string | null;
+    try {
+      hooks = await (this.deps.hooksFolder ?? hooksFolder)(projectRoot);
+    } catch {
+      hooks = null; // finding the hooks folder never blocks an ordinary write
+    }
+    return rels.some((rel) => isHookPath(rel, hooks, FOLD));
   }
 
   private async fileOp<T>(requested: string, op: () => Promise<T>): Promise<T> {
@@ -334,6 +383,21 @@ export class PluginAbilities {
     if (escapes(root, real)) throw new Refusal('outside the project');
     return real;
   }
+}
+
+/**
+ * A command's words, with each absolute one that lies inside the project made project-relative, so a program or
+ * argument given as a full path matches the change it names.
+ */
+async function inProjectWords(projectRoot: string, argv: string[]): Promise<string[]> {
+  const roots = [...new Set([path.resolve(projectRoot), await canonicalPath(projectRoot)])];
+  return argv.map((word) => {
+    if (!path.isAbsolute(word)) return word;
+    for (const root of roots) {
+      if (!escapes(root, word) && path.relative(root, word) !== '') return path.relative(root, word);
+    }
+    return word;
+  });
 }
 
 function refuseUnlessOpen(req: AbilityRequest): void {

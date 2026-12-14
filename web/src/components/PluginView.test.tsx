@@ -20,7 +20,7 @@ vi.mock('../pluginActions.ts', () => ({ editWithAgent: vi.fn(), closePlugin: vi.
 const plugin = (over: Partial<PluginSummary> = {}): PluginSummary => ({
   id: 'p', name: 'Diff viewer', description: '', currentVersion: 2, abilities: ['files.read', 'data'], commands: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
 })
-const ask: PluginAsk = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read', what: 'read a.ts', createdAt: 't' }
+const ask: PluginAsk = { id: 'k1', pluginId: 'p', pluginName: 'Diff viewer', ability: 'files.read', what: 'read a.ts', detail: null, allowAlways: true, createdAt: 't' }
 
 function open(besideSessionId: string | null, p: PluginSummary, extra: Partial<typeof initialState> = {}) {
   useSennit.setState({

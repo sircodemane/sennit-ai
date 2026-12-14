@@ -15,6 +15,7 @@ import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
 import { NotRunning } from '../sessions/manager.ts'
 import type { PluginAbilities } from '../plugins/abilities.ts'
+import { AlwaysNotOffered } from '../plugins/asks.ts'
 import type { PluginAsks } from '../plugins/asks.ts'
 import type { OpenPlugin, OpenPlugins } from '../plugins/pages.ts'
 import type { PluginStore } from '../plugins/store.ts'
@@ -564,7 +565,8 @@ function apiRoutes(app: App): Route[] {
       const o = object(body)
       const allow = optionalBoolean(o, 'allow')
       if (allow === undefined) throw bad('allow must be true or false.')
-      app.pluginAsks.answer(id, { allow, always: optionalBoolean(o, 'always') ?? false }) // unknown or answered: InboxGone, 409
+      // Unknown or answered: InboxGone, 409. Always on an ask that doesn't offer it: AlwaysNotOffered, 400.
+      app.pluginAsks.answer(id, { allow, always: optionalBoolean(o, 'always') ?? false })
       return {}
     }),
 
@@ -718,6 +720,7 @@ function sendError(req: http.IncomingMessage, res: http.ServerResponse, err: unk
   if (err instanceof HttpError && err.status === 413) return tooLarge(req, res, err.message)
   if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message })
   if (err instanceof InboxGone) return sendJson(res, 409, { error: 'already answered or withdrawn' })
+  if (err instanceof AlwaysNotOffered) return sendJson(res, 400, { error: err.message })
   sendJson(res, 400, { error: message(err) })
 }
 

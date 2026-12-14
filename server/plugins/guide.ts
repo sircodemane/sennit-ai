@@ -19,6 +19,8 @@ Commands are declared in the manifest by name, each as its program and arguments
 A name is 1 to 40 letters, digits, - or _, starting with a letter or digit; each list has 1 to 100 non-empty parts; at most 50 commands.
 A command runs with no shell, so there are no pipes, globbing, redirection or &&: write one program and its arguments. It runs in the project folder, is stopped after 60 seconds, and keeps 1 MB of each output. On Windows name an .exe: a .cmd such as npm cannot run without a shell, so run node with the script's path instead.
 Every new or changed command (a different program or arguments) is asked about before it first runs, even when commands are allowed; renaming a command does not count as a change.
+An approved command asks again after the plugin changes a script, a build file or a file the command names (and after any change at all, for a command that runs the project's code, such as a test runner or build tool).
+Writing or deleting a git hook (.husky, .githooks, the hooks folder git is set to use, or a hook config such as lefthook.yml) always asks, even when files.write is allowed.
 
 The frame has no network. It cannot fetch anything, so bundle any library as a file in the folder and load it with a relative path.
 Sennit puts the plugin into one page: each <script src> and stylesheet <link> naming a file in the folder is inlined into index.html. So import between plugin files does not work: write one script, or bundle into one file. Other files named by src or href (images, fonts) load as data: URLs. A url() inside a stylesheet is not rewritten: write what it needs into the stylesheet as a data: URL.

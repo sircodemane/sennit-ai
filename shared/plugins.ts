@@ -55,6 +55,10 @@ export type PluginAsk = {
   pluginName: string
   ability: Ability
   what: string
+  /** A second line under `what`: why this ask came (the files a command's plugin changed, or that a hook runs on commit). */
+  detail: string | null
+  /** Whether Always allow is offered; never for a hook write. */
+  allowAlways: boolean
   createdAt: string
 }
 
