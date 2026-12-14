@@ -5,7 +5,7 @@ import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { ABILITIES } from '../../shared/plugins.ts'
 import type { Ability, PluginCall } from '../../shared/plugins.ts'
-import type { DecisionAnswer, GateAction, Health, NewSessionRequest, SendMode, Settings } from '../../shared/types.ts'
+import type { DecisionAnswer, GateAction, Health, NewSessionRequest, SendMode, SessionSettingsChange, Settings } from '../../shared/types.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
 import { canonicalPath, samePath } from '../paths.ts'
 import { PickerBusy, PickerUnavailable } from '../pick-folder.ts'
@@ -13,7 +13,7 @@ import type { FolderPicker } from '../pick-folder.ts'
 import { InboxGone } from '../sessions/inbox.ts'
 import type { Inbox } from '../sessions/inbox.ts'
 import type { SessionManager } from '../sessions/manager.ts'
-import { NotRunning } from '../sessions/manager.ts'
+import { NotRunning, SettingsRefused } from '../sessions/manager.ts'
 import type { PluginAbilities } from '../plugins/abilities.ts'
 import { AlwaysNotOffered } from '../plugins/asks.ts'
 import type { PluginAsks } from '../plugins/asks.ts'
@@ -609,6 +609,25 @@ function apiRoutes(app: App): Route[] {
     route('POST /api/sessions/:id/interrupt', async ({ params: [id] }) => {
       await app.manager.interrupt(session(id))
       return {}
+    }),
+
+    route('POST /api/sessions/:id/settings', async ({ params: [id], body }) => {
+      const o = object(body)
+      const change: SessionSettingsChange = {}
+      if (o.model !== undefined) {
+        const model = text(o, 'model')
+        if (!model.trim()) throw bad('model must not be empty.')
+        change.model = model
+      }
+      if (o.effort !== undefined) change.effort = o.effort === null ? null : text(o, 'effort')
+      if (o.permissionMode !== undefined) change.permissionMode = oneOf(o, 'permissionMode', PERMISSION_MODES)
+      if (Object.keys(change).length === 0) throw bad('Say what to change: model, effort or permissionMode.')
+      try {
+        return await app.manager.changeSettings(session(id), change)
+      } catch (err) {
+        if (err instanceof SettingsRefused) throw new HttpError(409, err.message)
+        throw err
+      }
     }),
 
     route('POST /api/sessions/:id/tasks/clear-finished', ({ params: [id] }) => {
