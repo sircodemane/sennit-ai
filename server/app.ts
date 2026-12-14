@@ -142,7 +142,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     features: runner?.list() ?? [],
     plugins: pluginStore?.list() ?? [],
     pluginAsks: pluginAsks.list(),
-    drafts: {},
+    drafts: loaded(manager, 'Sessions are').drafts(),
   }), undefined, (pageId) => openPlugins.dropPage(pageId))
   const pluginAsks = new PluginAsks((e) => hub.broadcast(e))
   const pluginWork = pluginWatchers({ home: () => home, broadcast: (e) => hub.broadcast(e) })

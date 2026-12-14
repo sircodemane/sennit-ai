@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, PermissionMode, SendMode, ServerEvent, SessionSettingsChange,
+  ClaudeState, DecisionAnswer, Draft, EventEnvelope, NewSessionRequest, NormalizedEvent, PermissionMode, SendMode, ServerEvent, SessionSettingsChange,
   SessionSummary, Settings, TaskOutput,
 } from '../../shared/types.ts'
 import { actionSummary } from '../../shared/tools.ts'
@@ -18,6 +18,7 @@ import { settingsWriter } from '../store/settings.ts'
 import { repairCrash } from './crash-repair.ts'
 import { InboxGone } from './inbox.ts'
 import type { Inbox } from './inbox.ts'
+import { DraftThrottle } from './draft-throttle.ts'
 import { deriveState } from './state.ts'
 
 /** There is no Claude process for this session (asleep, or never started). */
@@ -128,6 +129,8 @@ type Session = {
    */
   live: LiveSettings
   removed: boolean
+  /** The reply text Claude is writing, throttled on its way to the tabs (never logged). */
+  draft: DraftThrottle
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
@@ -199,6 +202,13 @@ export class SessionManager {
   get(id: string): SessionSummary | undefined {
     const s = this.sessions.get(id)
     return s && this.summary(s)
+  }
+
+  /** The reply text each session is writing now, for a tab that connects mid-reply. */
+  drafts(): Record<string, Draft> {
+    const out: Record<string, Draft> = {}
+    for (const s of this.sessions.values()) if (s.draft.current) out[s.id] = s.draft.current
+    return out
   }
 
   events(id: string): Promise<EventEnvelope[]> {
@@ -351,6 +361,7 @@ export class SessionManager {
   async remove(id: string): Promise<void> {
     const s = this.must(id)
     s.removed = true
+    s.draft.clear() // nothing is sent: the tabs drop the draft with the session
     this.sessions.delete(id)
     if (s.starting) await s.starting
     const conn = s.conn
@@ -444,6 +455,9 @@ export class SessionManager {
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
       settingsChain: Promise.resolve(), modeInFlight: false,
       live: { model: log.meta.model, effort: log.meta.effort, permissionMode: log.meta.permissionMode },
+      draft: new DraftThrottle((draft) => {
+        if (!s.removed) this.deps.broadcast({ type: 'session.draft', sessionId: s.id, draft })
+      }),
     }
     this.sessions.set(s.id, s)
     return s
@@ -578,6 +592,7 @@ export class SessionManager {
         },
         onEvent: (e) => this.onEvent(s, e),
         onRaw: (dir, frame) => s.log.raw(dir, frame),
+        onDraft: (d) => d ? s.draft.update(d) : s.draft.clear(),
         sessionId: s.id,
         ...(wfLaunch ? { tools: wfLaunch.tools } : plain ? { tools: plain.tools } : {}),
       })
@@ -752,6 +767,7 @@ export class SessionManager {
     s.claudeState = undefined
     s.toolsInFlight.clear()
     s.liveTasks = []
+    s.draft.clear()
     if (!expected && !s.removed) {
       const why = exit.stderrTail.trim() || (exit.code === null ? 'no exit code' : `exit code ${exit.code}`)
       s.error = `Claude stopped unexpectedly: ${why}`
@@ -768,6 +784,8 @@ export class SessionManager {
   private onEvent(s: Session, e: NormalizedEvent): void {
     if (s.removed) return
     try {
+      // The last draft a tab sees before the finished text must be the whole text, not an older throttled one.
+      if (e.type === 'assistant.text' && e.messageId !== undefined && e.messageId === s.draft.current?.messageId) s.draft.flush()
       this.record(s, e)
       s.lastActive = Date.now()
       switch (e.type) {
