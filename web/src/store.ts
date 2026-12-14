@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Decision, EventEnvelope, Health, ProjectInfo, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
+import type { Decision, Draft, EventEnvelope, Health, ProjectInfo, ServerEvent, SessionSummary, Settings } from '../../shared/types.ts'
 import type { PluginAsk, PluginSummary } from '../../shared/plugins.ts'
 import type { FeatureView } from '../../shared/workflow.ts'
 
@@ -21,6 +21,8 @@ export type State = {
   /** The server's home folder, so paths can show as `~`. */
   homeDir: string | null
   events: Record<string, EventEnvelope[]>
+  /** The reply text being written, per session. Dropped when the finished text arrives. */
+  drafts: Record<string, Draft>
   /** Sessions whose event load is in flight (the log is buffered but not yet complete). */
   loading: Record<string, boolean>
   selectedSessionId: string | null
@@ -55,6 +57,7 @@ export const initialState: State = {
   health: null,
   homeDir: null,
   events: {},
+  drafts: {},
   loading: {},
   selectedSessionId: null,
   features: {},
@@ -101,6 +104,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         homeDir: e.snapshot.homeDir,
         // Loaded conversations may have missed events while disconnected: they are refetched when shown.
         events: {},
+        drafts: e.snapshot.drafts,
         loading: {},
         selectedSessionId: !featureGone && state.selectedSessionId !== null && state.selectedSessionId in sessions ? state.selectedSessionId : null,
         features,
@@ -123,9 +127,15 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
       }
     case 'session.event': {
       const loaded = state.events[e.sessionId]
-      if (!loaded || loaded.some((x) => x.seq === e.envelope.seq)) return {}
-      return { events: { ...state.events, [e.sessionId]: [...loaded, e.envelope] } }
+      const event = e.envelope.event
+      // The finished text replaces its draft in this same update, loaded or not, so the reply never shows twice or vanishes.
+      const draftDone = event.type === 'assistant.text' && event.messageId !== undefined && state.drafts[e.sessionId]?.messageId === event.messageId
+      const drafts = draftDone ? { drafts: without(state.drafts, e.sessionId) } : {}
+      if (!loaded || loaded.some((x) => x.seq === e.envelope.seq)) return drafts
+      return { ...drafts, events: { ...state.events, [e.sessionId]: [...loaded, e.envelope] } }
     }
+    case 'session.draft':
+      return { drafts: e.draft === null ? without(state.drafts, e.sessionId) : { ...state.drafts, [e.sessionId]: e.draft } }
     case 'session.updated':
       return { sessions: { ...state.sessions, [e.session.id]: e.session } }
     case 'session.removed':
@@ -133,6 +143,7 @@ export function applyServerEvent(state: State, e: ServerEvent): Partial<State> {
         sessions: without(state.sessions, e.sessionId),
         openPlugin: stillOpen(state.openPlugin, state.plugins, without(state.sessions, e.sessionId)),
         events: without(state.events, e.sessionId),
+        drafts: without(state.drafts, e.sessionId),
         loading: without(state.loading, e.sessionId),
         decisions: state.decisions.filter((d) => d.sessionId !== e.sessionId),
         ...(state.selectedSessionId === e.sessionId ? { selectedSessionId: null } : {}),
