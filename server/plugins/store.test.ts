@@ -133,6 +133,21 @@ describe('PluginStore', () => {
     }
   });
 
+  it('keeps change numbers rising when another plugin is removed between an allow and a write', () => {
+    const a = store.create('a', '');
+    const b = store.create('b', '');
+    store.recordChange(a.id, 'P', 'one.js', false);
+    store.recordChange(a.id, 'P', 'two.js', false);
+    const allowedAt = store.latestChangeSeq();
+    store.markCommandAllowed(b.id, 'P', ['node', 'x.js'], allowedAt);
+    store.remove(a.id);
+    store.recordChange(b.id, 'P', '.git/hooks/pre-commit', true);
+    expect(store.latestChangeSeq()).toBeGreaterThan(allowedAt);
+    expect(store.changesAfter(b.id, 'P', store.commandAllowedAt(b.id, 'P', ['node', 'x.js']))).toEqual([
+      { path: '.git/hooks/pre-commit', sensitive: true },
+    ]);
+  });
+
   it('remembers an approved command by its program and arguments', () => {
     const p = store.create('a', '');
     expect(store.isCommandApproved(p.id, ['git', 'diff'])).toBe(false);

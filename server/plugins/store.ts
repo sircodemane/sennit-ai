@@ -163,13 +163,14 @@ export class PluginStore {
       .run(id, JSON.stringify(argv), new Date().toISOString());
   }
 
-  /** Notes that this plugin wrote or deleted a file in a project; its seq is one past the largest so far, so changes order without a clock. */
+  /** Notes that this plugin wrote or deleted a file in a project; its seq comes from a counter that never goes down (even when plugins are removed), so changes order without a clock. */
   recordChange(id: string, projectId: string, rel: string, sensitive: boolean): void {
     transaction(this.db, () => {
+      this.db.prepare('UPDATE plugin_change_counter SET seq = seq + 1').run();
       this.db
         .prepare(
           `INSERT INTO plugin_changes (plugin_id, project_id, path, sensitive, seq)
-           VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM plugin_changes))
+           VALUES (?, ?, ?, ?, (SELECT seq FROM plugin_change_counter))
            ON CONFLICT(plugin_id, project_id, path) DO UPDATE SET sensitive = excluded.sensitive, seq = excluded.seq`,
         )
         .run(id, projectId, rel, sensitive ? 1 : 0);
@@ -185,7 +186,7 @@ export class PluginStore {
   }
 
   latestChangeSeq(): number {
-    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM plugin_changes').get() as { n: number };
+    const row = this.db.prepare('SELECT seq AS n FROM plugin_change_counter').get() as { n: number };
     return row.n;
   }
 
