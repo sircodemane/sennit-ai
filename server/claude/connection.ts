@@ -46,6 +46,11 @@ export interface ClaudeConnection {
   cancelMessage(id: string): Promise<void>
   interrupt(): Promise<void>
   stopTask(taskId: string): Promise<void>
+  /** Resolves the id Claude resolved the model to. */
+  setModel(model: string): Promise<string | undefined>
+  /** `null` means the model's default. */
+  setEffort(effort: string | null): Promise<void>
+  setPermissionMode(mode: PermissionMode): Promise<string>
   taskOutput(taskId: string): Promise<TaskOutput>
   answer(decisionId: string, answer: DecisionAnswer): void
   stop(graceMs?: number): Promise<void>
@@ -395,6 +400,23 @@ class Connection implements ClaudeConnection {
   async stopTask(taskId: string): Promise<void> {
     this.assertRunning()
     await this.request({ subtype: 'stop_task', task_id: taskId }, 'the stop request')
+  }
+
+  async setModel(model: string): Promise<string | undefined> {
+    this.assertRunning()
+    const r = await this.request({ subtype: 'set_model', model }, 'the model change')
+    return isObj(r) && str(r.model) ? r.model : undefined
+  }
+
+  async setEffort(effort: string | null): Promise<void> {
+    this.assertRunning()
+    await this.request({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } }, 'the effort change')
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<string> {
+    this.assertRunning()
+    const r = await this.request({ subtype: 'set_permission_mode', mode }, 'the permission mode change')
+    return isObj(r) && str(r.mode) ? r.mode : mode
   }
 
   async taskOutput(taskId: string): Promise<TaskOutput> {

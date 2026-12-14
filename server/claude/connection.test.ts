@@ -464,6 +464,36 @@ describe('startClaude', () => {
     expect(t.find((f) => f.request?.subtype === 'cancel_async_message')?.request).toEqual({ subtype: 'cancel_async_message', message_uuid: 'm9' })
   })
 
+  it('setModel sends set_model and resolves the resolved id', async () => {
+    const s = await start(await scenario([], { controlReplies: { set_model: { model: 'claude-sonnet-5-5' } } }))
+    expect(await s.conn.setModel('sonnet')).toBe('claude-sonnet-5-5')
+    const t = await s.transcript()
+    expect(t.find((f) => f.request?.subtype === 'set_model')?.request).toEqual({ subtype: 'set_model', model: 'sonnet' })
+  })
+
+  it('setEffort sends apply_flag_settings with the level, or null for the default', async () => {
+    const s = await start('hello.json')
+    await s.conn.setEffort('high')
+    await s.conn.setEffort(null)
+    const t = (await s.transcript()).filter((f) => f.request?.subtype === 'apply_flag_settings').map((f) => f.request)
+    expect(t).toEqual([
+      { subtype: 'apply_flag_settings', settings: { effortLevel: 'high' } },
+      { subtype: 'apply_flag_settings', settings: { effortLevel: null } },
+    ])
+  })
+
+  it('setPermissionMode sends set_permission_mode and resolves the mode', async () => {
+    const s = await start(await scenario([], { controlReplies: { set_permission_mode: { mode: 'plan' } } }))
+    expect(await s.conn.setPermissionMode('plan')).toBe('plan')
+    const t = await s.transcript()
+    expect(t.find((f) => f.request?.subtype === 'set_permission_mode')?.request).toEqual({ subtype: 'set_permission_mode', mode: 'plan' })
+  })
+
+  it('setPermissionMode rejects with the refusal text', async () => {
+    const s = await start(await scenario([], { controlReplies: { 'set_permission_mode!error': 'Cannot set permission mode' } }))
+    await expect(s.conn.setPermissionMode('plan')).rejects.toThrow('Cannot set permission mode')
+  })
+
   it('stopTask sends stop_task with the task id', async () => {
     const s = await start('hello.json')
     await s.conn.stopTask('b1')

@@ -137,10 +137,12 @@ function translateSystem(f: Frame): Event[] {
       const level: NoticeLevel = ['info', 'notice', 'suggestion', 'warning'].includes(f.level) ? f.level : 'info'
       return [notice(level, f.content)]
     }
-    case 'status':
-      if (f.status === 'compacting') return [notice('info', 'Compacting the conversation…')]
-      if (f.compact_result === 'failed') return [notice('warning', str(f.compact_error) ? f.compact_error : 'Compaction failed')]
-      return []
+    case 'status': {
+      const mode: NormalizedEvent[] = str(f.permissionMode) ? [{ type: 'mode', permissionMode: f.permissionMode }] : []
+      if (f.status === 'compacting') return [notice('info', 'Compacting the conversation…'), ...mode]
+      if (f.compact_result === 'failed') return [notice('warning', str(f.compact_error) ? f.compact_error : 'Compaction failed'), ...mode]
+      return mode
+    }
     case 'api_retry': return [notice('info', 'Retrying the API request…')]
     case 'plugin_install':
       return f.status === 'failed'
