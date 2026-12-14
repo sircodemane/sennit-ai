@@ -64,4 +64,21 @@ describe('DraftTracker', () => {
     const b = t.onFrame(delta('b'))
     expect(b).not.toBe(a)
   })
+
+  it('ignores a text block whose message id is missing or not a string', () => {
+    for (const id of [undefined, null, '', 7]) {
+      const t = new DraftTracker()
+      expect(t.onFrame(start(0, { api_message_id: id }))).toBeUndefined()
+      expect(t.onFrame(delta('Hi', 0, { api_message_id: id }))).toBeUndefined()
+      expect(t.current).toBeNull()
+    }
+  })
+
+  it('strips escape codes from the draft text, even one split across deltas', () => {
+    const t = new DraftTracker()
+    t.onFrame(start())
+    expect(t.onFrame(delta('Hi \u001b[3'))?.text).not.toContain('\u001b')
+    expect(t.onFrame(delta('1mred\u001b[0m!'))?.text).toBe('Hi red!')
+    expect(t.current?.text).toBe('Hi red!')
+  })
 })

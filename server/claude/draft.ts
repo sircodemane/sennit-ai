@@ -1,4 +1,5 @@
 import type { Draft } from '../../shared/types.ts'
+import { stripAnsi } from './sanitize.ts'
 
 type Frame = Record<string, any>
 
@@ -7,6 +8,8 @@ const str = (v: unknown): v is string => typeof v === 'string'
 /** Follows the top-level text block being written, from the partial-message stream frames. */
 export class DraftTracker {
   #draft: Draft | null = null
+  /** The draft's text as Claude sent it. An escape code can be split across deltas, so the whole text is stripped. */
+  #raw = ''
   /** True once the current draft has been reported with text, so a clear must be reported too. */
   #shown = false
 
@@ -37,13 +40,17 @@ export class DraftTracker {
     const d = this.#draft
     const same = d !== null && d.messageId === frame.api_message_id && d.index === event.index
     if (event.type === 'content_block_start' && event.content_block?.type === 'text') {
-      const text = str(event.content_block.text) ? event.content_block.text : ''
-      this.#draft = { messageId: frame.api_message_id, index: event.index, text }
-      this.#shown = text !== ''
-      return text !== '' ? this.#draft : undefined
+      // Without a message id the finished text can't be matched to the draft: show no draft rather than two rows.
+      const messageId = frame.api_message_id
+      if (!str(messageId) || messageId === '') return undefined
+      this.#raw = str(event.content_block.text) ? event.content_block.text : ''
+      this.#draft = { messageId, index: event.index, text: stripAnsi(this.#raw) }
+      this.#shown = this.#raw !== ''
+      return this.#raw !== '' ? this.#draft : undefined
     }
     if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && same && str(event.delta.text)) {
-      this.#draft = { ...d!, text: d!.text + event.delta.text }
+      this.#raw += event.delta.text
+      this.#draft = { ...d!, text: stripAnsi(this.#raw) }
       this.#shown = true
       return this.#draft
     }
@@ -54,6 +61,7 @@ export class DraftTracker {
   #clear(): null | undefined {
     const shown = this.#shown
     this.#draft = null
+    this.#raw = ''
     this.#shown = false
     return shown ? null : undefined
   }
