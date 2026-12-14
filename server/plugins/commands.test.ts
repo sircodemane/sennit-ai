@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import { PassThrough } from 'node:stream'
 import os from 'node:os'
@@ -10,6 +11,7 @@ import { killTree } from '../claude/kill-tree.ts'
 import type { KillOnCloseJob } from '../claude/job-object.ts'
 import { canonicalPath } from '../paths.ts'
 import { CommandError, PluginCommands, commandEnv, resolveProgram } from './commands.ts'
+import type { ProgramFiles } from './commands.ts'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 const node = process.execPath
@@ -61,7 +63,61 @@ describe('resolveProgram', () => {
     if (!win) await fs.chmod(p, 0o755)
     return p
   }
-  const env = (dirs: string[], extra: Record<string, string> = {}) => ({ PATH: dirs.join(path.delimiter), ...extra })
+  // PATHEXT in lower case, so the path answered (the PATH folder joined with name and extension) matches the file's name.
+  const env = (dirs: string[], extra: Record<string, string> = {}) => ({
+    PATH: dirs.join(path.delimiter),
+    PATHEXT: '.com;.exe;.bat;.cmd',
+    ...extra,
+  })
+  /** Stand-in file calls: `entries` exist and run; realpath answers EACCES for them, as for an app execution alias. */
+  const aliasFiles = (entries: string[], realpath: (p: string) => string = (p) => p): ProgramFiles => ({
+    isEntry: (p) => entries.includes(p),
+    executable: () => true,
+    realpath: (p) => {
+      if (entries.includes(p)) throw Object.assign(new Error(`EACCES: ${p}`), { code: 'EACCES' })
+      return realpath(p)
+    },
+  })
+
+  it('finds a program whose real path cannot be read (an app execution alias)', () => {
+    const bin = path.resolve(os.tmpdir(), 'sennit-alias-bin')
+    const alias = path.join(bin, win ? 'winget.exe' : 'winget')
+    expect(resolveProgram('winget', env([bin]), path.resolve(os.tmpdir(), 'project'), aliasFiles([alias]))).toBe(alias)
+  })
+
+  it("checks such a program by its folder's real path when its own cannot be read", () => {
+    const bin = path.resolve(os.tmpdir(), 'sennit-alias-bin')
+    const project = path.resolve(os.tmpdir(), 'sennit-alias-project')
+    const alias = path.join(bin, win ? 'winget.exe' : 'winget')
+    const files = aliasFiles([alias], (p) => (p === bin ? path.join(project, 'bin') : p)) // bin is a link into the project
+    expect(() => resolveProgram('winget', env([bin]), project, files)).toThrow(
+      new CommandError('winget resolves inside the project; plugin commands run programs from the system PATH only'),
+    )
+  })
+
+  it.runIf(win)('finds a real app execution alias when this machine has winget', (ctx) => {
+    const apps = path.join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps')
+    // lstat, not existsSync: an alias cannot be stat'ed, so existsSync answers false for it.
+    const there = (() => {
+      try {
+        fsSync.lstatSync(path.join(apps, 'winget.exe'))
+        return true
+      } catch {
+        return false
+      }
+    })()
+    if (!process.env.LOCALAPPDATA || !there) ctx.skip()
+    const found = resolveProgram('winget', { PATH: apps, PATHEXT: '.exe' }, process.cwd())
+    expect(found.toLowerCase()).toBe(path.join(apps, 'winget.exe').toLowerCase())
+  })
+
+  it.runIf(process.platform !== 'win32')('answers a link on PATH by its own path, not its target', async () => {
+    const root = await canonicalPath(await tempDir())
+    const bin = path.join(root, 'bin')
+    await fs.mkdir(bin)
+    await fs.symlink(node, path.join(bin, 'mynode'))
+    expect(resolveProgram('mynode', env([bin]), path.join(root, 'project'))).toBe(path.join(bin, 'mynode'))
+  })
 
   it('finds a bare name on PATH and answers its absolute path', async () => {
     const root = await canonicalPath(await tempDir())
@@ -106,8 +162,8 @@ describe('resolveProgram', () => {
     await binWith(bin, 'tool.cmd')
     const exe = await binWith(bin, 'tool.exe')
     const project = path.join(root, 'project')
-    expect(resolveProgram('tool', env([bin], { PATHEXT: '.COM;.EXE;.CMD' }), project)).toBe(exe)
-    expect(() => resolveProgram('tool', env([bin], { PATHEXT: '.CMD;.EXE' }), project)).toThrow(
+    expect(resolveProgram('tool', env([bin], { PATHEXT: '.com;.exe;.cmd' }), project)).toBe(exe)
+    expect(() => resolveProgram('tool', env([bin], { PATHEXT: '.cmd;.exe' }), project)).toThrow(
       new CommandError(`program not found: tool${windowsHint}`),
     )
     expect(resolveProgram('tool.exe', env([bin]), project)).toBe(exe)
