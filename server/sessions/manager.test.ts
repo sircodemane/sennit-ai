@@ -12,6 +12,7 @@ import { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { loadSettings } from '../store/settings.ts'
+import { startClaude } from '../claude/connection.ts'
 import type { ToolHost } from '../claude/connection.ts'
 import { Inbox } from './inbox.ts'
 import { SessionManager, SettingsRefused } from './manager.ts'
@@ -36,6 +37,8 @@ async function setup(scenarios: string[], opts: {
   repairCrash?: SessionManagerDeps['repairCrash']
   /** Awaited by each Claude start after it has read the session's meta, to hold a launch. */
   beforeLaunch?: () => Promise<void>
+  /** Starts Claude instead of `startClaude` itself. */
+  start?: SessionManagerDeps['start']
 } = {}) {
   let home = opts.home
   if (!home) {
@@ -76,6 +79,7 @@ async function setup(scenarios: string[], opts: {
     ...(opts.workflowLaunch ? { workflowLaunch: opts.workflowLaunch } : {}),
     ...(opts.plainLaunch ? { plainLaunch: opts.plainLaunch } : {}),
     ...(opts.repairCrash ? { repairCrash: opts.repairCrash } : {}),
+    ...(opts.start ? { start: opts.start } : {}),
   })
   managers.push(manager)
   const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
@@ -1097,6 +1101,24 @@ describe('streamed drafts', () => {
     const want = { [id]: { messageId: 'msg_1', index: 0, text: 'Hello world' } }
     await waitFor(() => JSON.stringify(h.manager.drafts()) === JSON.stringify(want), 'the whole draft')
     expect(h.manager.drafts()).toEqual(want)
+  })
+
+  it('ignores a draft reported by a Claude that has exited', async () => {
+    const reporters: Array<NonNullable<Parameters<typeof startClaude>[1]['onDraft']>> = []
+    const h = await setup(['stream.json'], {
+      start: (launch, deps) => {
+        if (deps.onDraft) reporters.push(deps.onDraft)
+        return startClaude(launch, deps)
+      },
+    })
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    await turnDone(h, id)
+    await h.manager.tick(Date.now() + 31 * MINUTE) // asleep: that Claude is gone
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+    const before = h.events.filter(isDraft(id)).length
+    reporters[0]({ messageId: 'msg_late', index: 0, text: 'late' })
+    expect(h.events.filter(isDraft(id)).length).toBe(before)
+    expect(h.manager.drafts()).toEqual({})
   })
 
   it('exit clears the draft', async () => {

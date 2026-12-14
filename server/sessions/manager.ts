@@ -566,6 +566,14 @@ export class SessionManager {
 
   private async launch(s: Session): Promise<void> {
     let conn: ClaudeConnection
+    /**
+     * This launch's Claude, once the session holds it; undefined while it starts; null once it failed to start.
+     * A draft is shown only while this Claude starts or is the session's own, so one that exited or was replaced can't
+     * leave a draft nobody clears. While it starts, the session's Claude is unset (the launch waits for the last one to
+     * exit), so any report then is this Claude's.
+     */
+    let mine: ClaudeConnection | null | undefined
+    const current = () => mine === undefined || (mine !== null && s.conn === mine)
     try {
       if (s.conn) await s.conn.exited // a process on its way out (sleeping, or just crashed): let it finish first
       const meta = s.log.meta
@@ -592,18 +600,23 @@ export class SessionManager {
         },
         onEvent: (e) => this.onEvent(s, e),
         onRaw: (dir, frame) => s.log.raw(dir, frame),
-        onDraft: (d) => d ? s.draft.update(d) : s.draft.clear(),
+        onDraft: (d) => {
+          if (!current()) return
+          if (d) s.draft.update(d)
+          else s.draft.clear()
+        },
         sessionId: s.id,
         ...(wfLaunch ? { tools: wfLaunch.tools } : plain ? { tools: plain.tools } : {}),
       })
     } catch (err) {
+      mine = null
       s.starting = undefined
       if (!s.removed && !this.closing) s.error = startError(err)
       this.publish(s)
       return
     }
     s.starting = undefined
-    s.conn = conn
+    s.conn = mine = conn
     s.error = undefined
     s.lastActive = Date.now()
     void conn.exited.then((exit) => this.onExit(s, conn, exit))
