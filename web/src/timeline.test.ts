@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EventEnvelope, NormalizedEvent } from '../../shared/types.ts'
 import type { ActionItem, TimelineItem } from './timeline.ts'
-import { actionSummary, agentInfo, buildTimeline, foldRuns, isAgent, runSummary, splitUpNext } from './timeline.ts'
+import { actionSummary, agentInfo, buildTimeline, draftItem, foldRuns, isAgent, runSummary, splitUpNext } from './timeline.ts'
 
 const log = (...events: NormalizedEvent[]): EventEnvelope[] => events.map((event, i) => ({ seq: i + 1, at: 't', event }))
 
@@ -509,5 +509,38 @@ describe('answered cards fold into their tool calls', () => {
   it('a card on an Agent call stays its own row', () => {
     const t = buildTimeline(log({ type: 'tool.call', id: 'a1', name: 'Agent', input: {} }, open('d', 'a1'), allow('d')))
     expect(t.map((i) => i.kind)).toEqual(['action', 'decision'])
+  })
+})
+
+describe('draft keys', () => {
+  const text = (id: string, messageId: string | undefined, body = id, parentToolUseId?: string): NormalizedEvent => ({
+    type: 'assistant.text', id, text: body, ...(messageId ? { messageId } : {}), ...(parentToolUseId ? { parentToolUseId } : {}),
+  })
+
+  it('keys a finished text by its message', () => {
+    expect(buildTimeline(log(text('u:0', 'm1'), text('u:1', 'm1'), text('u:2', 'm2'), text('u:3', undefined)))).toEqual([
+      { kind: 'text', id: 'u:0', text: 'u:0', key: 'msg:m1:0' },
+      { kind: 'text', id: 'u:1', text: 'u:1', key: 'msg:m1:1' },
+      { kind: 'text', id: 'u:2', text: 'u:2', key: 'msg:m2:0' },
+      { kind: 'text', id: 'u:3', text: 'u:3' },
+    ])
+  })
+
+  it('draftItem shares the key of the text that will replace it', () => {
+    const items = buildTimeline(log(text('u:0', 'm1')))
+    expect(draftItem(items, { messageId: 'm1', index: 1, text: 'so far' }))
+      .toEqual({ kind: 'text', id: 'draft', key: 'msg:m1:1', text: 'so far', draft: true })
+    const after = buildTimeline(log(text('u:0', 'm1'), text('u:1', 'm1', 'so far and done')))
+    expect(after[1]).toMatchObject({ key: 'msg:m1:1' })
+  })
+
+  it("draftItem keys a second message's text apart", () => {
+    const items = buildTimeline(log(text('u:0', 'm1'), { type: 'tool.call', id: 't1', name: 'Read', input: {} }))
+    expect(draftItem(items, { messageId: 'm2', index: 0, text: 'next' })).toMatchObject({ key: 'msg:m2:0' })
+  })
+
+  it("a subagent's text gets no key", () => {
+    const [agent] = buildTimeline(log({ type: 'tool.call', id: 'a1', name: 'Agent', input: {} }, text('u:0', 'm1', 'deep', 'a1')))
+    expect(agent?.kind === 'action' && agent.children).toEqual([{ kind: 'text', id: 'u:0', text: 'deep' }])
   })
 })

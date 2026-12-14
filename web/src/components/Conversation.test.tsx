@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Decision, EventEnvelope, NormalizedEvent, SessionSummary } from '../../../shared/types.ts'
 import { get } from '../api.ts'
-import { initialState, useSennit } from '../store.ts'
+import { handleServerEvent, initialState, useSennit } from '../store.ts'
 import { usePanelMode } from '../useWide.ts'
 import { openAgentPanel } from '../agentPanel.ts'
 import { Composer } from './Composer.tsx'
@@ -592,5 +592,26 @@ describe('Conversation', () => {
       { type: 'tool.result', id: 't1', ok: false, content: 'nope' },
     ])
     expect(screen.getByText('failed')).toBeTruthy()
+  })
+
+  it('shows the draft as the last row and replaces it with the finished text', () => {
+    const asked: NormalizedEvent[] = [{ type: 'user.message', id: 'q1', text: 'Say hi', mode: 'next' }, { type: 'user.queue', id: 'q1', queue: 'started' }]
+    useSennit.setState({ drafts: { s1: { messageId: 'm1', index: 0, text: 'Hello the' } } })
+    const { container } = show(asked)
+    const rows = () => [...container.querySelectorAll('[data-index]')]
+    expect(rows().at(-1)!.textContent).toBe('Hello the')
+    act(() => handleServerEvent({
+      type: 'session.event', sessionId: 's1',
+      envelope: { seq: 3, at: 't', event: { type: 'assistant.text', id: 'u:0', text: 'Hello there', messageId: 'm1' } },
+    }))
+    expect(screen.getAllByText('Hello there')).toHaveLength(1)
+    expect(screen.queryByText('Hello the')).toBeNull()
+    expect(rows().at(-1)!.textContent).toBe('Hello there')
+  })
+
+  it('renders an open code fence in a draft as a code block', () => {
+    useSennit.setState({ drafts: { s1: { messageId: 'm1', index: 0, text: 'Run:\n```sh\nnpm test' } } })
+    const { container } = show([{ type: 'user.message', id: 'q1', text: 'How?', mode: 'next' }, { type: 'user.queue', id: 'q1', queue: 'started' }])
+    expect(container.querySelector('pre')?.textContent).toContain('npm test')
   })
 })

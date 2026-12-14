@@ -1,3 +1,4 @@
+import { closeOpenFence } from '../closeFence.ts'
 import { formatDuration } from '../format.ts'
 import { isAgent } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
@@ -26,7 +27,8 @@ export function Item({ item }: { item: TimelineItem }) {
       )
     }
     case 'text':
-      return <Markdown text={item.text} />
+      // A draft may stop inside a code block: close it so the block shows as code while it is written.
+      return <Markdown text={item.draft ? closeOpenFence(item.text) : item.text} />
     case 'thinking':
       return (
         <div className={styles.thought}>
