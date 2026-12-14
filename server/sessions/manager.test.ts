@@ -972,6 +972,36 @@ describe('SessionManager', { timeout: 60_000 }, () => {
       expect(argAfter((await h.transcript(1))[0].argv, '--model')).toBe('opus')
     })
 
+    it('a Claude that dies while a change is out is treated like asleep: the change is saved for the next start', async () => {
+      const h = await setup([await scenario([], { controlReplies: { 'set_permission_mode!exit': 1 } }), 'turn.json'])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      const after = await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      expect(after.permissionMode).toBe('plan')
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'plan' }])
+      await h.stateIs(created.id, 'error')
+      h.manager.send(created.id, 'again', 'next')
+      await h.stateIs(created.id, 'done_unread')
+      expect(argAfter((await h.transcript(1))[0].argv, '--permission-mode')).toBe('plan')
+    })
+
+    it('a Claude that dies while a change made during launch is sent keeps the change, with no warning', async () => {
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const h = await setup([await scenario([], { controlReplies: { 'set_permission_mode!exit': 1 } }), 'turn.json'], { beforeLaunch: () => held })
+      const created = await h.manager.create(h.request())
+      await waitFor(() => h.launchedFor.length === 1, 'the launch to read its flags')
+      await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      release()
+      await h.stateIs(created.id, 'error')
+      await h.manager.changeSettings(created.id, {}) // runs after the launch's requests have settled
+      expect(h.manager.get(created.id)?.permissionMode).toBe('plan')
+      expect((await h.manager.events(created.id)).filter((e) => e.event.type === 'notice')).toEqual([])
+      h.manager.send(created.id, 'again', 'next')
+      await h.stateIs(created.id, 'done_unread')
+      expect(argAfter((await h.transcript(1))[0].argv, '--permission-mode')).toBe('plan')
+    })
+
     it('rejects bypassPermissions and an empty model', async () => {
       const h = await setup([await scenario([])])
       const created = await h.manager.create(h.request())

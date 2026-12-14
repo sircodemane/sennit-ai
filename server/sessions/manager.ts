@@ -241,8 +241,8 @@ export class SessionManager {
   /**
    * Change this session's model, effort and permission mode, in that order, after any change still in flight. A running
    * Claude is told each one; the session saves it once Claude accepts it (at once when asleep, crashed or starting: the
-   * next launch, or the one under way, picks it up). The project's defaults are left alone. Rejects with SettingsRefused
-   * when Claude refuses one; the ones before it stay applied.
+   * next launch, or the one under way, picks it up; also when Claude goes away before answering). The project's defaults
+   * are left alone. Rejects with SettingsRefused when Claude refuses one; the ones before it stay applied.
    */
   async changeSettings(id: string, change: SessionSettingsChange): Promise<SessionSummary> {
     this.assertOpen()
@@ -665,7 +665,11 @@ export class SessionManager {
     if (refused !== undefined) throw refused
   }
 
-  /** Tell a running Claude one setting and note that it has it. A refusal is a SettingsRefused naming the setting. */
+  /**
+   * Tell a running Claude one setting and note that it has it. A refusal is a SettingsRefused naming the setting. A
+   * Claude that went away meanwhile (exited, or being stopped) refused nothing: this resolves, and the caller saves the
+   * change as for an asleep session, for the next launch to read.
+   */
   private async sendSetting(
     s: Session, conn: ClaudeConnection, change: { model: string } | { effort: string | null } | { permissionMode: PermissionMode },
   ): Promise<void> {
@@ -676,6 +680,7 @@ export class SessionManager {
       else if ('effort' in change) await conn.setEffort(change.effort)
       else await conn.setPermissionMode(change.permissionMode)
     } catch (err) {
+      if (!conn.running || s.stopping === conn || s.conn !== conn) return
       throw new SettingsRefused(setting, message(err))
     } finally {
       if ('permissionMode' in change) s.modeInFlight = false

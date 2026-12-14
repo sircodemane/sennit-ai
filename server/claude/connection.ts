@@ -42,6 +42,8 @@ const SENNIT_SERVER_VERSION = '0'
 export interface ClaudeConnection {
   readonly pid: number
   readonly info: ConnectionInfo
+  /** False once Claude has exited or its stdin is closed (it is being stopped). A request failing then is not Claude's answer. */
+  readonly running: boolean
   send(id: string, text: string, mode: SendMode): void
   cancelMessage(id: string): Promise<void>
   interrupt(): Promise<void>
@@ -477,10 +479,14 @@ class Connection implements ClaudeConnection {
     await this.exited
   }
 
+  get running(): boolean {
+    return !this.closed && this.child.stdin.writable
+  }
+
   // --- internals ---
 
   private assertRunning(): void {
-    if (this.closed || !this.child.stdin.writable) throw new Error('session not running')
+    if (!this.running) throw new Error('session not running')
   }
 
   /** Events wait for session.ready, and stop for good once start-up has failed. */

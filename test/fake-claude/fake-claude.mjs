@@ -39,7 +39,8 @@
 // all-digit value becomes a number, since JSON ids can't come from the environment otherwise); an unset NAME fails the
 // scenario (exit 3). A string that only contains "$ENV:" is left as it is.
 // Scenario `"controlReplies": { "<subtype>": {...response} }`: a control request with a listed subtype gets that
-// response instead of `{}`. The key `"<subtype>!error"` answers { subtype: 'error', error: <value> }.
+// response instead of `{}`. The key `"<subtype>!error"` answers { subtype: 'error', error: <value> }. The key
+// `"<subtype>!exit"` answers nothing: the fake exits with that code (a CLI that dies while a request is out).
 // Scenario `"controlEmits": { "<subtype>": [frame, ...] }`: before answering a control request with that subtype, emit
 // these frames (session_id and uuid added if absent), as the real CLI can report a change before its control response.
 //
@@ -147,6 +148,8 @@ const onFrame = (frame) => {
       for (const f of scenario.controlEmits?.[frame.request?.subtype] ?? []) emit(f)
       if (frame.request?.subtype && scenario.controlReplies) {
         const sub = frame.request.subtype
+        const exitCode = scenario.controlReplies[`${sub}!exit`]
+        if (exitCode !== undefined) return process.stderr.write('', () => process.stdout.write('', () => process.exit(exitCode)))
         const err = scenario.controlReplies[`${sub}!error`]
         if (err !== undefined) return write({ type: 'control_response', response: { subtype: 'error', request_id: frame.request_id, error: err } })
         const reply = scenario.controlReplies[sub]
