@@ -57,6 +57,13 @@ describe('TurnFooter', () => {
     expect(document.querySelector('[aria-hidden="true"]')).toBeNull()
   })
 
+  it('says Writing… while a draft exists', () => {
+    show({}, log(running))
+    act(() => useSennit.setState({ drafts: { s1: { messageId: 'm1', index: 0, text: 'Hi' } } }))
+    expect(screen.getByText('Writing…')).toBeTruthy()
+    expect(screen.queryByText('Thinking…')).toBeNull()
+  })
+
   it('shows nothing when idle, even with background tasks', () => {
     const { container } = show({ state: 'idle', liveTasks: [{ id: 'a', ambient: false }, { id: 'b', ambient: false }] }, log(running))
     expect(container.innerHTML).toBe('')

@@ -36,7 +36,7 @@ export type NormalizedEvent =
   | { type: 'state'; state: ClaudeState }
   | { type: 'user.message'; id: string; text: string; mode: SendMode }
   | { type: 'user.queue'; id: string; queue: 'queued' | 'started' | 'done' | 'cancelled' }
-  | { type: 'assistant.text'; id: string; text: string; parentToolUseId?: string }
+  | { type: 'assistant.text'; id: string; text: string; messageId?: string; parentToolUseId?: string }
   | { type: 'assistant.thinking'; id: string; text: string; parentToolUseId?: string }
   | { type: 'tool.call'; id: string; name: string; input: unknown; parentToolUseId?: string }
   | { type: 'tool.result'; id: string; ok: boolean; content: string; truncated?: boolean }
@@ -139,12 +139,15 @@ export type Health = {
   store: { path: string; writable: boolean }
 }
 
-export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string; features: FeatureView[]; plugins: PluginSummary[]; pluginAsks: PluginAsk[] }
+export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string; features: FeatureView[]; plugins: PluginSummary[]; pluginAsks: PluginAsk[]; drafts: Record<string, Draft> }
+/** The top-level reply text being written right now. */
+export type Draft = { messageId: string; index: number; text: string }
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'session.event'; sessionId: string; envelope: EventEnvelope }
   | { type: 'session.updated'; session: SessionSummary }
   | { type: 'session.removed'; sessionId: string }
+  | { type: 'session.draft'; sessionId: string; draft: Draft | null }
   | { type: 'projects'; projects: ProjectInfo[] }
   | { type: 'decision.opened'; decision: Decision }
   | { type: 'decision.closed'; id: string }

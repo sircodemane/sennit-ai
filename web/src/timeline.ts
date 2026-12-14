@@ -1,5 +1,5 @@
 import { actionSummary, SKILL_TEXT_PREFIX } from '../../shared/tools.ts'
-import type { DecisionKind, DecisionOutcome, EventEnvelope } from '../../shared/types.ts'
+import type { DecisionKind, DecisionOutcome, Draft, EventEnvelope } from '../../shared/types.ts'
 
 /** A change to the session's model, effort or permission mode, made by you or reported by Claude. */
 export type SettingsItem = {
@@ -14,7 +14,11 @@ export type QueueState = 'queued' | 'started' | 'done' | 'cancelled'
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string; queue: QueueState; started: boolean }
-  | { kind: 'text'; id: string; text: string }
+  /**
+   * key: the row's key when it is not the id. A top-level text's is `msg:<messageId>:<n>`, n counting that message's
+   * earlier texts, so the draft (draft: true) and the finished text that replaces it share a row.
+   */
+  | { kind: 'text'; id: string; text: string; key?: string; draft?: true }
   | { kind: 'thinking'; id: string; text: string }
   | {
       kind: 'action'
@@ -83,6 +87,9 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
     else add({ kind: 'skill', text })
   }
 
+  // Message id -> top-level texts seen so far, for each text's key.
+  const textsIn = new Map<string, number>()
+
   // Pass 1: create items.
   for (const { event: e } of events) {
     switch (e.type) {
@@ -104,7 +111,12 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         const old = byId.get(e.id)
         if (old && old.kind === kind) (old as { text: string }).text = e.text
         else {
-          const item: KeyedItem = { kind, id: e.id, text: e.text } as Extract<TimelineItem, { kind: 'text' | 'thinking' }>
+          let item: KeyedItem
+          if (e.type === 'assistant.text' && e.messageId !== undefined && e.parentToolUseId === undefined) {
+            const n = textsIn.get(e.messageId) ?? 0
+            textsIn.set(e.messageId, n + 1)
+            item = { kind: 'text', id: e.id, text: e.text, key: `msg:${e.messageId}:${n}` }
+          } else item = { kind, id: e.id, text: e.text } as Extract<TimelineItem, { kind: 'text' | 'thinking' }>
           byId.set(e.id, item)
           add(item, e.parentToolUseId)
         }
@@ -310,6 +322,16 @@ function foldThoughts(items: TimelineItem[]): TimelineItem[] {
     else out.push(item)
   }
   return out
+}
+
+/**
+ * The row for the reply being written, to go after items (a built, top-level timeline). Its key is the one the finished
+ * text will get, so that text takes the draft's place and measured height.
+ */
+export function draftItem(items: TimelineItem[], draft: Draft): TimelineItem {
+  const prefix = `msg:${draft.messageId}:`
+  const n = items.filter((it) => it.kind === 'text' && it.key?.startsWith(prefix)).length
+  return { kind: 'text', id: 'draft', key: `${prefix}${n}`, text: draft.text, draft: true }
 }
 
 /** Queued messages wait below the conversation as "Up next"; everything else stays in the timeline. */

@@ -5,8 +5,9 @@ import { anchorAt, getScrollPlace, saveScrollPlace } from '../scrollPlace.ts'
 import { closeAgentPanel, isAgentPanelOpen, openAgentPanel } from '../agentPanel.ts'
 import { useSennit } from '../store.ts'
 import { clearedIds, listBackgroundTasks } from '../backgroundTasks.ts'
+import { useDraftCadence } from '../draftCadence.ts'
 import { listSubagents, pickAgent, shownAgents, topAgentFor } from '../subagents.ts'
-import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
+import { buildTimeline, draftItem, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
 import { usePanelMode } from '../useWide.ts'
@@ -32,7 +33,7 @@ const FALLBACK_RECT = { width: 800, height: 600 }
 
 const itemKey = (items: TimelineItem[], i: number): string => {
   const it = items[i]!
-  return 'id' in it ? it.id : `${it.kind}:${i}`
+  return 'id' in it ? (it.kind === 'text' ? it.key ?? it.id : it.id) : `${it.kind}:${i}`
 }
 
 /** `scrollTo` is filled with a function that brings a row (by index) to the middle, whether or not it is rendered yet. */
@@ -135,6 +136,10 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
     const split = splitUpNext(buildTimeline(events))
     return { ...split, timeline: foldRuns(split.timeline) }
   }, [events])
+  // The reply being written goes last, apart from the timeline above: a draft update never rebuilds it. A long draft
+  // renders slowly, so its text is updated at a cadence that leaves the page time for everything else.
+  const draft = useDraftCadence(useSennit((s) => (s.selectedSessionId ? s.drafts[s.selectedSessionId] : undefined)))
+  const rows = useMemo(() => (draft ? [...items, draftItem(items, draft)] : items), [items, draft])
 
   const mode = usePanelMode()
   const wide = subagentPanel === true && mode === 'wide'
@@ -243,16 +248,16 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
         </div>
       ) : events === undefined || loading ? (
         <div className={styles.status}>Loading…</div>
-      ) : items.length === 0 && upNext.length === 0 ? (
+      ) : rows.length === 0 && upNext.length === 0 ? (
         <div className={styles.status}>
           <div className={styles.statusTitle}>Nothing here yet</div>
           <div>Send a message to start this session.</div>
         </div>
-      ) : items.length === 0 ? (
+      ) : rows.length === 0 ? (
         // Only queued messages (a new session's prompt waits in Up next until Claude has started).
         <div className={styles.status}>{session.state === 'starting' && 'Starting…'}</div>
       ) : (
-        <Timeline key={id} sessionId={id} items={items} scrollTo={timelineScroll} />
+        <Timeline key={id} sessionId={id} items={rows} scrollTo={timelineScroll} />
       )}
       <TaskTray sessionId={id} tasks={tasks} onOpenAgent={openAgent} isAgentCall={(toolUseId) => topAgentFor(agents, toolUseId) !== undefined} />
       <TurnFooter sessionId={id} />

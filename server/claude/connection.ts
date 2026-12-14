@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
-  AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode, TaskOutput,
+  AccountInfo, Decision, DecisionAnswer, DecisionOutcome, DecisionKind, Draft, GateRule, GateVerdict, ModelInfo, NormalizedEvent, PermissionMode, SendMode, TaskOutput,
 } from '../../shared/types.ts'
 import { createKillOnCloseJob } from './job-object.ts'
 import type { KillOnCloseJob } from './job-object.ts'
 import { killTree } from './kill-tree.ts'
 import { sanitizeText, stripAnsi } from './sanitize.ts'
+import { DraftTracker } from './draft.ts'
 import { translateFrame } from './translate.ts'
 import { compareVersions, MIN_CLI_VERSION, parseVersionOutput } from './version.ts'
 
@@ -64,6 +65,8 @@ type Deps = {
   gate: GateFn
   onEvent(e: NormalizedEvent): void
   onRaw?(dir: 'in' | 'out', frame: unknown): void
+  /** The top-level text being written, as it grows; null when it ends. */
+  onDraft?(draft: Draft | null): void
   sessionId: string
   /** How long to wait for the `initialize` reply before giving up and killing the child. Default 60 s. */
   startupTimeoutMs?: number
@@ -168,7 +171,7 @@ export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 export function claudeArgs(launch: ClaudeLaunch): string[] {
   const args = [
-    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--permission-prompt-tool', 'stdio', '--permission-mode', launch.permissionMode, '--model', launch.model,
   ]
   if (launch.effort) args.push('--effort', launch.effort)
@@ -252,6 +255,7 @@ class Connection implements ClaudeConnection {
   private readonly child: ChildProcessWithoutNullStreams
   /** Windows only: kills everything Claude started when closed, even after Claude itself has gone. */
   private job: KillOnCloseJob | null
+  private readonly drafts = new DraftTracker()
   private readonly lines = createLineBuffer((line) => this.onLine(line))
   private resolveExited!: (v: { code: number | null; stderrTail: string; via: 'close' | 'grace' }) => void
   private closed = false
@@ -531,7 +535,8 @@ class Connection implements ClaudeConnection {
       this.deps.onRaw?.('in', line)
       return
     }
-    this.deps.onRaw?.('in', frame)
+    // Text deltas are the bulk of the stream and the finished text holds all of them: keep them out of the raw log.
+    if (!(isObj(frame) && frame.type === 'stream_event' && isObj(frame.event) && frame.event.type === 'content_block_delta')) this.deps.onRaw?.('in', frame)
     if (!isObj(frame)) return
     if (str(frame.session_id) && frame.session_id) {
       this.lastSessionId = frame.session_id
@@ -543,7 +548,13 @@ class Connection implements ClaudeConnection {
       case 'control_cancel_request': return this.onCancel(frame)
       default:
         for (const e of translateFrame(frame)) this.emit(this.trackTurn(e))
+        this.reportDraft(frame)
     }
+  }
+
+  private reportDraft(frame: Obj): void {
+    const draft = this.drafts.onFrame(frame)
+    if (draft !== undefined) this.deps.onDraft?.(draft)
   }
 
   /**

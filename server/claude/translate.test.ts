@@ -2,6 +2,16 @@ import { describe, it, expect } from 'vitest'
 import { translateFrame, MAX_TOOL_RESULT_CHARS } from './translate.ts'
 
 describe('translateFrame', () => {
+  it('assistant text carries the API message id', () => {
+    const frame = (message: object) => ({ type: 'assistant', uuid: 'u1', message, parent_tool_use_id: null })
+    expect(translateFrame(frame({ id: 'msg_1', content: [{ type: 'text', text: 'hi' }] })))
+      .toEqual([{ type: 'assistant.text', id: 'u1:0', text: 'hi', messageId: 'msg_1' }])
+    const [bare] = translateFrame(frame({ content: [{ type: 'text', text: 'hi' }] }))
+    expect(bare).not.toHaveProperty('messageId')
+  })
+  it('a stream_event translates to nothing', () => {
+    expect(translateFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'x' } }, parent_tool_use_id: null })).toEqual([])
+  })
   it('system/init -> session.info', () => {
     expect(translateFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'm', permissionMode: 'default', cwd: '/w' }))
       .toEqual([{ type: 'session.info', claudeSessionId: 's1', model: 'm', permissionMode: 'default', cwd: '/w' }])

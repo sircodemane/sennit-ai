@@ -181,7 +181,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
   // A stand-in for the watchers: routes tests read `calls`.
   const openPlugins = new OpenPlugins({ onLastClosed: () => {} })
   const pluginWork = { calls: [] as string[], watch(id: string) { this.calls.push(`watch ${id}`) }, unwatch(id: string) { this.calls.push(`unwatch ${id}`) } }
-  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: pluginStore.list(), pluginAsks: pluginAsks.list() }), undefined, (pageId) => openPlugins.dropPage(pageId))
+  const hub = new SseHub(() => ({ projects: projects.list(), sessions: manager.list(), decisions: inbox.list(), settings, health: HEALTH, homeDir: os.homedir(), features: workflowStub.features, plugins: pluginStore.list(), pluginAsks: pluginAsks.list(), drafts: manager.drafts() }), undefined, (pageId) => openPlugins.dropPage(pageId))
   manager = new SessionManager({
     home,
     db,

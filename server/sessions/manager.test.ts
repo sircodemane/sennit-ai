@@ -12,6 +12,7 @@ import { ProjectStore } from '../store/projects.ts'
 import { SessionLog } from '../store/session-log.ts'
 import type { SessionMeta } from '../store/session-log.ts'
 import { loadSettings } from '../store/settings.ts'
+import { startClaude } from '../claude/connection.ts'
 import type { ToolHost } from '../claude/connection.ts'
 import { Inbox } from './inbox.ts'
 import { SessionManager, SettingsRefused } from './manager.ts'
@@ -36,6 +37,8 @@ async function setup(scenarios: string[], opts: {
   repairCrash?: SessionManagerDeps['repairCrash']
   /** Awaited by each Claude start after it has read the session's meta, to hold a launch. */
   beforeLaunch?: () => Promise<void>
+  /** Starts Claude instead of `startClaude` itself. */
+  start?: SessionManagerDeps['start']
 } = {}) {
   let home = opts.home
   if (!home) {
@@ -76,6 +79,7 @@ async function setup(scenarios: string[], opts: {
     ...(opts.workflowLaunch ? { workflowLaunch: opts.workflowLaunch } : {}),
     ...(opts.plainLaunch ? { plainLaunch: opts.plainLaunch } : {}),
     ...(opts.repairCrash ? { repairCrash: opts.repairCrash } : {}),
+    ...(opts.start ? { start: opts.start } : {}),
   })
   managers.push(manager)
   const request = (extra: Partial<NewSessionRequest> = {}): NewSessionRequest =>
@@ -1042,5 +1046,87 @@ describe('SessionManager', { timeout: 60_000 }, () => {
       expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([])
       expect(await changes(h, created.id)).toEqual([])
     })
+  })
+})
+
+describe('streamed drafts', () => {
+  type DraftEvent = Extract<ServerEvent, { type: 'session.draft' }>
+  const isDraft = (id: string) => (e: ServerEvent): e is DraftEvent => e.type === 'session.draft' && e.sessionId === id
+  const isEvent = (id: string, type: NormalizedEvent['type']) => (e: ServerEvent) =>
+    e.type === 'session.event' && e.sessionId === id && e.envelope.event.type === type
+  const turnDone = (h: Awaited<ReturnType<typeof setup>>, id: string) => waitFor(() => h.events.some(isEvent(id, 'turn.done')), 'turn.done')
+
+  /** Runs `stream.json` to its end and gives the broadcasts, with the index of the finished text's event. */
+  async function streamed() {
+    const h = await setup(['stream.json'])
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    await turnDone(h, id)
+    return { h, id, textAt: h.events.findIndex(isEvent(id, 'assistant.text')) }
+  }
+
+  it('broadcasts the draft unlogged and clears it after the finished text', async () => {
+    const { h, id, textAt } = await streamed()
+    expect(textAt).toBeGreaterThan(-1)
+    expect(h.events.some(isDraft(id))).toBe(true)
+    expect((await h.manager.events(id)).map((e) => e.event.type as string)).not.toContain('session.draft')
+    const after = h.events.slice(textAt + 1).filter(isDraft(id))
+    expect(after.map((e) => e.draft)).toEqual([null])
+    expect(h.manager.drafts()).toEqual({})
+  })
+
+  it('the last draft before the handover holds the whole text', async () => {
+    const { h, id, textAt } = await streamed()
+    const before = h.events.slice(0, textAt).filter(isDraft(id))
+    expect(before.length).toBeGreaterThan(0)
+    expect(before.every((e) => e.draft !== null)).toBe(true)
+    expect(before.at(-1)?.draft).toEqual({ messageId: 'msg_1', index: 0, text: 'Hello world' })
+  })
+
+  it('an interrupted reply leaves no draft', async () => {
+    const h = await setup(['stream-interrupt.json'])
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    await waitFor(() => h.events.some(isDraft(id)), 'first draft')
+    await h.manager.interrupt(id)
+    await turnDone(h, id)
+    expect(h.manager.drafts()).toEqual({})
+    const drafts = h.events.filter(isDraft(id))
+    expect(drafts.at(-1)?.draft).toBeNull()
+    const textAt = h.events.findIndex(isEvent(id, 'assistant.text'))
+    expect(h.events.slice(0, textAt).filter(isDraft(id)).at(-1)?.draft).toEqual({ messageId: 'msg_1', index: 0, text: 'Hello ' })
+  })
+
+  it('drafts() lists current drafts', async () => {
+    const h = await setup(['stream-hold.json'])
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    const want = { [id]: { messageId: 'msg_1', index: 0, text: 'Hello world' } }
+    await waitFor(() => JSON.stringify(h.manager.drafts()) === JSON.stringify(want), 'the whole draft')
+    expect(h.manager.drafts()).toEqual(want)
+  })
+
+  it('ignores a draft reported by a Claude that has exited', async () => {
+    const reporters: Array<NonNullable<Parameters<typeof startClaude>[1]['onDraft']>> = []
+    const h = await setup(['stream.json'], {
+      start: (launch, deps) => {
+        if (deps.onDraft) reporters.push(deps.onDraft)
+        return startClaude(launch, deps)
+      },
+    })
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    await turnDone(h, id)
+    await h.manager.tick(Date.now() + 31 * MINUTE) // asleep: that Claude is gone
+    expect(pidAlive((await h.transcript(0))[0].pid)).toBe(false)
+    const before = h.events.filter(isDraft(id)).length
+    reporters[0]({ messageId: 'msg_late', index: 0, text: 'late' })
+    expect(h.events.filter(isDraft(id)).length).toBe(before)
+    expect(h.manager.drafts()).toEqual({})
+  })
+
+  it('exit clears the draft', async () => {
+    const h = await setup(['stream-hold.json'])
+    const { id } = await h.manager.create(h.request({ prompt: 'hi' }))
+    await waitFor(() => h.manager.drafts()[id]?.text === 'Hello world', 'the whole draft')
+    await h.manager.shutdown()
+    await waitFor(() => h.events.filter(isDraft(id)).at(-1)?.draft === null, 'the draft cleared')
+    expect(h.manager.drafts()).toEqual({})
   })
 })
