@@ -10,13 +10,13 @@ import { buildTimeline, foldRuns, splitUpNext } from '../timeline.ts'
 import type { TimelineItem } from '../timeline.ts'
 import { useSessionEvents } from '../useSessionEvents.ts'
 import { usePanelMode } from '../useWide.ts'
-import { modelLabel, effortLabel } from '../sessionLabels.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import styles from './Conversation.module.css'
 import { AgentViewContext } from './agentView.ts'
 import type { AgentView } from './agentView.ts'
 import { Item } from './Item.tsx'
+import { SessionSettings } from './SessionSettings.tsx'
 import { SubagentPanel } from './SubagentPanel.tsx'
 import { TaskTray } from './TaskTray.tsx'
 import { TurnFooter } from './TurnFooter.tsx'
@@ -129,7 +129,6 @@ function Timeline({ sessionId, items, scrollTo }: { sessionId: string; items: Ti
 export function Conversation({ children, heading, subagentPanel }: { children?: ReactNode; heading?: string; subagentPanel?: boolean }) {
   const id = useSennit((s) => s.selectedSessionId)
   const session = useSennit((s) => (s.selectedSessionId ? s.sessions[s.selectedSessionId] : undefined))
-  const models = useSennit((s) => s.settings?.cache.models ?? null)
   const { events, loading, error, retry } = useSessionEvents(id)
   const { timeline: items, upNext } = useMemo(() => {
     if (!events) return { timeline: [], upNext: [] }
@@ -228,8 +227,7 @@ export function Conversation({ children, heading, subagentPanel }: { children?: 
       <div className={styles.header}>
         <div className={styles.title}>{heading ?? session.title}</div>
         <div className={styles.chips}>
-          <Chip>{modelLabel(session.model, models)}</Chip>
-          <Chip>{effortLabel(session.effort)}</Chip>
+          <SessionSettings key={session.id} session={session} />
           {session.branch && (
             <Chip mono title="Branch">
               {session.branch}

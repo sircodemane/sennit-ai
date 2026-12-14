@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { ModelInfo, NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
+import type { NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
 import { PERMISSION_MODE_INFO, PERMISSION_MODES } from '../../../shared/types.ts'
 import { errorMessage, get, post } from '../api.ts'
+import { FALLBACK_MODELS } from '../sessionLabels.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
@@ -10,7 +11,6 @@ import styles from './forms.module.css'
 
 type Worktree = { path: string; branch?: string }
 
-const FALLBACK_MODELS: ModelInfo[] = ['default', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, displayName: value }))
 const MODES = PERMISSION_MODES.filter((m) => (m as string) !== 'bypassPermissions')
 
 export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {

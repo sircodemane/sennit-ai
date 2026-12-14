@@ -48,7 +48,7 @@ afterEach(cleanup)
 
 describe('Conversation subagent panel', () => {
   const agents: NormalizedEvent[] = [
-    { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } },
+    { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'the first' } },
     { type: 'tool.call', id: 'r1', name: 'Read', input: { file_path: 'one.ts' }, parentToolUseId: 'a1' },
     { type: 'tool.call', id: 'a2', name: 'Agent', input: { description: 'second' } },
     { type: 'tool.call', id: 'r2', name: 'Read', input: { file_path: 'two.ts' }, parentToolUseId: 'a2' },
@@ -68,37 +68,37 @@ describe('Conversation subagent panel', () => {
 
   it('lists the subagents beside the chat, the newest running one selected', () => {
     wide()
-    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+    expect(entry(/the first/).getAttribute('aria-pressed')).toBe('false')
     expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
     expect(within(panel()).getByRole('button', { name: /Read two.ts/ })).toBeTruthy()
   })
 
   it('selects the agent clicked in the conversation instead of opening it in place', async () => {
     wide()
-    await userEvent.click(within(conversation()).getByRole('button', { name: /first/ }))
-    expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
-    expect(within(conversation()).getByRole('button', { name: /first/ }).getAttribute('aria-pressed')).toBe('true')
+    await userEvent.click(within(conversation()).getByRole('button', { name: /the first/ }))
+    expect(entry(/the first/).getAttribute('aria-pressed')).toBe('true')
+    expect(within(conversation()).getByRole('button', { name: /the first/ }).getAttribute('aria-pressed')).toBe('true')
     expect(within(conversation()).queryByRole('button', { name: /Read one.ts/ })).toBeNull()
     expect(within(panel()).getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
   })
 
   it('forgets the pick when the session changes', async () => {
     wide(2)
-    await userEvent.click(entry(/first/))
-    expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+    await userEvent.click(entry(/the first/))
+    expect(entry(/the first/).getAttribute('aria-pressed')).toBe('true')
     act(() => useSennit.setState({ selectedSessionId: 's2' }))
     expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
-    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+    expect(entry(/the first/).getAttribute('aria-pressed')).toBe('false')
     // Coming back starts from the rule again: the newest running agent, not the old pick.
     act(() => useSennit.setState({ selectedSessionId: 's1' }))
     expect(entry(/second/).getAttribute('aria-pressed')).toBe('true')
-    expect(entry(/first/).getAttribute('aria-pressed')).toBe('false')
+    expect(entry(/the first/).getAttribute('aria-pressed')).toBe('false')
   })
 
   it('opens agents in place with no panel when narrow', async () => {
     wide(1, false)
     expect(screen.queryByRole('complementary', { name: 'Subagents' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: /first/ }))
+    await userEvent.click(screen.getByRole('button', { name: /the first/ }))
     expect(screen.getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
   })
 
@@ -134,9 +134,9 @@ describe('Conversation subagent panel', () => {
     it('an agent row opens the panel', async () => {
       middle()
       expect(noPanel()).toBeNull()
-      const row = chatRow(/first/)
+      const row = chatRow(/the first/)
       await userEvent.click(row)
-      expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+      expect(entry(/the first/).getAttribute('aria-pressed')).toBe('true')
       expect(within(panel()).getByRole('button', { name: /Read one.ts/ })).toBeTruthy()
       expect(within(conversation()).queryByRole('button', { name: /Read one.ts/ })).toBeNull()
       expect(document.activeElement).toBe(row)
@@ -157,13 +157,13 @@ describe('Conversation subagent panel', () => {
       expect(noPanel()).toBeNull()
       fireEvent.click(screen.getByText(/running in the background/))
       fireEvent.click(screen.getByText('Do the first'))
-      expect(entry(/first/).getAttribute('aria-pressed')).toBe('true')
+      expect(entry(/the first/).getAttribute('aria-pressed')).toBe('true')
       expect(entry(/second/).getAttribute('aria-pressed')).toBe('false')
     })
 
     it('× closes the panel and focus returns to the row that opened it', async () => {
       middle()
-      const row = chatRow(/first/)
+      const row = chatRow(/the first/)
       await userEvent.click(row)
       await userEvent.click(screen.getByRole('button', { name: 'Close subagents' }))
       expect(noPanel()).toBeNull()
@@ -172,7 +172,7 @@ describe('Conversation subagent panel', () => {
 
     it('Esc on a panel entry closes it and focus returns to the opener', async () => {
       middle()
-      const row = chatRow(/first/)
+      const row = chatRow(/the first/)
       await userEvent.click(row)
       entry(/second/).focus()
       await userEvent.keyboard('{Escape}')
@@ -192,7 +192,7 @@ describe('Conversation subagent panel', () => {
 
     it('Esc in the message box leaves the panel open', async () => {
       middle(agents, {}, <Composer />)
-      await userEvent.click(chatRow(/first/))
+      await userEvent.click(chatRow(/the first/))
       screen.getByRole('textbox', { name: 'Message' }).focus()
       await userEvent.keyboard('{Escape}')
       expect(panel()).toBeTruthy()
@@ -200,8 +200,8 @@ describe('Conversation subagent panel', () => {
 
     it('an Esc already handled (defaultPrevented) leaves the panel open', async () => {
       middle()
-      await userEvent.click(chatRow(/first/))
-      const target = entry(/first/)
+      await userEvent.click(chatRow(/the first/))
+      const target = entry(/the first/)
       target.addEventListener('keydown', (e) => e.preventDefault())
       fireEvent.keyDown(target, { key: 'Escape' })
       expect(panel()).toBeTruthy()
@@ -214,7 +214,7 @@ describe('Conversation subagent panel', () => {
         { type: 'tool.result', id: 'a2', ok: true, content: 'done' },
       ]
       middle(finished)
-      await userEvent.click(chatRow(/first/))
+      await userEvent.click(chatRow(/the first/))
       expect(panel()).toBeTruthy()
       act(() => useSennit.setState({ events: { s1: envelopes(...finished, { type: 'tasks.cleared', live: [] }) } }))
       expect(noPanel()).toBeNull()
@@ -250,7 +250,7 @@ describe('Conversation tray', () => {
     localStorage.clear()
     show(
       [
-        { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'first' } },
+        { type: 'tool.call', id: 'a1', name: 'Agent', input: { description: 'the first' } },
         { type: 'tool.call', id: 'a2', name: 'Agent', input: { description: 'second' } },
         { type: 'background', tasks: [{ id: 'bg2', description: 'Do the second', kind: 'local_agent' }] },
         { type: 'task', taskId: 'bg2', toolUseId: 'a2', kind: 'local_agent', status: 'running' },
@@ -269,19 +269,23 @@ describe('Conversation', () => {
     expect(screen.getByText('Pick a session on the left, or start a new one.')).toBeTruthy()
   })
 
-  it('shows model display name, effort and branch chips', () => {
-    useSennit.setState({
-      settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5' }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, launch: { thinkingSummaries: false, promptSuggestions: false }, workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} } },
-    })
-    show([], { model: 'opus', effort: 'high', branch: 'fix/x' })
-    expect(screen.getByText('Opus 5.5')).toBeTruthy()
-    expect(screen.getByText('high effort')).toBeTruthy()
+  const withOpus = () => useSennit.setState({
+    settings: { gates: { personal: [], projects: {} }, defaults: {}, notifications: { desktop: false }, sleepAfterMinutes: 30, claudePath: null, cache: { models: [{ value: 'opus', displayName: 'Opus 5.5', supportedEffortLevels: ['low', 'high'] }], account: null, cliVersion: null }, appearance: { theme: 'system', accent: 'lagoon' }, launch: { thinkingSummaries: false, promptSuggestions: false }, workflow: { gates: { planReview: 'ask', taskReview: 'agent_then_human', pushBack: 'auto', dependencyStart: 'auto', absorbChanges: 'auto', taskRequests: 'ask' }, projects: {} } },
+  })
+
+  it('shows model display name, effort, permission mode and branch chips', () => {
+    withOpus()
+    show([], { model: 'opus', effort: 'high', permissionMode: 'acceptEdits', branch: 'fix/x' })
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Effort: high effort' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Permission mode: Accept edits' })).toBeTruthy()
     expect(screen.getByText('fix/x')).toBeTruthy()
   })
 
   it('shows "default effort" and no branch chip when neither is known', () => {
+    withOpus()
     show([], { model: 'opus' })
-    expect(screen.getByText('default effort')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Effort: default effort' })).toBeTruthy()
     expect(screen.queryByTitle('Branch')).toBeNull()
   })
 

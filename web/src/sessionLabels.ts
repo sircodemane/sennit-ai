@@ -2,6 +2,9 @@ import { PERMISSION_MODE_INFO } from '../../shared/types.ts'
 import type { ModelInfo, PermissionMode } from '../../shared/types.ts'
 import type { SettingsItem } from './timeline.ts'
 
+/** The models offered when Claude's list isn't cached yet: its aliases. */
+export const FALLBACK_MODELS: ModelInfo[] = ['default', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, displayName: value }))
+
 /** "high effort", or "default effort" for a session started with the model's default. */
 export function effortLabel(effort?: string): string {
   return `${effort || 'default'} effort`
