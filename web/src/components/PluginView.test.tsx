@@ -46,6 +46,34 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('PluginView commands', () => {
+  it('lists each command under the commands row with its approval', async () => {
+    open(null, plugin({
+      abilities: ['commands'],
+      commands: [
+        { name: 'build', argv: ['npm.exe', 'run', 'my build'], approved: true },
+        { name: 'test', argv: ['vitest'], approved: false },
+      ],
+    }))
+    render(<PluginView />)
+    await userEvent.click(screen.getByRole('button', { name: 'Abilities' }))
+    const build = screen.getByText('build').closest('li')!
+    expect(build.textContent).toContain('npm.exe run "my build"')
+    expect(build.textContent).toContain('approved')
+    expect(build.textContent).not.toContain('asks before')
+    const test = screen.getByText('test').closest('li')!
+    expect(test.textContent).toContain('vitest')
+    expect(test.textContent).toContain('asks before its first run')
+  })
+
+  it('shows no command lines for a plugin with no commands', async () => {
+    open(null, plugin({ abilities: ['commands'], commands: [] }))
+    render(<PluginView />)
+    await userEvent.click(screen.getByRole('button', { name: 'Abilities' }))
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+  })
+})
+
 describe('PluginView', () => {
   it('shows the saved version on its own, with no watcher', async () => {
     open(null, plugin())
