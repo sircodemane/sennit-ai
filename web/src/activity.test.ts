@@ -23,6 +23,18 @@ describe('turnActivity', () => {
     expect(r?.activity).toEqual({ kind: 'thinking' })
   })
 
+  it('is writing while a draft exists and no tool runs', () => {
+    expect(turnActivity(log(['t1', running]), 0, true)?.activity).toEqual({ kind: 'writing' })
+  })
+
+  it('a running tool outranks writing', () => {
+    expect(turnActivity(log(['t1', running], ['t2', call('c1', 'ls')]), 0, true)?.activity).toMatchObject({ kind: 'tool' })
+  })
+
+  it('waiting outranks writing', () => {
+    expect(turnActivity(log(['t1', running]), 1, true)?.activity).toEqual({ kind: 'waiting' })
+  })
+
   it('a later running state in the same turn does not move the start', () => {
     const r = turnActivity(log(['t1', running], ['t2', { type: 'state', state: 'requires_action' }], ['t3', running]), 0)
     expect(r?.startedAt).toBe('t1')

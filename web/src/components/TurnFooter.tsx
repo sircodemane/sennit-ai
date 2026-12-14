@@ -35,6 +35,7 @@ function ActivityLine({ activity, startedAt }: { activity: NonNullable<ReturnTyp
       {activity.kind !== 'waiting' && <span className={styles.spinner} aria-hidden="true" />}
       <span className={styles.what}>
         {activity.kind === 'thinking' && 'Thinking…'}
+        {activity.kind === 'writing' && 'Writing…'}
         {activity.kind === 'waiting' && 'Waiting for you'}
         {activity.kind === 'tool' && (
           <>
@@ -95,7 +96,9 @@ export function TurnFooter({ sessionId }: { sessionId: string }) {
   const openDecisions = useSennit((s) => s.sessions[sessionId]?.openDecisions ?? 0)
   const events = useSennit((s) => s.events[sessionId])
 
-  const turn = useMemo(() => (events ? turnActivity(events, openDecisions) : null), [events, openDecisions])
+  const writing = useSennit((s) => s.drafts[sessionId] !== undefined)
+
+  const turn = useMemo(() => (events ? turnActivity(events, openDecisions, writing) : null), [events, openDecisions, writing])
   const upNext = useMemo(() => (events ? splitUpNext(buildTimeline(events)).upNext : []), [events])
 
   const active = state === 'working' || state === 'starting' || state === 'needs_you'
