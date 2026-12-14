@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { ABILITY_DEFAULTS, abilityForCall, describeCall, formatArgv, parseManifest } from './plugins.ts'
+import {
+  ABILITY_DEFAULTS,
+  abilityForCall,
+  changedLine,
+  describeCall,
+  formatArgv,
+  HOOK_CONFIG_FILES,
+  HOOK_FOLDERS,
+  isSensitivePath,
+  namesPath,
+  normalizePluginPath,
+  parseManifest,
+  runsProjectCode,
+} from './plugins.ts'
 
 describe('parseManifest', () => {
   it('reads a valid manifest', () => {
@@ -144,5 +157,110 @@ describe('abilities', () => {
     expect(describeCall({ op: 'files.remove', path: 'x‮gpj.exe' })).toBe('delete "x\\u{202E}gpj.exe"')
     expect(describeCall({ op: 'files.write', path: 'my "notes".txt', content: 'x' })).toBe('write my "notes".txt')
     expect(describeCall({ op: 'files.write', path: 'src\\a b.ts', content: 'x' })).toBe('write src\\a b.ts')
+  })
+})
+
+describe('normalizePluginPath', () => {
+  it('uses forward slashes, drops leading ./ and trailing /, and folds case on request', () => {
+    expect(normalizePluginPath('.\\sub\\Tool.js', false)).toBe('sub/Tool.js')
+    expect(normalizePluginPath('././a/b/', false)).toBe('a/b')
+    expect(normalizePluginPath('Sub/Tool.JS', true)).toBe('sub/tool.js')
+  })
+})
+
+describe('isSensitivePath', () => {
+  it('flags build files, config files and scripts', () => {
+    for (const p of [
+      'Makefile',
+      'sub/package.json',
+      'gradle/wrapper/gradle-wrapper.properties',
+      '.cargo/config.toml',
+      'tools/run.sh',
+      'bin/deploy',
+      'scripts/x.js',
+      'app.csproj',
+      'x/Directory.Build.props',
+      'rules.mk',
+      'build.gradle.kts',
+      'a/bin/sub/tool',
+    ]) {
+      expect(isSensitivePath(p, false), p).toBe(true)
+    }
+  })
+
+  it('leaves ordinary source and data alone', () => {
+    for (const p of ['src/app.ts', 'README.md', 'data.json', 'tool.js', 'binary/x.txt', 'scripts']) {
+      expect(isSensitivePath(p, false), p).toBe(false)
+    }
+  })
+
+  it('matches spellings of the same path alike', () => {
+    expect(isSensitivePath('./Makefile', false)).toBe(true)
+    expect(isSensitivePath('sub\\package.json', false)).toBe(true)
+    expect(isSensitivePath('tools\\run.sh', false)).toBe(true)
+  })
+
+  it('folds case only when asked', () => {
+    expect(isSensitivePath('MAKEFILE', true)).toBe(true)
+    expect(isSensitivePath('MAKEFILE', false)).toBe(false)
+    expect(isSensitivePath('Run.SH', true)).toBe(true)
+  })
+})
+
+describe('runsProjectCode', () => {
+  it('is true for programs that run project code', () => {
+    for (const argv of [
+      ['npm', 'test'],
+      ['C:\\x\\npx.cmd', 'vitest'],
+      ['cargo', 'test'],
+      ['go', 'generate'],
+      ['python3', '-m', 'pytest'],
+      ['node', '--test'],
+      ['make'],
+      ['/usr/bin/MAKE'],
+      ['gradlew.bat', 'build'],
+    ]) {
+      expect(runsProjectCode(argv), argv.join(' ')).toBe(true)
+    }
+  })
+
+  it('is false for the rest', () => {
+    for (const argv of [['git', 'diff', 'main'], ['cargo', 'fmt'], ['node', 'tool.js'], ['python', 'tool.py'], ['cargo'], []]) {
+      expect(runsProjectCode(argv), argv.join(' ')).toBe(false)
+    }
+  })
+})
+
+describe('namesPath', () => {
+  it('finds a path among the words however it is spelled', () => {
+    expect(namesPath(['node', './tool.js'], 'tool.js', false)).toBe(true)
+    expect(namesPath(['node', '.\\sub\\tool.js'], 'sub/tool.js', false)).toBe(true)
+    expect(namesPath(['./gradlew', 'build'], 'gradlew', false)).toBe(true)
+    expect(namesPath(['node', 'tool.js'], 'other.js', false)).toBe(false)
+  })
+
+  it('folds case only when asked', () => {
+    expect(namesPath(['node', 'TOOL.js'], 'tool.js', true)).toBe(true)
+    expect(namesPath(['node', 'TOOL.js'], 'tool.js', false)).toBe(false)
+  })
+})
+
+describe('changedLine', () => {
+  it('lists the paths', () => {
+    expect(changedLine(['a', 'b'])).toBe('It changed these since you last allowed it: a, b')
+  })
+
+  it('caps at 10 and counts the rest', () => {
+    const paths = Array.from({ length: 12 }, (_, i) => `f${i}`)
+    expect(changedLine(paths)).toBe(
+      `It changed these since you last allowed it: ${paths.slice(0, 10).join(', ')}, and 2 more`,
+    )
+  })
+})
+
+describe('hook lists', () => {
+  it('are the design lists', () => {
+    expect(HOOK_CONFIG_FILES).toEqual(['.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml'])
+    expect(HOOK_FOLDERS).toEqual(['.husky', '.githooks'])
   })
 })

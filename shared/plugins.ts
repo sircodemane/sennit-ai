@@ -84,6 +84,168 @@ export function formatArgv(argv: string[]): string {
   return argv.map((part) => (part === '' || /[\s"']/.test(part) || UNSEEN.test(part) ? quoted(part) : part)).join(' ')
 }
 
+/** Files that run when the person commits, besides the hook folders. */
+export const HOOK_CONFIG_FILES: readonly string[] = [
+  '.pre-commit-config.yaml',
+  'lefthook.yml',
+  '.lefthook.yml',
+  'lefthook-local.yml',
+]
+export const HOOK_FOLDERS: readonly string[] = ['.husky', '.githooks']
+
+/** Build and config files, matched on a path's last segment (case-folded on Windows). `*` stands for any text. */
+export const SENSITIVE_NAMES: readonly string[] = [
+  'Makefile',
+  'makefile',
+  'GNUmakefile',
+  '*.mk',
+  'package.json',
+  '.npmrc',
+  '*.gradle',
+  '*.gradle.kts',
+  'gradlew',
+  'gradlew.bat',
+  'pom.xml',
+  'mvnw',
+  'mvnw.cmd',
+  'Cargo.toml',
+  'build.rs',
+  'pyproject.toml',
+  'setup.py',
+  'setup.cfg',
+  'tox.ini',
+  'noxfile.py',
+  'conftest.py',
+  'CMakeLists.txt',
+  '*.cmake',
+  'meson.build',
+  'Justfile',
+  'justfile',
+  'Taskfile.yml',
+  'Rakefile',
+  'Gemfile',
+  'go.mod',
+  '*.csproj',
+  '*.sln',
+  'Directory.Build.*',
+  '.gitattributes',
+]
+
+/** Patterns that need the folder as well: matched on the path's last segments. */
+export const SENSITIVE_PATHS: readonly string[] = ['gradle/wrapper/*', '.cargo/config*']
+
+/** Script and binary extensions. General source extensions (.js, .ts, .py, .rb) are deliberately not here. */
+export const SENSITIVE_EXTENSIONS: readonly string[] = [
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.ps1',
+  '.psm1',
+  '.bat',
+  '.cmd',
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+]
+
+/** Folders whose every file counts as a script. */
+export const SENSITIVE_FOLDERS: readonly string[] = ['bin', 'scripts']
+
+/** Programs that run the project's own code whatever they are given. */
+export const CODE_PROGRAMS: readonly string[] = [
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'bun',
+  'deno',
+  'tsx',
+  'ts-node',
+  'vitest',
+  'jest',
+  'mocha',
+  'pytest',
+  'tox',
+  'nox',
+  'make',
+  'gradle',
+  'gradlew',
+  'mvn',
+  'mvnw',
+  'rake',
+  'bundle',
+  'just',
+  'task',
+  'phpunit',
+  'rspec',
+]
+
+/** Programs that run project code only for certain first arguments. */
+export const CODE_PROGRAMS_WITH_ARG: Readonly<Record<string, readonly string[]>> = {
+  cargo: ['test', 'run', 'bench', 'build'],
+  go: ['test', 'run', 'generate', 'build'],
+  dotnet: ['test', 'run', 'build'],
+  python: ['-m'],
+  python3: ['-m'],
+  py: ['-m'],
+  node: ['--test'],
+}
+
+/** A path as it is compared: `/` separated, no leading `./` or trailing `/`, lower-cased when `fold` (Windows). */
+export function normalizePluginPath(p: string, fold: boolean): string {
+  let out = p.replace(/\\/g, '/')
+  while (out.startsWith('./')) out = out.slice(2)
+  out = out.replace(/\/+$/, '')
+  return fold ? out.toLowerCase() : out
+}
+
+/** Whether `text` matches `pattern`, where `*` is any run of characters. */
+function globMatches(pattern: string, text: string): boolean {
+  const re = pattern
+    .split('*')
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*')
+  return new RegExp(`^${re}$`).test(text)
+}
+
+/** Whether a project-relative path is a build file, a config file or a script: a change to it can change what runs. */
+export function isSensitivePath(rel: string, fold: boolean): boolean {
+  const segments = normalizePluginPath(rel, fold).split('/')
+  const last = segments[segments.length - 1] ?? ''
+  const cased = (s: string): string => (fold ? s.toLowerCase() : s)
+  if (SENSITIVE_NAMES.some((n) => globMatches(cased(n), last))) return true
+  if (SENSITIVE_EXTENSIONS.some((e) => last.endsWith(e))) return true
+  if (segments.slice(0, -1).some((s) => SENSITIVE_FOLDERS.includes(s))) return true
+  return SENSITIVE_PATHS.some((p) => {
+    const size = p.split('/').length
+    return segments.length >= size && globMatches(cased(p), segments.slice(-size).join('/'))
+  })
+}
+
+/** Whether a command runs the project's own code without naming it (npm test, cargo test, pytest, ...). */
+export function runsProjectCode(argv: string[]): boolean {
+  const first = argv[0]
+  if (first === undefined) return false
+  const base = (first.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase().replace(/\.(exe|cmd|bat)$/, '')
+  if (CODE_PROGRAMS.includes(base)) return true
+  const args = CODE_PROGRAMS_WITH_ARG[base]
+  return args !== undefined && argv[1] !== undefined && args.includes(argv[1])
+}
+
+/** Whether any word of a command, read as a path, is `rel`. */
+export function namesPath(argv: string[], rel: string, fold: boolean): boolean {
+  const want = normalizePluginPath(rel, fold)
+  return argv.some((part) => normalizePluginPath(part, fold) === want)
+}
+
+/** The re-ask's detail line: what the plugin changed, at most 10 paths. */
+export function changedLine(paths: string[]): string {
+  const shown = paths.slice(0, 10).map(shownPath).join(', ')
+  const more = paths.length > 10 ? `, and ${paths.length - 10} more` : ''
+  return `It changed these since you last allowed it: ${shown}${more}`
+}
+
 /** A path in an ask's copy: quoted, with unseen characters as their codes, only when it has one. */
 function shownPath(p: string): string {
   return UNSEEN.test(p) ? quoted(p) : p
