@@ -69,6 +69,8 @@ export class PluginCommands {
   private readonly perPlugin: number
   private readonly createJob: () => KillOnCloseJob | null
   private readonly killTree: typeof killTree
+  private readonly closeGraceMs: number
+  private readonly spawn: typeof spawn
   private readonly runs = new Map<string, Set<Run>>()
 
   constructor(o: {
@@ -77,7 +79,13 @@ export class PluginCommands {
     perPlugin?: number
     createJob?: () => KillOnCloseJob | null
     killTree?: typeof killTree
+    /** How long to wait for 'close' after the exit or the kill before settling anyway (default 2000). */
+    closeGraceMs?: number
+    /** Test seam: starts the process (default `child_process.spawn`). */
+    spawn?: typeof spawn
   } = {}) {
+    this.closeGraceMs = o.closeGraceMs ?? CLOSE_GRACE_MS
+    this.spawn = o.spawn ?? spawn
     this.timeoutMs = o.timeoutMs ?? TIMEOUT_MS
     this.outputBytes = o.outputBytes ?? OUTPUT_BYTES
     this.perPlugin = o.perPlugin ?? PER_PLUGIN
@@ -148,6 +156,7 @@ export class PluginCommands {
     let killed = false
     let closed = false
     let exitCode: number | null = null
+    let exited = false
     let timer: NodeJS.Timeout | undefined
     let graceTimer: NodeJS.Timeout | undefined
 
@@ -173,10 +182,11 @@ export class PluginCommands {
     }
     // A leftover that holds a pipe open would keep 'close' from ever coming: give up on it after a grace.
     const awaitClose = () => {
-      if (graceTimer === undefined) graceTimer = setTimeout(onClosed, CLOSE_GRACE_MS).unref()
+      if (graceTimer === undefined) graceTimer = setTimeout(onClosed, this.closeGraceMs).unref()
     }
     const stop = (reason: string) => {
-      if (settled || stopReason !== undefined) return
+      // Once the command has exited its result stands; only the wait for 'close' (or its grace) is left.
+      if (settled || stopReason !== undefined || exited) return
       stopReason = reason
       clearTimeout(timer)
       const pid = child?.pid
@@ -193,7 +203,7 @@ export class PluginCommands {
     }
 
     try {
-      child = spawn(argv[0], argv.slice(1), {
+      child = this.spawn(argv[0], argv.slice(1), {
         shell: false,
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -206,6 +216,12 @@ export class PluginCommands {
       return { done, stop }
     }
     const pid = child.pid
+    // First, before anything that could throw: a failed spawn (pid undefined) reports itself only through 'error', and
+    // an 'error' with no listener would crash Sennit. After a successful spawn, 'error' means a kill or send failed; the
+    // run still settles by its exit or its stop, so there is nothing to do.
+    child.on('error', (e) => {
+      if (pid === undefined) settle({ error: startError(argv[0], e) })
+    })
     if (pid !== undefined) {
       job = this.createJob()
       if (job && !job.assign(pid)) {
@@ -214,12 +230,12 @@ export class PluginCommands {
         job = null
       }
     }
-    child.stdout!.on('data', (b: Buffer) => out.push(b))
-    child.stderr!.on('data', (b: Buffer) => err.push(b))
-    child.on('error', (e) => {
-      if (pid === undefined) settle({ error: startError(argv[0], e) })
-    })
+    // A spawn that failed with EMFILE or ENFILE has no stdio streams.
+    child.stdout?.on('data', (b: Buffer) => out.push(b))
+    child.stderr?.on('data', (b: Buffer) => err.push(b))
     child.on('exit', (code) => {
+      exited = true
+      clearTimeout(timer) // the time limit is for the command, not for a leftover holding its pipes
       exitCode = code
       if (stopReason === undefined) {
         // The command is done; whatever it left behind goes too. Windows: close the job. Elsewhere the group outlives its leader.

@@ -1,4 +1,6 @@
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
+import { PassThrough } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -172,6 +174,81 @@ describe('PluginCommands.run', () => {
     const c = make({ createJob })
     await expect(c.run('p', [node, fixture('forever.mjs')], process.cwd(), AbortSignal.abort())).rejects.toThrow('stopped')
     expect(createJob).not.toHaveBeenCalled()
+  })
+
+  describe('with a stand-in child process', () => {
+    /** A child that does only what the test makes it do. `stdio: false` is what Node returns when spawn fails with EMFILE. */
+    const fakeChild = (o: { pid?: number; stdio?: boolean } = {}) =>
+      Object.assign(new EventEmitter(), {
+        pid: 'pid' in o ? o.pid : 4242,
+        stdout: o.stdio === false ? null : new PassThrough(),
+        stderr: o.stdio === false ? null : new PassThrough(),
+      })
+    const withChild = (child: ReturnType<typeof fakeChild>, o: ConstructorParameters<typeof PluginCommands>[0] = {}) => {
+      const tree = vi.fn(async () => {})
+      const c = make({ createJob: () => null, killTree: tree, spawn: (() => child) as never, ...o })
+      return { c, tree }
+    }
+    afterEach(() => { vi.useRealTimers() })
+
+    it('a stop after the command exited leaves its result alone', async () => {
+      const child = fakeChild()
+      const { c } = withChild(child)
+      const run = c.run('p', ['prog'], process.cwd())
+      child.stdout!.write('done\n')
+      child.emit('exit', 0, null) // a leftover still holds the pipe, so no 'close' yet
+      const stopped = c.stopFor('p')
+      child.emit('close', 0, null)
+      await expect(run).resolves.toMatchObject({ exitCode: 0, stdout: 'done\n' })
+      await stopped
+    })
+
+    it('the time limit ends with the exit', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const child = fakeChild()
+      const { c, tree } = withChild(child, { timeoutMs: 1000 })
+      const run = c.run('p', ['prog'], process.cwd())
+      child.emit('exit', 0, null)
+      await vi.advanceTimersByTimeAsync(1000)
+      child.emit('close', 0, null)
+      await expect(run).resolves.toMatchObject({ exitCode: 0 })
+      expect(tree.mock.calls.length).toBe(process.platform === 'win32' ? 0 : 1) // only the post-exit group sweep
+    })
+
+    it("resolves after closeGraceMs when 'close' never comes after the exit", async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const child = fakeChild()
+      const { c } = withChild(child, { closeGraceMs: 50 })
+      const run = c.run('p', ['prog'], process.cwd())
+      child.emit('exit', 7, null)
+      await vi.advanceTimersByTimeAsync(50)
+      await expect(run).resolves.toMatchObject({ exitCode: 7 })
+      expect(c.running('p')).toBe(0)
+    })
+
+    it("rejects a stopped run after closeGraceMs when 'close' never comes after the kill", async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const child = fakeChild()
+      const { c, tree } = withChild(child, { closeGraceMs: 50 })
+      const run = c.run('p', ['prog'], process.cwd())
+      run.catch(() => {})
+      const stopped = c.stopFor('p')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tree).toHaveBeenCalledWith(4242)
+      await vi.advanceTimersByTimeAsync(50)
+      await expect(run).rejects.toThrow(new CommandError('stopped'))
+      await stopped
+    })
+
+    it('survives a spawn that fails with no stdio (EMFILE)', async () => {
+      const child = fakeChild({ pid: undefined, stdio: false })
+      const { c } = withChild(child)
+      const run = c.run('p', ['prog'], process.cwd())
+      expect(c.running('p')).toBe(1)
+      child.emit('error', Object.assign(new Error('spawn prog EMFILE'), { code: 'EMFILE' }))
+      await expect(run).rejects.toThrow(new CommandError('could not start prog: spawn prog EMFILE'))
+      expect(c.running('p')).toBe(0)
+    })
   })
 
   it('runs at most perPlugin commands of one plugin at once', async () => {
