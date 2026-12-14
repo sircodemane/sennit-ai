@@ -52,7 +52,7 @@ It changed these since you last allowed it: tool.js, Makefile
 
 Any allow marks those changes seen for that command. At the ask gate, and for a new command, the usual ask shows the same "It changed these…" line when there are changes. At most 10 files are listed, then "and N more" (my call).
 
-**Hook writes.** A plugin write or delete under `.husky/`, `.githooks/`, the folder `git config --get core.hooksPath` names for the project (read when the project is a git repo, cached until the project's `.git/config` changes; my call), or to `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml` or `lefthook-local.yml`, always asks, even at allow:
+**Hook writes.** A plugin write or delete under `.husky/`, `.githooks/`, the folder `git config --get core.hooksPath` names for the project (found with `git rev-parse --git-path hooks` on each hook-relevant write, which honours `core.hooksPath`; no cache; my call), or to `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml` or `lefthook-local.yml`, always asks, even at allow:
 
 ```
 Diff viewer wants to write .husky/pre-commit
@@ -70,7 +70,7 @@ No Always allow on this card (my call): allowing it forever would quietly bring 
 
 - How the list matches (globs vs. a small matcher), as long as the tests pin each entry's behaviour.
 - The storage shape for changes and "last allowed" times.
-- Where the core.hooksPath cache lives.
+
 
 **Commands that run project code** (the person, 2026-12-13: the middle option). For a command that runs the project's own code without naming it, *any* file the plugin changed since the person last allowed it re-asks, not only sensitive ones. A command counts as one by its program (base name, case-insensitive, `.exe`/`.cmd` stripped) and, for some programs, its first argument (my call on the exact list; kept beside the sensitive-file list):
 - Any use of: `npm`, `npx`, `pnpm`, `yarn`, `bun`, `deno`, `tsx`, `ts-node`, `vitest`, `jest`, `mocha`, `pytest`, `tox`, `nox`, `make`, `gradle`, `gradlew`, `mvn`, `mvnw`, `rake`, `bundle`, `just`, `task`, `phpunit`, `rspec`.
