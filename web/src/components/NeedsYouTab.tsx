@@ -7,11 +7,11 @@ import styles from './NeedsYouTab.module.css'
 /**
  * Needs you, shrunk to a strip while the subagent panel has its place (middle window widths). It shows the count only:
  * a decision arriving updates it and takes the attention colour, but never swaps Needs you back by itself. Clicking it,
- * or Esc on it, closes the panel and brings Needs you back.
+ * or Esc on it, closes the panel and brings Needs you back. `onOpen` replaces that (a plugin beside its session closes).
  */
-export function NeedsYouTab() {
+export function NeedsYouTab({ onOpen }: { onOpen?: () => void } = {}) {
   const n = useSennit(attentionCount)
-  const close = () => closeAgentPanel({ restoreFocus: true })
+  const close = () => (onOpen ? onOpen() : closeAgentPanel({ restoreFocus: true }))
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return
     e.preventDefault()

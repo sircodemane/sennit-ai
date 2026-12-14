@@ -1,3 +1,4 @@
+import type { PluginAsk, PluginSummary } from './plugins.ts'
 import type { FeatureView, SessionWorkflowTag, WorkflowSettings } from './workflow.ts'
 
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
@@ -120,7 +121,7 @@ export type Health = {
   store: { path: string; writable: boolean }
 }
 
-export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string; features: FeatureView[] }
+export type Snapshot = { projects: ProjectInfo[]; sessions: SessionSummary[]; decisions: Decision[]; settings: Settings; health: Health; homeDir: string; features: FeatureView[]; plugins: PluginSummary[]; pluginAsks: PluginAsk[] }
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'session.event'; sessionId: string; envelope: EventEnvelope }
@@ -133,3 +134,7 @@ export type ServerEvent =
   | { type: 'feature.removed'; featureId: string }
   | { type: 'settings'; settings: Settings }
   | { type: 'health'; health: Health }
+  | { type: 'plugins'; plugins: PluginSummary[] }
+  | { type: 'plugin.ask.opened'; ask: PluginAsk }
+  | { type: 'plugin.ask.closed'; id: string }
+  | { type: 'plugin.work'; pluginId: string; revision: number }

@@ -62,7 +62,7 @@ describe('startHttpServer', { timeout: 60_000 }, () => {
     // M4: the page may not be framed (clickjacking)
     for (const page of [root, await fetch(`${s.base}/sessions/abc`), await fetch(`${s.base}/index.html`)]) {
       expect(page.headers.get('x-frame-options')).toBe('DENY')
-      expect(page.headers.get('content-security-policy')).toBe("frame-ancestors 'none'")
+      expect(page.headers.get('content-security-policy')).toBe("frame-ancestors 'none'; frame-src 'none'")
     }
 
     const js = await fetch(`${s.base}/assets/app.js`)

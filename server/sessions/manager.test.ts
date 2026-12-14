@@ -31,6 +31,7 @@ async function setup(scenarios: string[], opts: {
   home?: string
   branchOf?: (dir: string) => Promise<string | undefined>
   workflowLaunch?: SessionManagerDeps['workflowLaunch']
+  plainLaunch?: SessionManagerDeps['plainLaunch']
   repairCrash?: SessionManagerDeps['repairCrash']
 } = {}) {
   let home = opts.home
@@ -69,6 +70,7 @@ async function setup(scenarios: string[], opts: {
     broadcast: (e) => events.push(e),
     branchOf: opts.branchOf ?? (async () => undefined),
     ...(opts.workflowLaunch ? { workflowLaunch: opts.workflowLaunch } : {}),
+    ...(opts.plainLaunch ? { plainLaunch: opts.plainLaunch } : {}),
     ...(opts.repairCrash ? { repairCrash: opts.repairCrash } : {}),
   })
   managers.push(manager)
@@ -146,6 +148,27 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     expect(reply.response.response.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny' })
     expect(t.settings.defaults[t.project.id]).toBeUndefined()
     expect(JSON.stringify(t.settings.gates)).not.toContain('builtin:')
+  })
+
+  it('launches a plain session with plainLaunch tools and dirs, and a workflow session without them', async () => {
+    const host: ToolHost = { tools: () => [], call: async () => ({ ok: true, text: 'ok' }) }
+    const plainLaunch = vi.fn((_meta: SessionMeta) => ({ tools: host, addDirs: ['/p/plugins'], allowedTools: ['mcp__sennit__list_plugins'] }))
+    const t = await setup(['turn.json'], {
+      plainLaunch,
+      workflowLaunch: () => ({ briefFile: '/b/x.md', allowedTools: [], tools: host }),
+    })
+    const plain = await t.manager.create(t.request({ prompt: 'hi' }))
+    await t.stateIs(plain.id, 'done_unread')
+    const [head] = await t.transcript(0)
+    expect(head.argv).toEqual(expect.arrayContaining(['--add-dir', '/p/plugins', '--allowedTools', 'mcp__sennit__list_plugins']))
+    expect(plainLaunch).toHaveBeenCalledWith(expect.objectContaining({ id: plain.id }))
+    const init = await waitFor(async () => (await t.transcript(0)).find((f) => f.type === 'control_request' && f.request?.subtype === 'initialize'), 'initialize')
+    expect(init.request.sdkMcpServers).toEqual(['sennit'])
+
+    await t.manager.create(t.request({ prompt: 'plan', workflow: { featureId: 'f', role: 'planning', kind: 'planning' } }))
+    const [wfHead] = await waitFor(async () => (await t.transcript(1).catch(() => [])).length > 0 && (await t.transcript(1)), 'transcript')
+    expect(wfHead.argv).not.toContain('--add-dir')
+    expect(plainLaunch).toHaveBeenCalledTimes(1)
   })
 
   it('ignores a title on a plain session', async () => {

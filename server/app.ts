@@ -17,6 +17,12 @@ import { dbFile } from './db/db.ts'
 import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
+import { PluginAbilities } from './plugins/abilities.ts'
+import { PluginAsks } from './plugins/asks.ts'
+import { PluginStore } from './plugins/store.ts'
+import { pluginTools } from './plugins/tools.ts'
+import { pluginWatchers } from './plugins/watch.ts'
+import { pluginsDir, readWork, workDir } from './plugins/work.ts'
 import { ProjectStore } from './store/projects.ts'
 import type { SessionMeta } from './store/session-log.ts'
 import { WorkflowRunner } from './workflow/runner.ts'
@@ -101,6 +107,8 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
   let projects: ProjectStore | undefined
   let manager: SessionManager | undefined
   let runner: WorkflowRunner | undefined
+  let pluginStore: PluginStore | undefined
+  let pluginAbilities: PluginAbilities | undefined
   let writeSettings: (() => Promise<void>) | undefined
   const loaded = <T>(value: T | undefined, what: string): T => {
     if (value === undefined) throw new Error(`${what} not loaded yet.`)
@@ -121,7 +129,11 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     health,
     homeDir: os.homedir(),
     features: runner?.list() ?? [],
+    plugins: pluginStore?.list() ?? [],
+    pluginAsks: pluginAsks.list(),
   }))
+  const pluginAsks = new PluginAsks((e) => hub.broadcast(e))
+  const pluginWork = pluginWatchers({ home: () => home, broadcast: (e) => hub.broadcast(e) })
 
   // What Claude reports about itself (CLI version, models, account), from a session's start-up or from readClaudeInfo.
   const saveCache = async (cache: Settings['cache']): Promise<void> => {
@@ -178,6 +190,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       infoAbort.abort()
       await infoRun // never rejects; Claude is gone once it settles
       try {
+        pluginWork.stopAll()
         await runner?.shutdown()
       } finally {
         try {
@@ -206,6 +219,15 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     get workflow() {
       return loaded(runner, 'Workflow runner is')
     },
+    get plugins() {
+      return loaded(pluginStore, 'Plugins are')
+    },
+    get pluginAbilities() {
+      return loaded(pluginAbilities, 'Plugins are')
+    },
+    pluginAsks,
+    pluginWork,
+    home: () => home,
     pickFolder,
     getSettings: currentSettings,
     // The route has validated the body already and broadcasts `settings` after this resolves. The cache is
@@ -261,6 +283,19 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     // Every write of the settings row goes through this one queue and saves the settings as they are then.
     const save = settingsWriter(store, currentSettings)
     writeSettings = save
+    const plugins = new PluginStore(store)
+    pluginStore = plugins
+    const broadcastPlugins = (): void => hub.broadcast({ type: 'plugins', plugins: plugins.list() })
+    pluginAbilities = new PluginAbilities({
+      store: plugins,
+      asks: pluginAsks,
+      projectPath: (id) => projectStore.get(id)?.path,
+      workManifest: async (id) => {
+        const read = await readWork(workDir(home, id))
+        return read.ok ? read.manifest : undefined
+      },
+      onPluginsChanged: broadcastPlugins,
+    })
     const sessions: SessionManager = new SessionManager({
       home,
       db: store,
@@ -274,8 +309,20 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
       broadcast: (e) => {
         hub.broadcast(e)
         runner?.observe(e)
+        if (e.type === 'session.removed') {
+          // A deleted session no longer holds any plugin's work folder.
+          const held = plugins.list().filter((p) => p.work?.holderSessionId === e.sessionId)
+          for (const p of held) plugins.releaseWork(p.id)
+          if (held.length > 0) broadcastPlugins()
+        }
       },
       workflowLaunch: (meta) => runner?.launchFor(meta),
+      // Plain sessions host the plugin tools. They are allowed without asking: the person asked for a plugin by
+      // chatting, and the tools only touch Sennit's own plugin folders and database.
+      plainLaunch: (meta) => {
+        const tools = pluginTools({ home, store: plugins, sessionId: meta.id, onChange: broadcastPlugins })
+        return { tools, addDirs: [pluginsDir(home)], allowedTools: tools.tools().map((t) => `mcp__sennit__${t.name}`) }
+      },
     })
     manager = sessions
     await sessions.load()

@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest'
+import type { ServerEvent } from '../../shared/types.ts'
+import type { PluginAsk } from '../../shared/plugins.ts'
+import { InboxGone } from '../sessions/inbox.ts'
+import { PluginAsks } from './asks.ts'
+
+const base: Omit<PluginAsk, 'id' | 'createdAt'> = { pluginId: 'p1', pluginName: 'Diff viewer', ability: 'files.read', what: 'read src/app.ts' }
+
+function make() {
+  const events: ServerEvent[] = []
+  return { events, asks: new PluginAsks((e) => events.push(e)) }
+}
+
+describe('PluginAsks', () => {
+  it('broadcasts an opened ask and stays pending', async () => {
+    const { asks, events } = make()
+    let settled = false
+    void asks.ask(base).then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ type: 'plugin.ask.opened', ask: { ...base } })
+    expect(asks.list()).toHaveLength(1)
+  })
+
+  it('answer resolves the ask and broadcasts closed; a second answer throws InboxGone', async () => {
+    const { asks, events } = make()
+    const p = asks.ask(base)
+    const id = asks.list()[0].id
+    asks.answer(id, { allow: true, always: false })
+    expect(await p).toEqual({ allow: true, always: false })
+    expect(events[1]).toEqual({ type: 'plugin.ask.closed', id })
+    expect(() => asks.answer(id, { allow: false, always: false })).toThrow(InboxGone)
+  })
+
+  it('withdrawFor denies and closes only that plugin', async () => {
+    const { asks, events } = make()
+    const a = asks.ask(base)
+    void asks.ask({ ...base, pluginId: 'p2' })
+    asks.withdrawFor('p1')
+    expect(await a).toEqual({ allow: false, always: false })
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toHaveLength(1)
+    expect(asks.list().map((x) => x.pluginId)).toEqual(['p2'])
+  })
+
+  it('an identical pending ask is joined: one opened event, one entry, and the answer resolves both callers', async () => {
+    const { asks, events } = make()
+    const first = asks.ask(base)
+    const second = asks.ask({ ...base })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(1)
+    expect(asks.list()).toHaveLength(1)
+    asks.answer(asks.list()[0].id, { allow: true, always: false })
+    expect(await first).toEqual({ allow: true, always: false })
+    expect(await second).toEqual({ allow: true, always: false })
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toHaveLength(1)
+    expect(asks.list()).toEqual([])
+  })
+
+  it('a different what, ability or plugin still opens its own ask', () => {
+    const { asks, events } = make()
+    void asks.ask(base)
+    void asks.ask({ ...base, what: 'read src/other.ts' })
+    void asks.ask({ ...base, ability: 'data' })
+    void asks.ask({ ...base, pluginId: 'p2' })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(4)
+    expect(asks.list()).toHaveLength(4)
+  })
+
+  it('withdrawFor denies every joined caller', async () => {
+    const { asks } = make()
+    const first = asks.ask(base)
+    const second = asks.ask(base)
+    asks.withdrawFor('p1')
+    expect(await first).toEqual({ allow: false, always: false })
+    expect(await second).toEqual({ allow: false, always: false })
+  })
+
+  it('a caller that goes away is denied; the ask stays while another caller waits', async () => {
+    const { asks, events } = make()
+    const gone = new AbortController()
+    const first = asks.ask(base, gone.signal)
+    const second = asks.ask(base)
+    gone.abort()
+    expect(await first).toEqual({ allow: false, always: false })
+    expect(asks.list()).toHaveLength(1)
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toHaveLength(0)
+    asks.answer(asks.list()[0].id, { allow: true, always: false })
+    expect(await second).toEqual({ allow: true, always: false })
+  })
+
+  it('withdraws an ask when its last caller goes away; a late answer gets InboxGone', async () => {
+    const { asks, events } = make()
+    const one = new AbortController()
+    const two = new AbortController()
+    const first = asks.ask(base, one.signal)
+    const second = asks.ask(base, two.signal)
+    const id = asks.list()[0].id
+    one.abort()
+    two.abort()
+    expect(await first).toEqual({ allow: false, always: false })
+    expect(await second).toEqual({ allow: false, always: false })
+    expect(asks.list()).toEqual([])
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toEqual([{ type: 'plugin.ask.closed', id }])
+    expect(() => asks.answer(id, { allow: true, always: true })).toThrow(InboxGone)
+  })
+
+  it('denies a caller already gone without opening an ask', async () => {
+    const { asks, events } = make()
+    const gone = new AbortController()
+    gone.abort()
+    expect(await asks.ask(base, gone.signal)).toEqual({ allow: false, always: false })
+    expect(asks.list()).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it('lists oldest first', () => {
+    const { asks } = make()
+    void asks.ask({ ...base, what: 'one' })
+    void asks.ask({ ...base, what: 'two' })
+    expect(asks.list().map((x) => x.what)).toEqual(['one', 'two'])
+  })
+})

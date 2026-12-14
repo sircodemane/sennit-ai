@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { closeAgentPanel, isAgentPanelOpen } from '../agentPanel.ts'
+import { closePlugin } from '../pluginActions.ts'
 import { useAttention } from '../attention.ts'
 import { useSennit } from '../store.ts'
 import { useAppearance } from '../theme.ts'
@@ -13,6 +14,7 @@ import { FeatureScreen } from './feature/FeatureScreen.tsx'
 import { HealthStrip } from './HealthStrip.tsx'
 import { Inbox } from './Inbox.tsx'
 import { NeedsYouTab } from './NeedsYouTab.tsx'
+import { PluginView } from './PluginView.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { StreamList } from './StreamList.tsx'
 
@@ -46,9 +48,14 @@ export function App() {
   const selectedFeatureId = useSennit((s) => s.selectedFeatureId)
   const mode = usePanelMode()
   const panelOpen = useSennit(isAgentPanelOpen)
+  const openPlugin = useSennit((s) => s.openPlugin)
+  const besideKnown = useSennit((s) => s.openPlugin?.besideSessionId != null && s.openPlugin.besideSessionId in s.sessions)
   const panelSet = useSennit((s) => s.agentPanel !== null)
-  // The subagent panel has Needs you's place (middle widths only): Needs you hides, still mounted, behind a tab.
-  const agentsOpen = panelOpen && mode === 'middle' && view === 'main' && selectedFeatureId === null
+  // A plugin beside its session takes Needs you's place: Needs you hides, still mounted, behind a tab.
+  const split = openPlugin !== null && besideKnown && view === 'main' && selectedFeatureId === null
+  // The subagent panel has Needs you's place the same way (middle widths only), except in a Split, which has no panel.
+  const agentsOpen = panelOpen && mode === 'middle' && view === 'main' && selectedFeatureId === null && !split
+  const pluginAlone = openPlugin !== null && !split && view === 'main' && selectedFeatureId === null
   useAttention()
   useAppearance()
 
@@ -67,7 +74,7 @@ export function App() {
     <div className={styles.app}>
       {connection === 'lost' && <div className={styles.reconnect}>Reconnecting…</div>}
       <HealthStrip />
-      <div className={styles.layout} data-agents-open={agentsOpen}>
+      <div className={styles.layout} data-agents-open={agentsOpen || split}>
         <StreamList />
         {view === 'settings' ? (
           <SettingsPage />
@@ -77,14 +84,27 @@ export function App() {
               <NoticeStrip />
               {selectedFeatureId !== null ? (
                 <FeatureScreen />
+              ) : split ? (
+                <div className={styles.split}>
+                  {/* No subagent panel: beside the chat's ~520px it would leave the chat a sliver. Agents show inline. */}
+                  <div className={styles.splitChat}>
+                    <Conversation>
+                      <Composer />
+                    </Conversation>
+                  </div>
+                  <PluginView />
+                </div>
+              ) : pluginAlone ? (
+                <PluginView />
               ) : (
                 <Conversation subagentPanel>
                   <Composer />
                 </Conversation>
               )}
             </div>
-            <Inbox hidden={agentsOpen} />
+            <Inbox hidden={agentsOpen || split} />
             {agentsOpen && <NeedsYouTab />}
+            {split && <NeedsYouTab onOpen={closePlugin} />}
           </>
         )}
       </div>

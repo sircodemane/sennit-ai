@@ -12,7 +12,7 @@ const dec = (id: string): Decision => ({ id, sessionId: 's1', createdAt: 't', ki
 const snapshot = (decisions: Decision[], desktop = true) =>
   handleServerEvent({
     type: 'snapshot',
-    snapshot: { projects: [], sessions: [{ id: 's1', title: 'Sess' } as never], decisions, settings: settings(desktop), health: {} as never, homeDir: '/home/me', features: [] },
+    snapshot: { projects: [], sessions: [{ id: 's1', title: 'Sess' } as never], decisions, settings: settings(desktop), health: {} as never, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [] },
   })
 
 const created: { text: string; onclick?: () => void }[] = []
@@ -124,5 +124,12 @@ describe('watchAttention', () => {
     stop = watchAttention()
     snapshot([])
     expect(() => handleServerEvent({ type: 'decision.opened', decision: dec('b') })).not.toThrow()
+  })
+})
+
+describe('attentionCount plugin asks', () => {
+  it('counts plugin asks with decisions', () => {
+    const ask = { id: 'k', pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' } as const
+    expect(attentionCount({ ...initialState, decisions: [dec('d1')], pluginAsks: [ask, { ...ask, id: 'k2' }] })).toBe(3)
   })
 })

@@ -1,6 +1,7 @@
 import { Button } from '../ui/Button.tsx'
 import { Logo } from '../ui/Logo.tsx'
 import { useSennit } from '../store.ts'
+import { PluginList } from './PluginList.tsx'
 import { AddProject } from './AddProject.tsx'
 import { ProjectGroup } from './ProjectGroup.tsx'
 import { QuitButton } from './QuitButton.tsx'
@@ -26,6 +27,7 @@ export function StreamList() {
           features={Object.values(features).filter((f) => f.projectId === p.id)}
         />
       ))}
+      <PluginList />
       <div className={styles.bottom}>
         <AddProject />
         <div className={styles.bottomRow}>

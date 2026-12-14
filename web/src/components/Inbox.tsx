@@ -1,8 +1,10 @@
 import { useMemo } from 'react'
+import { openPluginOnItsOwn } from '../pluginActions.ts'
 import { featureCards } from '../featureLabels.ts'
 import { useSennit } from '../store.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
+import { PluginAskCard } from './PluginAskCard.tsx'
 import { AskCard, StartReadyCard } from './feature/AskCard.tsx'
 import { FeatureCard } from './feature/FeatureCard.tsx'
 import styles from './Inbox.module.css'
@@ -14,13 +16,14 @@ import styles from './Inbox.module.css'
 export function Inbox({ hidden }: { hidden?: boolean }) {
   const decisions = useSennit((s) => s.decisions)
   const features = useSennit((s) => s.features)
+  const pluginAsks = useSennit((s) => s.pluginAsks)
   const cards = useMemo(() => featureCards(features), [features])
   return (
     <aside className={styles.inbox} data-region="inbox" aria-label="Needs you" hidden={hidden}>
       <h2 className={styles.title}>
-        Needs you <Badge count={decisions.length + cards.length} />
+        Needs you <Badge count={decisions.length + cards.length + pluginAsks.length} />
       </h2>
-      {decisions.length + cards.length === 0 && <p className={styles.empty}>Nothing needs you right now.</p>}
+      {decisions.length + cards.length + pluginAsks.length === 0 && <p className={styles.empty}>Nothing needs you right now.</p>}
       {cards.map((c) => {
         const a = c.attention
         if (a.kind === 'ask') {
@@ -32,6 +35,9 @@ export function Inbox({ hidden }: { hidden?: boolean }) {
         }
         return <FeatureCard key={`${c.feature.id}:${a.kind}`} feature={c.feature} attention={a} />
       })}
+      {pluginAsks.map((a) => (
+        <PluginAskCard key={a.id} ask={a} onOpen={() => openPluginOnItsOwn(a.pluginId)} />
+      ))}
       {decisions.map((d) => (
         <DecisionCard key={d.id} decision={d} />
       ))}

@@ -3,6 +3,7 @@ import { applyServerEvent, initialState } from './store.ts'
 import type { State } from './store.ts'
 import type { Decision, EventEnvelope, Health, ServerEvent, SessionSummary, Settings, Snapshot } from '../../shared/types.ts'
 import { featureView } from './test/features.ts'
+import type { PluginAsk, PluginSummary } from '../../shared/plugins.ts'
 
 const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id, projectId: 'p1', title: id, cwd: '/x', model: 'm', permissionMode: 'default',
@@ -17,7 +18,7 @@ const state = (over: Partial<State> = {}): State => ({ ...initialState, ...over 
 
 describe('applyServerEvent', () => {
   it('snapshot replaces data, clears events, keeps an existing selection and the view', () => {
-    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health, homeDir: '/home/me', features: [] }
+    const snapshot: Snapshot = { projects: [{ id: 'p1', name: 'P', path: '/p' }], sessions: [session('s1')], decisions: [decision('d1')], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [] }
     const s = state({ selectedSessionId: 's1', view: 'settings', events: { s1: [envelope(1)] }, sessions: { old: session('old') } })
     const patch = applyServerEvent(s, { type: 'snapshot', snapshot })
     expect(Object.keys(patch.sessions ?? {})).toEqual(['s1'])
@@ -32,7 +33,7 @@ describe('applyServerEvent', () => {
   })
 
   it('snapshot drops a selection whose session is gone', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/home/me', features: [] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/home/me', features: [], plugins: [], pluginAsks: [] }
     expect(applyServerEvent(state({ selectedSessionId: 'gone' }), { type: 'snapshot', snapshot }).selectedSessionId).toBeNull()
   })
 
@@ -92,7 +93,7 @@ describe('applyServerEvent', () => {
   })
 
   it('loads features from the snapshot and keeps a selected feature that still exists', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView(), featureView({ id: 'f2' })] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView(), featureView({ id: 'f2' })], plugins: [], pluginAsks: [] }
     const pane = { kind: 'spec' } as const
     const s = state({ selectedFeatureId: 'f1', featurePane: pane })
     const next = { ...s, ...applyServerEvent(s, { type: 'snapshot', snapshot }) }
@@ -102,7 +103,7 @@ describe('applyServerEvent', () => {
   })
 
   it('drops the selection when the snapshot no longer has the feature', () => {
-    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })] }
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [featureView({ id: 'f2' })], plugins: [], pluginAsks: [] }
     const s = state({ sessions: { a: session('a') }, selectedFeatureId: 'f1', selectedSessionId: 'a', featurePane: { kind: 'plan' } })
     const patch = applyServerEvent(s, { type: 'snapshot', snapshot: { ...snapshot, sessions: [session('a')] } })
     expect(patch.selectedFeatureId).toBeNull()
@@ -138,5 +139,52 @@ describe('applyServerEvent', () => {
 
   it('an unknown type returns {}', () => {
     expect(applyServerEvent(state(), { type: 'nope' } as unknown as ServerEvent)).toEqual({})
+  })
+})
+
+const plugin = (id: string, over: Partial<PluginSummary> = {}): PluginSummary => ({
+  id, name: id, description: '', currentVersion: null, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
+})
+const pluginAsk = (id: string): PluginAsk => ({ id, pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' })
+
+describe('applyServerEvent plugins', () => {
+  it('snapshot fills plugins and asks, and closes an open plugin that is gone', () => {
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [pluginAsk('k1')] }
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: null }
+    const kept = applyServerEvent(state({ openPlugin: open }), { type: 'snapshot', snapshot })
+    expect(Object.keys(kept.plugins ?? {})).toEqual(['a'])
+    expect(kept.pluginAsks).toHaveLength(1)
+    expect(kept.openPlugin).toEqual(open)
+    expect(applyServerEvent(state({ openPlugin: { ...open, pluginId: 'gone' } }), { type: 'snapshot', snapshot }).openPlugin).toBeNull()
+  })
+
+  it('plugins replaces the record and closes a removed open plugin', () => {
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: 's1' }
+    const patch = applyServerEvent(state({ openPlugin: open }), { type: 'plugins', plugins: [plugin('b')] })
+    expect(Object.keys(patch.plugins ?? {})).toEqual(['b'])
+    expect(patch.openPlugin).toBeNull()
+  })
+
+  it('a plugin beside a session that is removed or missing from a snapshot stays open on its own', () => {
+    const plugins = { a: plugin('a') }
+    const open = { pluginId: 'a', projectId: 'p1', besideSessionId: 's1' }
+    const s = state({ plugins, sessions: { s1: session('s1') }, openPlugin: open })
+    expect(applyServerEvent(s, { type: 'session.removed', sessionId: 's1' }).openPlugin).toEqual({ ...open, besideSessionId: null })
+    expect(applyServerEvent(s, { type: 'session.removed', sessionId: 'other' }).openPlugin).toEqual(open)
+    const snapshot: Snapshot = { projects: [], sessions: [], decisions: [], settings, health, homeDir: '/h', features: [], plugins: [plugin('a')], pluginAsks: [] }
+    expect(applyServerEvent(s, { type: 'snapshot', snapshot }).openPlugin).toEqual({ ...open, besideSessionId: null })
+  })
+
+  it('plugin.ask.opened adds once and plugin.ask.closed removes', () => {
+    const s = state({ pluginAsks: [pluginAsk('k1')] })
+    expect(applyServerEvent(s, { type: 'plugin.ask.opened', ask: pluginAsk('k1') })).toEqual({})
+    expect(applyServerEvent(s, { type: 'plugin.ask.opened', ask: pluginAsk('k2') }).pluginAsks).toHaveLength(2)
+    expect(applyServerEvent(s, { type: 'plugin.ask.closed', id: 'k1' }).pluginAsks).toEqual([])
+  })
+
+  it('plugin.work records the newest revision and ignores an older one', () => {
+    const s = state({ workRevision: { a: 3 } })
+    expect(applyServerEvent(s, { type: 'plugin.work', pluginId: 'a', revision: 4 }).workRevision).toEqual({ a: 4 })
+    expect(applyServerEvent(s, { type: 'plugin.work', pluginId: 'a', revision: 2 })).toEqual({})
   })
 })
