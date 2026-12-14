@@ -60,6 +60,22 @@ describe('NewSessionForm', () => {
     expect(options('Permission mode')).toEqual(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'])
   })
 
+  it('names each permission mode in plain words, with the raw name beside it', async () => {
+    await open()
+    const labels = Array.from((screen.getByLabelText('Permission mode') as HTMLSelectElement).options).map((o) => o.textContent)
+    expect(labels).toEqual(['Ask first (default)', 'Accept edits (acceptEdits)', 'Plan only (plan)', 'Auto (auto)', "Don't ask (dontAsk)"])
+  })
+
+  it('describes the chosen permission mode under the picker, and says gates still ask', async () => {
+    await open()
+    const picker = screen.getByLabelText('Permission mode')
+    const help = () => document.getElementById(picker.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+    expect(help()).toMatch(/Asks you before each edit or command/)
+    await userEvent.selectOptions(picker, 'dontAsk')
+    expect(help()).toMatch(/is refused/)
+    expect(help()).toMatch(/Sennit's gates still ask in every mode/)
+  })
+
   it('prefills from the project defaults', async () => {
     useSennit.setState({
       settings: settings(

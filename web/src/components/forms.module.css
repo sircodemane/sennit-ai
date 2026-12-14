@@ -27,6 +27,17 @@
 .form textarea {
   resize: vertical;
 }
+/* A control with help text under it: the help sits closer to its control than to the next one. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
 .row {
   display: flex;
   align-items: center;

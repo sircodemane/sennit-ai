@@ -3,6 +3,17 @@ import type { FeatureView, SessionWorkflowTag, WorkflowSettings } from './workfl
 
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
 export const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
+/** What each mode does, in plain words, for wherever a mode is picked. Gates are hooks, so they apply in every mode. */
+export const PERMISSION_MODE_INFO: Record<PermissionMode, { label: string; description: string }> = {
+  default: { label: 'Ask first', description: "Asks you before each edit or command your settings don't already allow." },
+  acceptEdits: { label: 'Accept edits', description: 'Edits files without asking, but still asks before running commands.' },
+  plan: { label: 'Plan only', description: 'Reads and plans, but edits nothing and runs no commands until you approve the plan.' },
+  auto: { label: 'Auto', description: 'Never asks: a safety check lets routine actions through and blocks risky ones.' },
+  dontAsk: {
+    label: "Don't ask",
+    description: "Never asks: anything your settings don't already allow is refused, so Claude may stop at the first tool it can't use.",
+  },
+}
 export type SendMode = 'next' | 'now' | 'later'
 export type ClaudeState = 'running' | 'requires_action' | 'idle'
 export type SessionState = 'starting' | 'working' | 'needs_you' | 'done_unread' | 'idle' | 'asleep' | 'error'

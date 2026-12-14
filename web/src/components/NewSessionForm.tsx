@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { ModelInfo, NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
-import { PERMISSION_MODES } from '../../../shared/types.ts'
+import { PERMISSION_MODE_INFO, PERMISSION_MODES } from '../../../shared/types.ts'
 import { errorMessage, get, post } from '../api.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
@@ -29,6 +29,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
   const [prompt, setPrompt] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const modeHelpId = useId()
 
   useEffect(() => {
     let current = true
@@ -99,14 +100,19 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
           </select>
         </label>
       )}
-      <label>
-        Permission mode
-        <select value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-          {MODES.map((m) => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </select>
-      </label>
+      <div className={styles.field}>
+        <label>
+          Permission mode
+          <select value={mode} aria-describedby={modeHelpId} onChange={(e) => setMode(e.target.value as PermissionMode)}>
+            {MODES.map((m) => (
+              <option key={m} value={m}>{`${PERMISSION_MODE_INFO[m].label} (${m})`}</option>
+            ))}
+          </select>
+        </label>
+        <p id={modeHelpId} className={styles.help}>
+          {PERMISSION_MODE_INFO[mode].description} Sennit's gates still ask in every mode.
+        </p>
+      </div>
       <label>
         First prompt (optional)
         <textarea rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
