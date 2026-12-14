@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import type { Decision, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
+import type { Decision, Draft, GateRule, GateVerdict, NormalizedEvent } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript } from '../../test/helpers.ts'
 import { waitFor } from '../../test/wait.ts'
 import { startClaude, childEnv, claudeArgs, createLineBuffer, StartupRefused } from './connection.ts'
@@ -28,7 +28,7 @@ function launchFor(scenario: string, extra: Partial<ClaudeLaunch> = {}) {
   return { fake, launch }
 }
 
-async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<ClaudeLaunch>; tools?: ToolHost } = {}) {
+async function start(scenario: string, opts: { onDraft?: (d: Draft | null) => void; gate?: GateFn; launch?: Partial<ClaudeLaunch>; tools?: ToolHost } = {}) {
   const { fake, launch } = launchFor(scenario, opts.launch)
   const events: NormalizedEvent[] = []
   const raw: Array<{ dir: 'in' | 'out'; frame: unknown }> = []
@@ -36,6 +36,7 @@ async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<C
     gate: opts.gate ?? (() => ({ action: 'allow' })),
     onEvent: (e) => events.push(e),
     onRaw: (dir, frame) => raw.push({ dir, frame }),
+    onDraft: opts.onDraft,
     sessionId: 'sess-1',
     tools: opts.tools,
   })
@@ -58,6 +59,31 @@ async function start(scenario: string, opts: { gate?: GateFn; launch?: Partial<C
 const pidAlive = (pid: number) => {
   try { process.kill(pid, 0); return true } catch { return false }
 }
+
+describe('partial messages', () => {
+  async function runStream() {
+    const log: Array<{ draft: string | null }> = []
+    const s = await start('stream.json', { onDraft: (d) => log.push({ draft: d && d.text }) })
+    s.conn.send('m1', 'hi', 'next')
+    await waitFor(() => s.events.some((e) => e.type === 'turn.done') && log.some((l) => 'draft' in l && l.draft === null) && s.raw.some((r) => (r.frame as any)?.event?.type === 'message_stop'), 'the stream')
+    return { s, log }
+  }
+
+  it('reports the growing draft, then null after the finished text', async () => {
+    const { s, log } = await runStream()
+    expect(log).toEqual([{ draft: 'Hel' }, { draft: 'Hello ' }, { draft: 'Hello world' }, { draft: null }])
+    expect(s.events.find((e) => e.type === 'assistant.text')).toMatchObject({ text: 'Hello world', messageId: 'msg_1' })
+  })
+
+  it('does not write text deltas to the raw log', async () => {
+    const { s } = await runStream()
+    const types = s.raw.map((r) => (r.frame as any)?.event?.type).filter(Boolean)
+    expect(types).toContain('message_start')
+    expect(types).toContain('content_block_start')
+    expect(types).toContain('content_block_stop')
+    expect(types).not.toContain('content_block_delta')
+  })
+})
 
 describe('childEnv', () => {
   it('drops CLAUDECODE and CLAUDE_CODE_* and turns on session state events', () => {
@@ -187,7 +213,7 @@ describe('startClaude', () => {
       const s = await start('hello.json', { launch: { resumeId: 'fake-session-9', effort: 'high', permissionMode: 'plan' } })
       const [head] = await s.transcript()
       expect(head.argv).toEqual([
-        '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+        '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
         '--permission-prompt-tool', 'stdio', '--permission-mode', 'plan', '--model', 'haiku',
         '--effort', 'high', '--resume', 'fake-session-9',
       ])

@@ -51,11 +51,12 @@ function translateAssistant(f: Frame): Event[] {
   const content = f.message?.content
   if (!str(f.uuid) || !Array.isArray(content)) return []
   const parent = str(f.parent_tool_use_id) ? { parentToolUseId: f.parent_tool_use_id } : {}
+  const messageId = str(f.message?.id) ? { messageId: f.message.id } : {}
   const out: Event[] = []
   content.forEach((b: unknown, i: number) => {
     if (!isObj(b)) return
     const id = `${f.uuid}:${i}`
-    if (b.type === 'text' && str(b.text)) out.push({ type: 'assistant.text', id, text: stripAnsi(b.text), ...parent })
+    if (b.type === 'text' && str(b.text)) out.push({ type: 'assistant.text', id, text: stripAnsi(b.text), ...messageId, ...parent })
     else if (b.type === 'thinking') out.push({ type: 'assistant.thinking', id, text: sanitizeText(str(b.thinking) ? b.thinking : ''), ...parent })
     else if (b.type === 'tool_use' && str(b.id) && str(b.name)) out.push({ type: 'tool.call', id: b.id, name: b.name, input: b.input, ...parent })
   })
