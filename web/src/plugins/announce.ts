@@ -1,3 +1,4 @@
+import { ApiError, UNREACHABLE } from '../api.ts'
 import type { post as apiPost } from '../api.ts'
 import type { State } from '../store.ts'
 
@@ -19,9 +20,38 @@ const same = (a: Open, b: Open): boolean =>
  */
 export function startAnnouncing(o: AnnounceOptions): { connected(): void; stop(): void } {
   let last = o.current()
-  const send = () => {
-    o.post('/api/page/plugin', { open: last }).catch(() => {})
+  let stopped = false
+  let inFlight = false
+  let again = false
+
+  // Never refused for a reason worth reporting: 409 means no stream yet and a network failure means no server;
+  // the next connected() sends again.
+  const report = (err: unknown) => {
+    if (err instanceof ApiError && err.status === 409) return
+    if (err instanceof Error && err.message === UNREACHABLE) return
+    console.error('Could not tell Sennit which plugin is open:', err)
   }
+
+  // One post at a time, so an older value can never arrive after a newer one; changes meanwhile coalesce into one
+  // follow-up carrying the latest value.
+  const send = () => {
+    if (stopped) return
+    if (inFlight) {
+      again = true
+      return
+    }
+    inFlight = true
+    again = false
+    const sent = o.current()
+    o.post('/api/page/plugin', { open: sent })
+      .catch(report)
+      .finally(() => {
+        inFlight = false
+        if (stopped) return
+        if (again || !same(o.current(), sent)) send()
+      })
+  }
+
   const unsubscribe = o.subscribe(() => {
     const now = o.current()
     if (same(now, last)) return
@@ -33,6 +63,9 @@ export function startAnnouncing(o: AnnounceOptions): { connected(): void; stop()
       last = o.current()
       send()
     },
-    stop: unsubscribe,
+    stop: () => {
+      stopped = true
+      unsubscribe()
+    },
   }
 }
