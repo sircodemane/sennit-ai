@@ -599,7 +599,8 @@ describe('Conversation', () => {
     useSennit.setState({ drafts: { s1: { messageId: 'm1', index: 0, text: 'Hello the' } } })
     const { container } = show(asked)
     const rows = () => [...container.querySelectorAll('[data-index]')]
-    expect(rows().at(-1)!.textContent).toBe('Hello the')
+    const row = rows().at(-1)!
+    expect(row.textContent).toBe('Hello the')
     act(() => handleServerEvent({
       type: 'session.event', sessionId: 's1',
       envelope: { seq: 3, at: 't', event: { type: 'assistant.text', id: 'u:0', text: 'Hello there', messageId: 'm1' } },
@@ -607,6 +608,8 @@ describe('Conversation', () => {
     expect(screen.getAllByText('Hello there')).toHaveLength(1)
     expect(screen.queryByText('Hello the')).toBeNull()
     expect(rows().at(-1)!.textContent).toBe('Hello there')
+    // Kept, not remounted: the finished text shares the draft's key.
+    expect(rows().at(-1)).toBe(row)
   })
 
   it('renders an open code fence in a draft as a code block', () => {

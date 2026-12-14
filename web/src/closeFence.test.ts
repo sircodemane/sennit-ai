@@ -10,6 +10,10 @@ describe('closeOpenFence', () => {
     expect(closeOpenFence('Here:\n  ~~~\nls')).toBe('Here:\n  ~~~\nls\n~~~')
   })
 
+  it('adds only the fence when the text ends in a newline', () => {
+    expect(closeOpenFence('```\ncode\n')).toBe('```\ncode\n```')
+  })
+
   it('leaves a closed fence alone', () => {
     const text = '```\ncode\n```\nafter'
     expect(closeOpenFence(text)).toBe(text)

@@ -14,5 +14,7 @@ export function closeOpenFence(text: string): string {
     count++
     open = m[1]
   }
-  return count % 2 === 1 ? `${text}\n${open!}` : text
+  if (count % 2 === 0) return text
+  // A text already ending in a newline gets only the fence: no blank line at the end of the block.
+  return text.endsWith('\n') ? `${text}${open!}` : `${text}\n${open!}`
 }
