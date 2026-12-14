@@ -113,6 +113,7 @@ export class PluginAbilities {
     if (action === 'ask') {
       const answer = await asks.ask({
         pluginId: req.pluginId,
+        projectId: req.projectId,
         pluginName: plugin.name,
         ability,
         what: describeCall(req.call),
@@ -149,6 +150,7 @@ export class PluginAbilities {
       const shown = `${name} (${formatArgv(argv)})`;
       const answer = await asks.ask({
         pluginId: req.pluginId,
+        projectId: req.projectId,
         pluginName,
         ability: 'commands',
         what: approved ? `run ${shown}` : `run a new command, ${shown}`,

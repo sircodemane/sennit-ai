@@ -5,12 +5,14 @@ import { InboxGone } from '../sessions/inbox.ts'
 
 type Answer = { allow: boolean; always: boolean }
 type Resolve = (a: Answer) => void
-type Entry = { ask: PluginAsk; resolvers: Resolve[] }
+type Entry = { ask: PluginAsk; projectId: string; resolvers: Resolve[] }
+/** What a call asks the person, and the project it would act on (part of what makes two asks the same, not shown). */
+export type AskRequest = Omit<PluginAsk, 'id' | 'createdAt'> & { projectId: string }
 
 const DENIED: Answer = { allow: false, always: false }
 
 /**
- * Every plugin's open asks. An ask identical to a pending one (same plugin, ability and what) joins it rather than
+ * Every plugin's open asks. An ask identical to a pending one (same plugin, project, ability and what) joins it rather than
  * opening another: a rebuilt frame asking again shows one card, and its answer settles every caller. The first
  * answer wins; later ones, and answers to withdrawn asks, get InboxGone. A caller whose signal aborts (its page went
  * away) is denied and leaves; an ask with no caller left is withdrawn.
@@ -24,15 +26,17 @@ export class PluginAsks {
     this.broadcast = broadcast
   }
 
-  ask(a: Omit<PluginAsk, 'id' | 'createdAt'>, signal?: AbortSignal): Promise<Answer> {
+  ask(request: AskRequest, signal?: AbortSignal): Promise<Answer> {
     if (signal?.aborted) return Promise.resolve(DENIED)
+    const { projectId, ...a } = request
     let entry = [...this.entries.values()].find(
-      (e) => e.ask.pluginId === a.pluginId && e.ask.ability === a.ability && e.ask.what === a.what,
+      (e) =>
+        e.ask.pluginId === a.pluginId && e.projectId === projectId && e.ask.ability === a.ability && e.ask.what === a.what,
     )
     const opened = entry === undefined
     if (entry === undefined) {
       const ask: PluginAsk = { ...a, id: randomUUID(), createdAt: new Date().toISOString() }
-      entry = { ask, resolvers: [] }
+      entry = { ask, projectId, resolvers: [] }
       this.entries.set(ask.id, entry)
     }
     const joined = entry

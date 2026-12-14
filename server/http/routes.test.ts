@@ -758,7 +758,7 @@ describe('plugin routes', { timeout: 60_000 }, () => {
 
   it('answers a plugin ask once, and 409 when it is gone', async () => {
     const s = await start()
-    const pending = s.pluginAsks.ask({ pluginId: 'p', pluginName: 'Notes', ability: 'files.read', what: 'read a' })
+    const pending = s.pluginAsks.ask({ pluginId: 'p', projectId: 'pr', pluginName: 'Notes', ability: 'files.read', what: 'read a' })
     const [ask] = s.pluginAsks.list()
     expect((await s.api('POST', `/api/plugin-asks/${ask.id}/answer`, { allow: true, always: false })).status).toBe(200)
     await expect(pending).resolves.toEqual({ allow: true, always: false })
