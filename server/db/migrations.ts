@@ -66,8 +66,13 @@ CREATE TABLE plugin_data (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DEL
   key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin_id, project_id, key)) STRICT;
 `;
 
+export const SCHEMA_V4 = `
+CREATE TABLE plugin_commands (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, argv TEXT NOT NULL,
+  approved_at TEXT NOT NULL, PRIMARY KEY (plugin_id, argv)) STRICT;
+`;
+
 /** Index 0 is version 1. Never edit a shipped entry; append a new one. */
-export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 export class DbTooNewError extends Error {
   constructor(message: string) {

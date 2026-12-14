@@ -150,6 +150,19 @@ export class PluginStore {
     return row?.work_base ?? null;
   }
 
+  isCommandApproved(id: string, argv: string[]): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS x FROM plugin_commands WHERE plugin_id = ? AND argv = ?')
+      .get(id, JSON.stringify(argv));
+    return row !== undefined;
+  }
+
+  approveCommand(id: string, argv: string[]): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO plugin_commands (plugin_id, argv, approved_at) VALUES (?, ?, ?)')
+      .run(id, JSON.stringify(argv), new Date().toISOString());
+  }
+
   dataGet(id: string, projectId: string, key: string): unknown {
     const row = this.db
       .prepare('SELECT value FROM plugin_data WHERE plugin_id = ? AND project_id = ? AND key = ?')
@@ -173,8 +186,11 @@ export class PluginStore {
   private summary(row: PluginRow): PluginSummary {
     const manifest = row.current_version === null ? undefined : this.manifestOf(row.id, row.current_version);
     const abilities = manifest?.abilities ?? [];
-    // Task 2 fills `approved` from the approvals table; until then nothing is approved.
-    const commands = Object.entries(manifest?.commands ?? {}).map(([name, argv]) => ({ name, argv, approved: false }));
+    const commands = Object.entries(manifest?.commands ?? {}).map(([name, argv]) => ({
+      name,
+      argv,
+      approved: this.isCommandApproved(row.id, argv),
+    }));
     const gates: Partial<Record<Ability, GateAction>> = {};
     const rows = this.db
       .prepare('SELECT ability, action FROM plugin_gates WHERE plugin_id = ?')

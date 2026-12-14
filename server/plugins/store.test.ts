@@ -123,9 +123,30 @@ describe('PluginStore', () => {
     const p = store.create('a', '');
     store.saveVersion(p.id, manifest(['data']), [file('index.html', 'x')], '');
     store.dataSet(p.id, 'A', 'k', 1);
+    store.approveCommand(p.id, ['git', 'diff']);
     store.remove(p.id);
-    for (const t of ['plugins', 'plugin_versions', 'plugin_files', 'plugin_gates', 'plugin_data']) {
+    for (const t of ['plugins', 'plugin_versions', 'plugin_files', 'plugin_gates', 'plugin_data', 'plugin_commands']) {
       expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
     }
+  });
+
+  it('remembers an approved command by its program and arguments', () => {
+    const p = store.create('a', '');
+    expect(store.isCommandApproved(p.id, ['git', 'diff'])).toBe(false);
+    store.approveCommand(p.id, ['git', 'diff']);
+    store.approveCommand(p.id, ['git', 'diff']);
+    expect(store.isCommandApproved(p.id, ['git', 'diff'])).toBe(true);
+    expect(store.isCommandApproved(p.id, ['git', 'diff', 'main'])).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM plugin_commands').get()).toEqual({ n: 1 });
+  });
+
+  it('lists the current version commands with whether each is approved', () => {
+    const p = store.create('a', '');
+    store.saveVersion(p.id, { ...manifest(['commands']), commands: { diff: ['git', 'diff'], log: ['git', 'log'] } }, [], '');
+    store.approveCommand(p.id, ['git', 'diff']);
+    expect(store.get(p.id)!.commands).toEqual([
+      { name: 'diff', argv: ['git', 'diff'], approved: true },
+      { name: 'log', argv: ['git', 'log'], approved: false },
+    ]);
   });
 });
