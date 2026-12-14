@@ -1,6 +1,6 @@
 # Live plugins: re-asking a command after its files change
 
-Date: 2026-12-13. Status: draft for approval. Extends `docs/superpowers/specs/2026-12-13-live-plugins-design.md` and plan 2 (`docs/superpowers/plans/2026-12-13-live-plugins-2-writes-and-commands.md`), on the same branch, before it merges.
+Date: 2026-12-13. Status: approved by the person, 2026-12-13. Extends `docs/superpowers/specs/2026-12-13-live-plugins-design.md` and plan 2 (`docs/superpowers/plans/2026-12-13-live-plugins-2-writes-and-commands.md`), on the same branch, before it merges.
 
 ## Intent
 
@@ -72,7 +72,12 @@ No Always allow on this card (my call): allowing it forever would quietly bring 
 - The storage shape for changes and "last allowed" times.
 - Where the core.hooksPath cache lives.
 
-## Open point for the person
+**Commands that run project code** (the person, 2026-12-13: the middle option). For a command that runs the project's own code without naming it, *any* file the plugin changed since the person last allowed it re-asks, not only sensitive ones. A command counts as one by its program (base name, case-insensitive, `.exe`/`.cmd` stripped) and, for some programs, its first argument (my call on the exact list; kept beside the sensitive-file list):
+- Any use of: `npm`, `npx`, `pnpm`, `yarn`, `bun`, `deno`, `tsx`, `ts-node`, `vitest`, `jest`, `mocha`, `pytest`, `tox`, `nox`, `make`, `gradle`, `gradlew`, `mvn`, `mvnw`, `rake`, `bundle`, `just`, `task`, `phpunit`, `rspec`.
+- With a first argument: `cargo` `test`/`run`/`bench`/`build`; `go` `test`/`run`/`generate`/`build`; `dotnet` `test`/`run`/`build`; `python`/`python3`/`py` `-m`; `node` `--test`.
+All other commands (`git diff`, a named script) re-ask only for sensitive files. The ask copy is the same.
+
+## Open point for the person (settled: middle option, above)
 
 `.ts`/`.js` are both source and scripts. Listing them means the diff viewer re-asks after resolving a conflict in a `.ts` file. Leaving them off means `node tool.js` can be rewritten silently, unless `tool.js` is named in the command's words, which the third rule already covers. My call: **leave general source extensions (`.ts`, `.js`, `.mjs`, `.cjs`, `.py`, `.rb`, …) off the list**, and rely on the "named in the command's words" rule for scripts run directly. Keep shell and binary extensions (`.sh`, `.ps1`, `.bat`, `.cmd`, `.exe`, …) on it.
 
