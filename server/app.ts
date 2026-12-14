@@ -18,6 +18,7 @@ import { ensureImported } from './db/import-legacy.ts'
 import type { Db } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { PluginAbilities } from './plugins/abilities.ts'
+import { PluginCommands } from './plugins/commands.ts'
 import { OpenPlugins } from './plugins/pages.ts'
 import { PluginAsks } from './plugins/asks.ts'
 import { PluginStore } from './plugins/store.ts'
@@ -61,6 +62,8 @@ export type SennitOptions = {
   readClaudeInfo?: boolean
   /** How long a feature's messages wait for more before its assessor starts. Default: the runner's ASSESS_QUIET_MS. Tests pass 0. */
   assessQuietMs?: number
+  /** Runs plugins' commands. Default: a new PluginCommands. Tests pass a stand-in to see what is stopped. */
+  pluginCommands?: PluginCommands
 }
 
 export type Sennit = { url: string; port: number; manager: SessionManager; runner: WorkflowRunner; shutdown(): Promise<void> }
@@ -122,8 +125,13 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
     return { command: found.command, ...(found.prefixArgs ? { prefixArgs: found.prefixArgs } : {}) }
   })
 
-  // Task 5 wires onLastClosed to stop the plugin's commands.
-  const openPlugins = new OpenPlugins({ onLastClosed: () => {} })
+  // A plugin's commands run only while some page has it open: the last page to leave it ends them.
+  const pluginCommands = opts.pluginCommands ?? new PluginCommands()
+  const openPlugins = new OpenPlugins({
+    onLastClosed: (pluginId) => {
+      pluginCommands.stopFor(pluginId).catch((err: unknown) => console.error(`Sennit could not stop the commands of plugin ${pluginId}:`, err))
+    },
+  })
   const hub = new SseHub(() => ({
     projects: loaded(projects, 'Projects are').list(),
     sessions: loaded(manager, 'Sessions are').list(),
@@ -202,7 +210,11 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
           try {
             await server.close() // also closes the event streams and every open connection
           } finally {
-            db?.close()
+            try {
+              await pluginCommands.stopAll() // no call can start one now that the server is closed
+            } finally {
+              db?.close()
+            }
           }
         }
       }
@@ -299,6 +311,7 @@ export async function createSennit(opts: SennitOptions): Promise<Sennit> {
         return read.ok ? read.manifest : undefined
       },
       onPluginsChanged: broadcastPlugins,
+      commands: pluginCommands,
     })
     const sessions: SessionManager = new SessionManager({
       home,

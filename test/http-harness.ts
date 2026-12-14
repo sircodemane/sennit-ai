@@ -15,6 +15,7 @@ import { loadSettings, saveSettings } from '../server/store/settings.ts'
 import { PickerBusy } from '../server/pick-folder.ts'
 import { PluginAbilities } from '../server/plugins/abilities.ts'
 import { PluginAsks } from '../server/plugins/asks.ts'
+import { PluginCommands } from '../server/plugins/commands.ts'
 import { OpenPlugins } from '../server/plugins/pages.ts'
 import { PluginStore } from '../server/plugins/store.ts'
 import { readWork, workDir } from '../server/plugins/work.ts'
@@ -175,6 +176,7 @@ export async function startTestServer(opts: { scenarios?: string[]; staticDir?: 
       return read.ok ? read.manifest : undefined
     },
     onPluginsChanged: () => hub.broadcast({ type: 'plugins', plugins: pluginStore.list() }),
+    commands: new PluginCommands(),
   })
   // A stand-in for the watchers: routes tests read `calls`.
   const openPlugins = new OpenPlugins({ onLastClosed: () => {} })

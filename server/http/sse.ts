@@ -94,7 +94,12 @@ export class SseHub {
       return
     }
     this.streams.delete(pageId)
-    this.onPageGone?.(pageId)
+    // Called from a stream's close handler and from closeAll: a throw must neither crash Sennit nor leave streams open.
+    try {
+      this.onPageGone?.(pageId)
+    } catch (err) {
+      console.error('Sennit could not forget a closed page:', err)
+    }
   }
 
   private startTimer(): void {

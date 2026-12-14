@@ -217,6 +217,16 @@ function pluginCall(raw: unknown): PluginCall {
   if (op === 'files.read' || op === 'files.list') return { op, path: text(o, 'path') }
   if (op === 'data.get') return { op, key: text(o, 'key') }
   if (op === 'data.set') return { op, key: text(o, 'key'), value: o.value }
+  if (op === 'files.write') {
+    const c = o.content
+    if (typeof c === 'string') return { op, path: text(o, 'path'), content: c }
+    if (typeof c === 'object' && c !== null && typeof (c as Fields).base64 === 'string') {
+      return { op, path: text(o, 'path'), content: { base64: (c as Fields).base64 as string } }
+    }
+    throw bad('content must be text or { base64 }.')
+  }
+  if (op === 'files.remove') return { op, path: text(o, 'path') }
+  if (op === 'run') return { op, command: text(o, 'command') }
   return o as PluginCall
 }
 

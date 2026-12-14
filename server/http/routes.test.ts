@@ -675,13 +675,37 @@ describe('plugin routes', { timeout: 60_000 }, () => {
     const call = (c: unknown, source = 'version') => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source, call: c }, headers)
     expect((await call({ op: 'data.set', key: 'k', value: { a: 1 } })).body).toEqual({ ok: true, result: null })
     expect((await call({ op: 'data.get', key: 'k' })).body).toEqual({ ok: true, result: { a: 1 } })
-    expect((await call({ op: 'files.write', path: 'x' })).body).toEqual({ ok: false, error: 'not available yet' })
+    expect((await call({ op: 'session.send', text: 'x' })).body).toEqual({ ok: false, error: 'not available yet' })
 
     const work = await call({ op: 'data.get', key: 'k' }, 'work') // the folder is empty
     expect(work.status).toBe(200)
     expect(work.body).toEqual({ ok: false, error: 'the work folder has no valid sennit-plugin.json' })
     expect((await call({ op: 'data.get' })).status).toBe(400)
     expect((await s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'frame', call: {} }, headers)).status).toBe(400)
+  })
+
+  it('accepts writes, deletes and runs, and refuses a write with no usable content', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const id = await makePlugin(s)
+    const writer = { ...manifest, abilities: ['files.write' as const, 'commands' as const], commands: { hi: ['node', '-v'] } }
+    s.pluginStore.saveVersion(id, writer, [html('x')], 'v1')
+    s.pluginStore.setGate(id, 'files.write', 'allow', 'person')
+    s.pluginStore.setGate(id, 'commands', 'block', 'person')
+    const { headers } = await s.openPage(id, project.id)
+    const call = (c: unknown) => s.api('POST', `/api/plugins/${id}/call`, { projectId: project.id, source: 'version', call: c }, headers)
+
+    expect((await call({ op: 'files.write', path: 'a/b.txt', content: 'hi' })).body).toEqual({ ok: true, result: null })
+    expect(await fs.readFile(path.join(project.path, 'a', 'b.txt'), 'utf8')).toBe('hi')
+    const bytes = Buffer.from([0, 255]).toString('base64')
+    expect((await call({ op: 'files.write', path: 'a/c.bin', content: { base64: bytes } })).body).toEqual({ ok: true, result: null })
+    expect(await fs.readFile(path.join(project.path, 'a', 'c.bin'))).toEqual(Buffer.from([0, 255]))
+    expect((await call({ op: 'files.remove', path: 'a/b.txt' })).body).toEqual({ ok: true, result: null })
+    expect((await call({ op: 'run', command: 'hi' })).body).toEqual({ ok: false, error: 'blocked by your setting for commands' })
+
+    for (const bad of [{ op: 'files.write', path: 'x' }, { op: 'files.write', path: 'x', content: 1 }, { op: 'files.write', path: 'x', content: { text: 'x' } }, { op: 'files.remove' }, { op: 'run' }]) {
+      expect((await call(bad)).status, JSON.stringify(bad)).toBe(400)
+    }
   })
 
   it('answers a call that rejects as an error with status 200, never a 500', async () => {

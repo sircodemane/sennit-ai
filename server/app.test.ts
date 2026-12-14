@@ -11,6 +11,7 @@ import { dbFile, openDb } from './db/db.ts'
 import { openStore } from './db/migrations.ts'
 import { loadSettings } from './store/settings.ts'
 import type { ResolvedClaude } from './claude/binary.ts'
+import type { PluginCommands } from './plugins/commands.ts'
 
 const TOKEN = 'app-test-token'
 const FAKE: ResolvedClaude = { command: 'fake-claude', version: '2.1.337' }
@@ -399,6 +400,43 @@ describe('createSennit', () => {
       await waitFor(async () => (await fetches(cmd.fake.transcript)) === 3, 'a fetch after the path changed')
       expect(cmd.launches()).toBe(3)
     })
+  })
+
+  it("stops a plugin's commands when the only page that has it open closes, and all of them at shutdown", async () => {
+    const stopped: string[] = []
+    let stopAll = 0
+    const pluginCommands = {
+      run: async () => { throw new Error('not used') },
+      stopFor: async (id: string) => { stopped.push(id) },
+      stopAll: async () => { stopAll++ },
+    } as unknown as PluginCommands
+    const sennit = await start({ pluginCommands })
+    const dir = path.join(home, 'project')
+    await fs.mkdir(dir)
+    const project = await post(sennit.port, '/api/projects', { path: dir })
+    expect(project.status).toBe(200)
+    const plugin = await post(sennit.port, '/api/plugins', { name: 'Runner', description: '' })
+    expect(plugin.status).toBe(200)
+
+    const page = 'app-test-page-1'
+    const abort = new AbortController()
+    const res = await fetch(`http://127.0.0.1:${sennit.port}/api/events`, { headers: { 'x-sennit-token': TOKEN, 'x-sennit-page': page }, signal: abort.signal })
+    expect(res.status).toBe(200)
+    const open = await fetch(`http://127.0.0.1:${sennit.port}/api/page/plugin`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sennit-token': TOKEN, 'x-sennit-page': page },
+      body: JSON.stringify({ open: { pluginId: plugin.body.id, projectId: project.body.id, besideSessionId: null } }),
+    })
+    expect(open.status).toBe(200)
+    expect(stopped).toEqual([])
+
+    abort.abort()
+    await res.body?.cancel().catch(() => {})
+    await waitFor(() => stopped.length > 0, 'stopFor')
+    expect(stopped).toEqual([plugin.body.id])
+
+    await sennit.shutdown()
+    expect(stopAll).toBe(1)
   })
 
   it('shutdown is idempotent and closes the server', async () => {

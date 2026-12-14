@@ -1,18 +1,36 @@
+import { constants } from 'node:fs';
+import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   abilityForCall,
   describeCall,
+  formatArgv,
   type PluginCall,
   type PluginManifest,
 } from '../../shared/plugins.ts';
+import type { GateAction } from '../../shared/types.ts';
 import { canonicalPath } from '../paths.ts';
 import type { PluginAsks } from './asks.ts';
+import { CommandError } from './commands.ts';
+import type { PluginCommands } from './commands.ts';
 import { abilityAction, declareAbilities } from './gates.ts';
 import type { PluginStore } from './store.ts';
 
 const VALUE_MAX_BYTES = 1024 * 1024;
-const KNOWN_OPS: readonly string[] = ['files.read', 'files.list', 'data.get', 'data.set'];
+const WRITE_MAX_BYTES = 512 * 1024;
+const KNOWN_OPS: readonly string[] = [
+  'files.read',
+  'files.list',
+  'data.get',
+  'data.set',
+  'files.write',
+  'files.remove',
+  'run',
+];
+const GIT_REFUSAL = 'Sennit never lets a plugin change anything inside .git';
+// Opens for writing without following a link in the final part where the system can (not Windows: checked by lstat).
+const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
 
 export type AbilityRequest = {
   pluginId: string;
@@ -29,8 +47,9 @@ type Deps = {
   asks: PluginAsks;
   projectPath(projectId: string): string | undefined;
   workManifest(pluginId: string): Promise<PluginManifest | undefined>;
-  /** A plugin's summary changed here (new abilities marked): tell the pages. */
+  /** A plugin's summary changed here (new abilities marked, a gate or a command approved): tell the pages. */
   onPluginsChanged(): void;
+  commands: PluginCommands;
 };
 
 class Refusal extends Error {}
@@ -61,16 +80,29 @@ export class PluginAbilities {
     const projectRoot = this.deps.projectPath(req.projectId);
     if (projectRoot === undefined) throw new Refusal('project not found');
 
-    // Refuse a path that leads outside by its text alone before the gate, so the person is never asked about it.
+    // Refuse what is wrong by the call's text alone before the gate, so the person is never asked about it.
     const call = req.call;
     if ((call.op === 'files.read' || call.op === 'files.list') && lexicallyOutside(await canonicalPath(projectRoot), call.path)) {
       throw new Refusal('outside the project');
+    }
+    let bytes: Buffer | undefined;
+    if (call.op === 'files.write' || call.op === 'files.remove') {
+      const root = await canonicalPath(projectRoot);
+      if (lexicallyOutside(root, call.path)) throw new Refusal('outside the project');
+      const target = path.resolve(root, call.path);
+      if (insideGit(root, target)) throw new Refusal(GIT_REFUSAL);
+      if (path.relative(root, target) === '') throw new Refusal('the project folder itself cannot be changed');
+      if (call.op === 'files.write') {
+        bytes = typeof call.content === 'string' ? Buffer.from(call.content, 'utf8') : Buffer.from(call.content.base64, 'base64');
+        if (bytes.length > WRITE_MAX_BYTES) throw new Refusal('file too large (512 KB at most)');
+      }
     }
 
     const manifest = await this.manifestFor(req);
     const ability = abilityForCall(req.call);
     const action = abilityAction(store, req.pluginId, manifest.abilities, ability);
     if (action === 'undeclared') throw new Refusal(`${ability} is not declared`);
+    if (call.op === 'run') return this.runCommand(req, call.command, plugin.name, manifest, action, projectRoot);
     if (action === 'block') throw new Refusal(`blocked by your setting for ${ability}`);
     if (action === 'ask') {
       const answer = await asks.ask({
@@ -80,9 +112,53 @@ export class PluginAbilities {
         what: describeCall(req.call),
       }, req.signal);
       if (!answer.allow) throw new Refusal('denied');
-      if (answer.always) store.setGate(req.pluginId, ability, 'allow', 'person');
+      if (answer.always) {
+        store.setGate(req.pluginId, ability, 'allow', 'person');
+        this.deps.onPluginsChanged();
+      }
     }
-    return this.execute(req, projectRoot);
+    return this.execute(req, projectRoot, bytes);
+  }
+
+  /**
+   * A command is known by its program and arguments: one Sennit has not approved asks first even at allow, and
+   * always approves it and sets the gate to allow. Block refuses every command without asking.
+   */
+  private async runCommand(
+    req: AbilityRequest,
+    name: string,
+    pluginName: string,
+    manifest: PluginManifest,
+    action: GateAction,
+    projectRoot: string,
+  ): Promise<unknown> {
+    const { store, asks } = this.deps;
+    // Own keys only, so a name such as "constructor" never reaches the object's prototype.
+    const argv = Object.hasOwn(manifest.commands, name) ? manifest.commands[name] : undefined;
+    if (argv === undefined) throw new Refusal(`no command named "${name}"`);
+    if (action === 'block') throw new Refusal('blocked by your setting for commands');
+    const approved = store.isCommandApproved(req.pluginId, argv);
+    if (!approved || action === 'ask') {
+      const shown = `${name} (${formatArgv(argv)})`;
+      const answer = await asks.ask({
+        pluginId: req.pluginId,
+        pluginName,
+        ability: 'commands',
+        what: approved ? `run ${shown}` : `run a new command, ${shown}`,
+      }, req.signal);
+      if (!answer.allow) throw new Refusal('denied');
+      if (answer.always) {
+        store.approveCommand(req.pluginId, argv);
+        store.setGate(req.pluginId, 'commands', 'allow', 'person');
+        this.deps.onPluginsChanged();
+      }
+    }
+    try {
+      return await this.deps.commands.run(req.pluginId, argv, projectRoot, req.signal);
+    } catch (e) {
+      if (e instanceof CommandError) throw new Refusal(e.message);
+      throw e;
+    }
   }
 
   private async manifestFor(req: AbilityRequest): Promise<PluginManifest> {
@@ -102,9 +178,28 @@ export class PluginAbilities {
     return store.manifestOf(req.pluginId, current);
   }
 
-  private async execute(req: AbilityRequest, projectRoot: string): Promise<unknown> {
+  private async execute(req: AbilityRequest, projectRoot: string, bytes: Buffer | undefined): Promise<unknown> {
     const call = req.call;
     switch (call.op) {
+      case 'files.write': {
+        const { real, stat } = await this.changeable(projectRoot, call.path);
+        if (stat?.isDirectory()) throw new Refusal(`${call.path} is a folder`);
+        const dir = path.dirname(real);
+        await this.fileOp(call.path, () => fs.mkdir(dir, { recursive: true }));
+        // The folders now exist: check their real path once more before the file goes in.
+        const file = path.join(await this.changeableFolder(projectRoot, dir), path.basename(real));
+        await this.fileOp(call.path, () => fs.writeFile(file, bytes ?? Buffer.alloc(0), { flag: WRITE_FLAGS }));
+        return null;
+      }
+      case 'files.remove': {
+        const { real, stat } = await this.changeable(projectRoot, call.path);
+        if (stat === undefined) throw new Refusal(`not found: ${call.path}`);
+        if (stat.isDirectory()) throw new Refusal(`${call.path} is a folder`);
+        await this.fileOp(call.path, () => fs.unlink(real));
+        return null;
+      }
+      case 'run':
+        throw new Error('run is carried out by runCommand');
       case 'files.read': {
         const real = await this.inside(projectRoot, call.path);
         const bytes = await this.fileOp(call.path, () => fs.readFile(real));
@@ -151,6 +246,37 @@ export class PluginAbilities {
     }
   }
 
+  /**
+   * Where a write or delete of `requested` lands: its folder's real path (inside the project and outside any .git)
+   * with the final part appended unresolved, and that part's lstat (undefined when missing). A link there, dangling
+   * or not, is refused: a plugin never writes through one.
+   */
+  private async changeable(projectRoot: string, requested: string): Promise<{ real: string; stat: Stats | undefined }> {
+    const root = await canonicalPath(projectRoot);
+    const target = path.resolve(root, requested);
+    const folder = await this.changeableFolder(projectRoot, path.dirname(target));
+    const real = path.join(folder, path.basename(target));
+    if (escapes(root, real) || path.relative(root, real) === '') throw new Refusal('outside the project');
+    if (insideGit(root, real)) throw new Refusal(GIT_REFUSAL);
+    let stat: Stats | undefined;
+    try {
+      stat = await fs.lstat(real);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e;
+    }
+    if (stat?.isSymbolicLink()) throw new Refusal(`${requested} is a link; plugins cannot write through links`);
+    return { real, stat };
+  }
+
+  /** The real path of `folder` (absolute), refused when it leads outside the project or into a .git folder. */
+  private async changeableFolder(projectRoot: string, folder: string): Promise<string> {
+    const root = await canonicalPath(projectRoot);
+    const real = await this.inside(root, folder);
+    if (insideGit(root, real)) throw new Refusal(GIT_REFUSAL);
+    return real;
+  }
+
   /** The real path of `requested` inside the project, or a refusal when it leads outside (by `..`, an absolute path or a link). */
   private async inside(projectRoot: string, requested: string): Promise<string> {
     const root = await canonicalPath(projectRoot);
@@ -184,6 +310,23 @@ function escapes(root: string, p: string): boolean {
   const fold = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s);
   const relative = path.relative(fold(root), fold(p));
   return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+// Characters some file systems ignore in a name (HFS+ drops them), so ".g‌it" can name the .git folder.
+const IGNORABLE = /[­​-‏‪-‮⁠-⁯﻿]/g;
+
+/**
+ * Whether a folder segment names .git: in any letter case, and also as Windows reads it, where trailing dots and
+ * spaces are dropped and `.git::$INDEX_ALLOCATION` is the folder itself. Checked the same way on every system.
+ */
+function isGitName(segment: string): boolean {
+  const name = segment.normalize('NFC').replace(IGNORABLE, '').split(':')[0].replace(/[. ]+$/, '');
+  return name.toLowerCase() === '.git';
+}
+
+/** Whether `p`, inside the project's real `root`, has a .git segment below the root. */
+function insideGit(root: string, p: string): boolean {
+  return path.relative(root, p).split(/[\\/]/).some(isGitName);
 }
 
 /** Whether `requested`, resolved against the project's real `root`, leads outside it before any link is followed. */
