@@ -80,6 +80,18 @@ describe('buildTimeline', () => {
     expect(t[3]).toEqual({ kind: 'turn', ok: false, error: 'boom' })
   })
 
+  it('turns a settings change into a settings item, in order', () => {
+    const t = buildTimeline(
+      log(
+        { type: 'turn.done', ok: true },
+        { type: 'settings.changed', by: 'you', setting: 'model', value: 'sonnet', effortReset: true },
+        { type: 'user.message', id: 'm1', text: 'hi', mode: 'next' },
+      ),
+    )
+    expect(t.map((i) => i.kind)).toEqual(['turn', 'settings', 'user'])
+    expect(t[1]).toEqual({ kind: 'settings', by: 'you', setting: 'model', value: 'sonnet', effortReset: true })
+  })
+
   describe('skill text', () => {
     const SKILL = 'Base directory for this skill: /x/probe-skill\n\n# Probe skill'
     const skillCall = (id: string): NormalizedEvent[] => [
