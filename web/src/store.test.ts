@@ -143,7 +143,7 @@ describe('applyServerEvent', () => {
 })
 
 const plugin = (id: string, over: Partial<PluginSummary> = {}): PluginSummary => ({
-  id, name: id, description: '', currentVersion: null, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
+  id, name: id, description: '', currentVersion: null, abilities: [], commands: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
 })
 const pluginAsk = (id: string): PluginAsk => ({ id, pluginId: 'a', pluginName: 'A', ability: 'files.read', what: 'read x', createdAt: 't' })
 

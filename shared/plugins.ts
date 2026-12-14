@@ -12,7 +12,12 @@ export const ABILITY_DEFAULTS: Record<Ability, GateAction> = {
   session: 'allow',
 }
 
-export type PluginManifest = { name: string; description: string; abilities: Ability[] }
+export type PluginManifest = {
+  name: string
+  description: string
+  abilities: Ability[]
+  commands: Record<string, string[]>
+}
 
 export const PLUGIN_LIMITS = { versionBytes: 20 * 1024 * 1024, fileBytes: 5 * 1024 * 1024, files: 500 }
 
@@ -22,6 +27,7 @@ export type PluginSummary = {
   description: string
   currentVersion: number | null
   abilities: Ability[]
+  commands: { name: string; argv: string[]; approved: boolean }[]
   gates: Partial<Record<Ability, GateAction>>
   abilitiesChanged: boolean
   work: { holderSessionId: string; baseVersion: number | null } | null
@@ -37,6 +43,11 @@ export type PluginCall =
   | { op: 'files.list'; path: string }
   | { op: 'data.get'; key: string }
   | { op: 'data.set'; key: string; value: unknown }
+  | { op: 'files.write'; path: string; content: string | { base64: string } }
+  | { op: 'files.remove'; path: string }
+  | { op: 'run'; command: string }
+
+export type CommandResult = { exitCode: number | null; stdout: string; stderr: string; truncated: boolean }
 
 export type PluginAsk = {
   id: string
@@ -47,8 +58,16 @@ export type PluginAsk = {
   createdAt: string
 }
 
-const KNOWN_KEYS = ['name', 'description', 'abilities']
+const KNOWN_KEYS = ['name', 'description', 'abilities', 'commands']
 const NAME_MAX = 60
+const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
+const COMMANDS_MAX = 50
+const ARGV_MAX = 100
+
+/** A command's program and arguments as one line; a part with a space or quote is shown quoted. */
+export function formatArgv(argv: string[]): string {
+  return argv.map((part) => (/[\s"']/.test(part) ? JSON.stringify(part) : part)).join(' ')
+}
 
 export function parseManifest(
   raw: string,
@@ -91,16 +110,53 @@ export function parseManifest(
     }
   }
 
+  const commands: Record<string, string[]> = {}
+  if (obj.commands !== undefined) {
+    const c = obj.commands
+    if (typeof c !== 'object' || c === null || Array.isArray(c)) problems.push('commands must be an object')
+    else {
+      const entries = Object.entries(c)
+      if (entries.length > COMMANDS_MAX) problems.push(`at most ${COMMANDS_MAX} commands`)
+      for (const [cname, argv] of entries) {
+        if (!COMMAND_NAME.test(cname)) {
+          problems.push(`command name "${cname}" must be 1 to 40 letters, digits, - or _, starting with a letter or digit`)
+        } else if (
+          !Array.isArray(argv) ||
+          argv.length < 1 ||
+          argv.length > ARGV_MAX ||
+          !argv.every((a) => typeof a === 'string' && a !== '')
+        ) {
+          problems.push(`command "${cname}" must be a list of 1 to ${ARGV_MAX} non-empty text parts`)
+        } else commands[cname] = argv as string[]
+      }
+      if (entries.length > 0 && !abilities.includes('commands')) {
+        problems.push('commands are listed but the commands ability is not declared')
+      }
+    }
+  }
+
   for (const key of Object.keys(obj)) {
     if (!KNOWN_KEYS.includes(key)) problems.push(`unknown key "${key}"`)
   }
 
   if (problems.length > 0) return { ok: false, problems }
-  return { ok: true, manifest: { name, description, abilities } }
+  return { ok: true, manifest: { name, description, abilities, commands } }
 }
 
 export function abilityForCall(call: PluginCall): Ability {
-  return call.op === 'files.read' || call.op === 'files.list' ? 'files.read' : 'data'
+  switch (call.op) {
+    case 'files.read':
+    case 'files.list':
+      return 'files.read'
+    case 'files.write':
+    case 'files.remove':
+      return 'files.write'
+    case 'run':
+      return 'commands'
+    case 'data.get':
+    case 'data.set':
+      return 'data'
+  }
 }
 
 export function describeCall(call: PluginCall): string {
@@ -113,5 +169,11 @@ export function describeCall(call: PluginCall): string {
       return `read saved data "${call.key}"`
     case 'data.set':
       return `save data "${call.key}"`
+    case 'files.write':
+      return `write ${call.path}`
+    case 'files.remove':
+      return `delete ${call.path}`
+    case 'run':
+      return `run ${call.command}`
   }
 }

@@ -8,6 +8,7 @@ const manifest = (abilities: PluginManifest['abilities'] = []): PluginManifest =
   name: 'Diff viewer',
   description: 'shows diffs',
   abilities,
+  commands: {},
 });
 const file = (path: string, text: string) => ({ path, base64: Buffer.from(text).toString('base64') });
 
@@ -52,6 +53,17 @@ describe('PluginStore', () => {
     expect(store.manifestOf(p.id, 1).abilities).toEqual(['files.read']);
     expect(store.get(p.id)!.abilities).toEqual(['files.read']);
     expect(store.versions(p.id)[0]!.abilities).toEqual(['files.read']);
+  });
+
+  it('lists the current version commands, none approved yet, and defaults a stored manifest without commands', () => {
+    const p = store.create('a', '');
+    store.saveVersion(p.id, { ...manifest(['commands']), commands: { diff: ['git', 'diff'] } }, [], '');
+    expect(store.get(p.id)!.commands).toEqual([{ name: 'diff', argv: ['git', 'diff'], approved: false }]);
+    // A version saved by plan 1 has no commands key at all.
+    const old = JSON.stringify({ name: 'a', description: '', abilities: [] });
+    db.prepare('UPDATE plugin_versions SET manifest = ? WHERE plugin_id = ? AND number = 1').run(old, p.id);
+    expect(store.manifestOf(p.id, 1).commands).toEqual({});
+    expect(store.get(p.id)!.commands).toEqual([]);
   });
 
   it('refuses to make a missing version current', () => {

@@ -22,7 +22,7 @@ describe('PluginAbilities', () => {
   let changes: number;
 
   const save = (list: Ability[]) =>
-    store.saveVersion(id, { name: 'Viewer', description: '', abilities: list }, [], '');
+    store.saveVersion(id, { name: 'Viewer', description: '', abilities: list, commands: {} }, [], '');
   const read = (p: string, source: 'version' | 'work' = 'version') =>
     abilities.call({ pluginId: id, projectId: 'p1', source, call: { op: 'files.read', path: p } });
   // Resolves once an ask is open: the broadcast stub below signals it.
@@ -224,7 +224,7 @@ describe('PluginAbilities', () => {
 
     it('refuses an undeclared ability', async () => {
       const other = store.create('Other', '').id;
-      store.saveVersion(other, { name: 'Other', description: '', abilities: ['data'] }, [], '');
+      store.saveVersion(other, { name: 'Other', description: '', abilities: ['data'], commands: {} }, [], '');
       const r = await abilities.call({
         pluginId: other,
         projectId: 'p1',
@@ -247,7 +247,7 @@ describe('PluginAbilities', () => {
 
     it('uses the work folder manifest and stores its defaults', async () => {
       const fresh = store.create('Fresh', '').id;
-      work = { name: 'Fresh', description: '', abilities: ['files.read'] };
+      work = { name: 'Fresh', description: '', abilities: ['files.read'], commands: {} };
       const r = await abilities.call({
         pluginId: fresh,
         projectId: 'p1',
@@ -259,7 +259,7 @@ describe('PluginAbilities', () => {
     });
 
     it('marks abilities changed, and says so, when the work folder declares a new one after the first save', async () => {
-      work = { name: 'Viewer', description: '', abilities: ['files.read', 'data', 'files.write'] };
+      work = { name: 'Viewer', description: '', abilities: ['files.read', 'data', 'files.write'], commands: {} };
       const r = await abilities.call({ pluginId: id, projectId: 'p1', source: 'work', call: { op: 'data.get', key: 'k' } });
       expect(r).toEqual({ ok: true, result: null });
       expect(store.gate(id, 'files.write')).toBe('ask');
@@ -271,7 +271,7 @@ describe('PluginAbilities', () => {
 
     it('keeps the defaults of a draft without marking them', async () => {
       const fresh = store.create('Fresh', '').id;
-      work = { name: 'Fresh', description: '', abilities: ['data'] };
+      work = { name: 'Fresh', description: '', abilities: ['data'], commands: {} };
       await abilities.call({ pluginId: fresh, projectId: 'p1', source: 'work', call: { op: 'data.get', key: 'k' } });
       expect(store.gate(fresh, 'data')).toBe('allow');
       expect(store.get(fresh)!.abilitiesChanged).toBe(false);

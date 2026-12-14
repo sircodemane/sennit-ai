@@ -590,7 +590,7 @@ describe('pick-folder', { timeout: 60_000 }, () => {
 
 describe('plugin routes', { timeout: 60_000 }, () => {
   const html = (text: string) => ({ path: 'index.html', base64: Buffer.from(text).toString('base64') })
-  const manifest = { name: 'Notes', description: 'd', abilities: ['data' as const] }
+  const manifest = { name: 'Notes', description: 'd', abilities: ['data' as const], commands: {} }
 
   async function makePlugin(s: TestServer): Promise<string> {
     const res = await s.api('POST', '/api/plugins', { name: 'Notes', description: 'd' })

@@ -91,7 +91,8 @@ export class PluginStore {
       .prepare('SELECT manifest FROM plugin_versions WHERE plugin_id = ? AND number = ?')
       .get(id, version) as { manifest: string } | undefined;
     if (!row) throw new Error(`plugin ${id} has no version ${version}`);
-    return JSON.parse(row.manifest) as PluginManifest;
+    const stored = JSON.parse(row.manifest) as Omit<PluginManifest, 'commands'> & { commands?: PluginManifest['commands'] };
+    return { ...stored, commands: stored.commands ?? {} };
   }
 
   setCurrent(id: string, version: number): void {
@@ -170,8 +171,10 @@ export class PluginStore {
   }
 
   private summary(row: PluginRow): PluginSummary {
-    const abilities =
-      row.current_version === null ? [] : this.manifestOf(row.id, row.current_version).abilities;
+    const manifest = row.current_version === null ? undefined : this.manifestOf(row.id, row.current_version);
+    const abilities = manifest?.abilities ?? [];
+    // Task 2 fills `approved` from the approvals table; until then nothing is approved.
+    const commands = Object.entries(manifest?.commands ?? {}).map(([name, argv]) => ({ name, argv, approved: false }));
     const gates: Partial<Record<Ability, GateAction>> = {};
     const rows = this.db
       .prepare('SELECT ability, action FROM plugin_gates WHERE plugin_id = ?')
@@ -183,6 +186,7 @@ export class PluginStore {
       description: row.description,
       currentVersion: row.current_version,
       abilities,
+      commands,
       gates,
       abilitiesChanged: row.abilities_changed === 1,
       work: this.work(row.id) ?? null,

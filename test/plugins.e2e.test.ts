@@ -91,7 +91,7 @@ describe('end to end: a plugin', () => {
       `/api/plugins/${plugin.id}/files?source=version`,
     )
     expect(files.version).toBe(1)
-    expect(files.manifest).toEqual({ name: 'Hello', description: 'Says hello.', abilities: ['files.read'] })
+    expect(files.manifest).toEqual({ name: 'Hello', description: 'Says hello.', abilities: ['files.read'], commands: {} })
     const text = Object.fromEntries(files.files.map((f) => [f.path, Buffer.from(f.base64, 'base64').toString('utf8')]))
     expect(Object.keys(text).sort()).toEqual(['index.html', 'sennit-plugin.json'])
     expect(text['index.html']).toBe('<!doctype html><h1>Hello</h1>')
