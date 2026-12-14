@@ -121,6 +121,7 @@ describe('connectEvents', () => {
     vi.stubGlobal('fetch', fetchMock)
     const stop = connectEvents(() => {}, () => {})
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(PAGE_ID).toMatch(/^[A-Za-z0-9-]{8,64}$/)
     expect((init.headers as Record<string, string>)['x-sennit-page']).toBe(PAGE_ID)
     stop()
   })
