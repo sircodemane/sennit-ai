@@ -1056,6 +1056,50 @@ describe('PluginAbilities', () => {
         await p;
       });
 
+      it('reads the command words again after an ask: a word that came to name a changed file asks once more', async (ctx) => {
+        fs.mkdirSync(path.join(project, 'real'));
+        setUp({ tool: [process.execPath, 'link/tool.js'] });
+        store.setGate(id, 'commands', 'ask', 'person');
+        const p = run('tool');
+        await opened;
+        expect(await write('real/tool.js')).toEqual({ ok: true, result: null });
+        let linked = true;
+        try {
+          fs.symlinkSync(path.join(project, 'real'), path.join(project, 'link'), 'junction');
+        } catch {
+          linked = false; // links cannot be created here
+        }
+        if (!linked) {
+          await answerNext({ allow: false, always: false });
+          await p;
+          return ctx.skip();
+        }
+        const first = await answerNext({ allow: true, always: false });
+        expect(first.detail).toBeNull();
+        const second = await answerNext({ allow: false, always: false });
+        expect(second.detail).toBe(`${ASKED_AGAIN}real/tool.js`);
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        expect(ran).toEqual([]);
+      });
+
+      it('reads the command words again after an ask: an 8.3 name that came to exist asks once more', async (ctx) => {
+        setUp({ tool: [process.execPath, 'TOOLKI~1.JS'] });
+        store.setGate(id, 'commands', 'ask', 'person');
+        const p = run('tool');
+        await opened;
+        expect(await write('toolkit-main.js')).toEqual({ ok: true, result: null });
+        if (process.platform !== 'win32' || !fs.existsSync(path.join(project, 'TOOLKI~1.JS'))) {
+          await answerNext({ allow: false, always: false });
+          await p;
+          return ctx.skip();
+        }
+        await answerNext({ allow: true, always: false });
+        const second = await answerNext({ allow: false, always: false });
+        expect(second.detail).toBe(`${ASKED_AGAIN}toolkit-main.js`);
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        expect(ran).toEqual([]);
+      });
+
       it('matches a command word given as the 8.3 short name of the changed file', async (ctx) => {
         fs.writeFileSync(path.join(project, 'toolkit-main.js'), 'x');
         if (process.platform !== 'win32' || !fs.existsSync(path.join(project, 'TOOLKI~1.JS'))) return ctx.skip();

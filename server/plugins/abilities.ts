@@ -176,29 +176,32 @@ export class PluginAbilities {
     const argv = Object.hasOwn(manifest.commands, name) ? manifest.commands[name] : undefined;
     if (argv === undefined) throw new Refusal(`no command named "${name}"`);
     if (action === 'block') throw new Refusal('blocked by your setting for commands');
-    const words = await inProjectWords(projectRoot, argv);
     // An unapproved command, or any at ask, needs one allow; changes it depends on need one more each time they come.
     let mustAsk = !store.isCommandApproved(req.pluginId, argv) || action === 'ask';
     for (;;) {
       // Held from this check until the process exits, so no write by this plugin here lands in between. Never held
       // while an ask is open: the check after it covers what changed meanwhile.
       const release = await this.locks.acquire(req.pluginId, req.projectId, false);
-      // Read before the ask opens, so a change made while it waits is still unseen afterwards.
-      const seen = store.latestChangeSeq();
-      const relevant = this.relevantChanges(req, argv, words);
-      if (!mustAsk && relevant.length === 0) {
-        try {
+      let seen: number;
+      let relevant: { path: string }[];
+      try {
+        // Read under the lock each round: what a word names depends on the disk (links, 8.3 names), which an ask's
+        // wait can change.
+        const words = await inProjectWords(projectRoot, argv);
+        // Read before the ask opens, so a change made while it waits is still unseen afterwards.
+        seen = store.latestChangeSeq();
+        relevant = this.relevantChanges(req, argv, words);
+        if (!mustAsk && relevant.length === 0) {
           // A page gone while an ask waited would leave the command running with nothing to stop it.
           refuseUnlessOpen(req);
           return await this.deps.commands.run(req.pluginId, argv, projectRoot, req.signal);
-        } catch (e) {
-          if (e instanceof CommandError) throw new Refusal(e.message);
-          throw e;
-        } finally {
-          release();
         }
+      } catch (e) {
+        if (e instanceof CommandError) throw new Refusal(e.message);
+        throw e;
+      } finally {
+        release();
       }
-      release();
       const approved = store.isCommandApproved(req.pluginId, argv);
       const shown = `${name} (${formatArgv(argv)})`;
       const answer = await asks.ask({
