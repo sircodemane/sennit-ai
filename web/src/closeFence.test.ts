@@ -19,6 +19,28 @@ describe('closeOpenFence', () => {
     expect(closeOpenFence(text)).toBe(text)
   })
 
+  it('closes an outer four-backtick block around a closed inner block with its own fence', () => {
+    expect(closeOpenFence('````md\n```ts\nconst a = 1\n```\nmore')).toBe('````md\n```ts\nconst a = 1\n```\nmore\n````')
+  })
+
+  it('does not close a backtick block on a tilde line', () => {
+    expect(closeOpenFence('```\n~~~\nls')).toBe('```\n~~~\nls\n```')
+  })
+
+  it('does not close a block on a shorter fence or one with text after it', () => {
+    expect(closeOpenFence('````\n```\n```` no\nx')).toBe('````\n```\n```` no\nx\n````')
+  })
+
+  it('leaves a closed outer block alone', () => {
+    const text = '````md\n```ts\nconst a = 1\n```\n````\nafter'
+    expect(closeOpenFence(text)).toBe(text)
+  })
+
+  it('does not take a backtick line with a backtick in its info string as an opener', () => {
+    const text = '``` a`b\ntext'
+    expect(closeOpenFence(text)).toBe(text)
+  })
+
   it('leaves text without fences alone', () => {
     expect(closeOpenFence('just words, and `inline` code')).toBe('just words, and `inline` code')
   })
