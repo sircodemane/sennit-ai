@@ -21,6 +21,7 @@ import { CommandError } from './commands.ts';
 import type { PluginCommands } from './commands.ts';
 import { abilityAction, declareAbilities } from './gates.ts';
 import { hooksFolder, isHookPath } from './hooks.ts';
+import { PluginLocks } from './locks.ts';
 import type { PluginStore } from './store.ts';
 
 const VALUE_MAX_BYTES = 1024 * 1024;
@@ -39,6 +40,7 @@ const GIT_REFUSAL = 'Sennit never lets a plugin change anything inside .git';
 // Not truncating: the open file's link count is checked first.
 const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 const HOOK_DETAIL = 'This file runs when you commit.';
+const ODD_NAME_REFUSAL = 'Sennit never lets a plugin use a name with ":" or one ending in a dot or space';
 // Paths are compared case-folded where the file system is (Windows).
 const FOLD = process.platform === 'win32';
 
@@ -64,6 +66,8 @@ type Deps = {
   commands: PluginCommands;
   /** The project's configured git hooks folder, project-relative, or null; defaults to asking git. */
   hooksFolder?(projectRoot: string): Promise<string | null>;
+  /** Keeps a plugin's writes apart from its running commands, per project; a fresh set by default. */
+  locks?: PluginLocks;
 };
 
 class Refusal extends Error {}
@@ -71,9 +75,11 @@ class Refusal extends Error {}
 /** Carries out what a plugin asks for, after its declaration and gate allow it. Everything a plugin does reaches the person's files here. */
 export class PluginAbilities {
   private readonly deps: Deps;
+  private readonly locks: PluginLocks;
 
   constructor(deps: Deps) {
     this.deps = deps;
+    this.locks = deps.locks ?? new PluginLocks();
   }
 
   async call(req: AbilityRequest): Promise<AbilityResult> {
@@ -107,6 +113,7 @@ export class PluginAbilities {
       if (lexicallyOutside(root, call.path)) throw new Refusal('outside the project');
       const target = path.resolve(root, call.path);
       if (insideGit(root, target)) throw new Refusal(GIT_REFUSAL);
+      if (hasOddName(call.path)) throw new Refusal(ODD_NAME_REFUSAL);
       if (path.relative(root, target) === '') throw new Refusal('the project folder itself cannot be changed');
       if (call.op === 'files.write') {
         bytes = typeof call.content === 'string' ? Buffer.from(call.content, 'utf8') : Buffer.from(call.content.base64, 'base64');
@@ -142,8 +149,14 @@ export class PluginAbilities {
         this.deps.onPluginsChanged();
       }
     }
-    refuseUnlessOpen(req);
-    return this.execute(req, projectRoot, bytes);
+    // A write or delete waits for this plugin's commands running in this project, so none sees a file change unasked.
+    const release = changing.length > 0 ? await this.locks.acquire(req.pluginId, req.projectId, true) : undefined;
+    try {
+      refuseUnlessOpen(req);
+      return await this.execute(req, projectRoot, bytes, hook);
+    } finally {
+      release?.();
+    }
   }
 
   /**
@@ -163,17 +176,30 @@ export class PluginAbilities {
     const argv = Object.hasOwn(manifest.commands, name) ? manifest.commands[name] : undefined;
     if (argv === undefined) throw new Refusal(`no command named "${name}"`);
     if (action === 'block') throw new Refusal('blocked by your setting for commands');
-    const approved = store.isCommandApproved(req.pluginId, argv);
-    // What this plugin changed in this project since the command was last allowed here, and what of it the command
-    // depends on: everything for a command that runs project code, else scripts, build files and paths it names.
     const words = await inProjectWords(projectRoot, argv);
-    // Read before the ask opens, so a change made while it waits is still unseen afterwards.
-    const seen = store.latestChangeSeq();
-    const changes = store.changesAfter(req.pluginId, req.projectId, store.commandAllowedAt(req.pluginId, req.projectId, argv));
-    const relevant = runsProjectCode(argv)
-      ? changes
-      : changes.filter((c) => c.sensitive || namesPath(words, c.path, FOLD));
-    if (!approved || action === 'ask' || relevant.length > 0) {
+    // An unapproved command, or any at ask, needs one allow; changes it depends on need one more each time they come.
+    let mustAsk = !store.isCommandApproved(req.pluginId, argv) || action === 'ask';
+    for (;;) {
+      // Held from this check until the process exits, so no write by this plugin here lands in between. Never held
+      // while an ask is open: the check after it covers what changed meanwhile.
+      const release = await this.locks.acquire(req.pluginId, req.projectId, false);
+      // Read before the ask opens, so a change made while it waits is still unseen afterwards.
+      const seen = store.latestChangeSeq();
+      const relevant = this.relevantChanges(req, argv, words);
+      if (!mustAsk && relevant.length === 0) {
+        try {
+          // A page gone while an ask waited would leave the command running with nothing to stop it.
+          refuseUnlessOpen(req);
+          return await this.deps.commands.run(req.pluginId, argv, projectRoot, req.signal);
+        } catch (e) {
+          if (e instanceof CommandError) throw new Refusal(e.message);
+          throw e;
+        } finally {
+          release();
+        }
+      }
+      release();
+      const approved = store.isCommandApproved(req.pluginId, argv);
       const shown = `${name} (${formatArgv(argv)})`;
       const answer = await asks.ask({
         pluginId: req.pluginId,
@@ -191,15 +217,18 @@ export class PluginAbilities {
         store.setGate(req.pluginId, 'commands', 'allow', 'person');
         this.deps.onPluginsChanged();
       }
+      mustAsk = false;
     }
-    // A page gone while the ask waited would leave the command running with nothing to stop it.
-    refuseUnlessOpen(req);
-    try {
-      return await this.deps.commands.run(req.pluginId, argv, projectRoot, req.signal);
-    } catch (e) {
-      if (e instanceof CommandError) throw new Refusal(e.message);
-      throw e;
-    }
+  }
+
+  /**
+   * What this plugin changed in this project since the command was last allowed here that the command depends on:
+   * everything for a command that runs project code, else scripts, build files, hooks and paths it names.
+   */
+  private relevantChanges(req: AbilityRequest, argv: string[], words: string[]): { path: string }[] {
+    const { store } = this.deps;
+    const changes = store.changesAfter(req.pluginId, req.projectId, store.commandAllowedAt(req.pluginId, req.projectId, argv));
+    return runsProjectCode(argv) ? changes : changes.filter((c) => c.sensitive || namesPath(words, c.path, FOLD));
   }
 
   private async manifestFor(req: AbilityRequest): Promise<PluginManifest> {
@@ -219,7 +248,8 @@ export class PluginAbilities {
     return store.manifestOf(req.pluginId, current);
   }
 
-  private async execute(req: AbilityRequest, projectRoot: string, bytes: Buffer | undefined): Promise<unknown> {
+  /** `hook`: a write or delete of a git hook, recorded as sensitive. */
+  private async execute(req: AbilityRequest, projectRoot: string, bytes: Buffer | undefined, hook: boolean): Promise<unknown> {
     const call = req.call;
     switch (call.op) {
       case 'files.write': {
@@ -232,20 +262,21 @@ export class PluginAbilities {
         const handle = await this.fileOp(call.path, () => fs.open(file, WRITE_FLAGS));
         try {
           refuseOtherLinks(call.path, await handle.stat());
+          // Recorded before the bytes land: a change recorded for a write that then fails is harmless.
+          await this.recordChange(req, projectRoot, file, hook);
           await handle.truncate(0);
           await handle.writeFile(bytes ?? Buffer.alloc(0));
         } finally {
           await handle.close();
         }
-        await this.recordChange(req, projectRoot, file);
         return null;
       }
       case 'files.remove': {
         const { real, stat } = await this.changeable(projectRoot, call.path);
         if (stat === undefined) throw new Refusal(`not found: ${call.path}`);
         if (stat.isDirectory()) throw new Refusal(`${call.path} is a folder`);
+        await this.recordChange(req, projectRoot, real, hook);
         await this.fileOp(call.path, () => fs.unlink(real));
-        await this.recordChange(req, projectRoot, real);
         return null;
       }
       case 'run':
@@ -284,10 +315,13 @@ export class PluginAbilities {
     }
   }
 
-  /** Notes a file this plugin wrote or deleted, by its project-relative name on disk, so a command depending on it asks again. */
-  private async recordChange(req: AbilityRequest, projectRoot: string, file: string): Promise<void> {
+  /**
+   * Notes a file this plugin writes or deletes, by its project-relative name on disk, so a command depending on it
+   * asks again. A script, build file or hook (`hook`) is sensitive.
+   */
+  private async recordChange(req: AbilityRequest, projectRoot: string, file: string, hook: boolean): Promise<void> {
     const rel = normalizePluginPath(path.relative(await canonicalPath(projectRoot), file), false);
-    this.deps.store.recordChange(req.pluginId, req.projectId, rel, isSensitivePath(rel, FOLD));
+    this.deps.store.recordChange(req.pluginId, req.projectId, rel, hook || isSensitivePath(rel, FOLD));
   }
 
   /** Whether any of `rels` (project-relative) is a git hook or hook config; asks git for the hooks folder once. */
@@ -386,18 +420,54 @@ export class PluginAbilities {
 }
 
 /**
- * A command's words, with each absolute one that lies inside the project made project-relative, so a program or
- * argument given as a full path matches the change it names.
+ * A command's words, each read as a path in the project and given in the form a change is recorded under: resolved
+ * against the project's real path, with links and 8.3 short names expanded, project-relative and `/` separated. A
+ * word that leads outside the project (or is no path at all) is kept as it is.
  */
 async function inProjectWords(projectRoot: string, argv: string[]): Promise<string[]> {
-  const roots = [...new Set([path.resolve(projectRoot), await canonicalPath(projectRoot)])];
-  return argv.map((word) => {
-    if (!path.isAbsolute(word)) return word;
-    for (const root of roots) {
-      if (!escapes(root, word) && path.relative(root, word) !== '') return path.relative(root, word);
+  const root = await canonicalPath(projectRoot);
+  return Promise.all(
+    argv.map(async (word) => {
+      // A UNC path would reach out to the network: never looked up.
+      if (/^[\\/]{2}/.test(word)) return word;
+      let real: string;
+      try {
+        real = await realOrNearest(path.resolve(root, word));
+      } catch {
+        return word;
+      }
+      if (escapes(root, real) || path.relative(root, real) === '') return word;
+      return normalizePluginPath(path.relative(root, real), false);
+    }),
+  );
+}
+
+/** The real path of `p`, or of its nearest existing parent with the rest appended. */
+async function realOrNearest(p: string): Promise<string> {
+  let existing = p;
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(existing), ...rest);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e;
+      const parent = path.dirname(existing);
+      if (parent === existing) return p;
+      rest.unshift(path.basename(existing));
+      existing = parent;
     }
-    return word;
-  });
+  }
+}
+
+/**
+ * Whether a path has a part Windows reads as another name: one with `:` (an NTFS stream, `x::$DATA` is `x`) or ending
+ * in a dot or space (dropped, so `a.sh.` is `a.sh`). Refused on every system, like the .git names.
+ */
+function hasOddName(requested: string): boolean {
+  return requested
+    .split(/[\\/]/)
+    .some((part) => part !== '.' && part !== '..' && (part.includes(':') || /[. ]$/.test(part)));
 }
 
 function refuseUnlessOpen(req: AbilityRequest): void {

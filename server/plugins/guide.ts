@@ -29,7 +29,7 @@ To keep an inlined script from ending early, Sennit rewrites <!--, <script and <
 
 The page can call Sennit through a global named sennit. Every call returns a promise:
 - sennit.files.read(path): the file's text. sennit.files.list(path): the folder's entries. Paths are relative to the project.
-- sennit.files.write(path, content): writes text, a Uint8Array or an ArrayBuffer (512 KB at most), creating the folders it needs. sennit.files.remove(path): deletes a file (not a folder). Nothing inside a .git folder can be changed, and a plugin cannot write through a link.
+- sennit.files.write(path, content): writes text, a Uint8Array or an ArrayBuffer (512 KB at most), creating the folders it needs. sennit.files.remove(path): deletes a file (not a folder). Nothing inside a .git folder can be changed, a plugin cannot write through a link, and a path part with ":" or ending in a dot or space is refused.
 - sennit.run(name): runs the command declared under that name and resolves to { exitCode, stdout, stderr, truncated }.
 - sennit.data.get(key): the saved value, or undefined. sennit.data.set(key, value): saves a JSON value.
 - sennit.theme: the colours and mode of Sennit, to match its look.

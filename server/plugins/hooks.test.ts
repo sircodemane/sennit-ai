@@ -53,11 +53,38 @@ describe('hooksFolder', () => {
     expect(calls).toEqual([{ args: ['rev-parse', '--git-path', 'hooks'], cwd: project }]);
   });
 
+  const gitIn = (cwd: string) => (...args: string[]) =>
+    execFileSync('git', args, { cwd, windowsHide: true, stdio: 'ignore' });
+
   it('asks the real git: core.hooksPath set to .githooks', async () => {
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, windowsHide: true, stdio: 'ignore' });
+    const git = gitIn(project);
     git('init', '-q');
     git('config', 'core.hooksPath', '.githooks');
     expect(await hooksFolder(project)).toBe('.githooks');
+  });
+
+  // The project is a subfolder of its repo: a relative core.hooksPath is relative to the repo's top, not the project.
+  describe('the project is a subfolder of the repo', () => {
+    let sub: string;
+    beforeEach(() => {
+      sub = path.join(project, 'app');
+      fs.mkdirSync(path.join(sub, '.githooks'), { recursive: true });
+      gitIn(project)('init', '-q');
+    });
+
+    it('a relative core.hooksPath naming a folder inside the project gives it relative to the project', async () => {
+      gitIn(project)('config', 'core.hooksPath', 'app/hooks');
+      expect(await hooksFolder(sub)).toBe('hooks');
+    });
+
+    it("a relative core.hooksPath naming the repo's top-level folder is outside the project", async () => {
+      gitIn(project)('config', 'core.hooksPath', '.githooks');
+      expect(await hooksFolder(sub)).toBeNull();
+    });
+
+    it('the default .git/hooks is outside the project', async () => {
+      expect(await hooksFolder(sub)).toBeNull();
+    });
   });
 
   it('asks the real git: a folder that is not a repo gives null', async () => {

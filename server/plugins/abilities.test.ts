@@ -10,6 +10,7 @@ import { canonicalPathSync } from '../paths.ts';
 import { PluginAbilities } from './abilities.ts';
 import { PluginAsks } from './asks.ts';
 import { CommandError, PluginCommands } from './commands.ts';
+import { PluginLocks } from './locks.ts';
 import { PluginStore } from './store.ts';
 
 describe('PluginAbilities', () => {
@@ -29,6 +30,11 @@ describe('PluginAbilities', () => {
   // The hooks folder stand-in: what `git rev-parse --git-path hooks` would name, and the roots it was asked about.
   let hooksRel: string | null;
   let hooksAsked: string[];
+  // A command held open (as if still running) until `hold` settles; `commandStarted` fires as it starts.
+  let hold: Promise<void> | undefined;
+  let commandStarted: () => void;
+  // Called when a call has to wait for the plugin's lock in a project (true: a write or delete waiting).
+  let onLockWait: (exclusive: boolean) => void;
   const fakeHooksFolder = async (projectRoot: string) => {
     hooksAsked.push(projectRoot);
     return hooksRel;
@@ -70,9 +76,16 @@ describe('PluginAbilities', () => {
     runError = undefined;
     hooksRel = null;
     hooksAsked = [];
+    hold = undefined;
+    commandStarted = () => {};
+    onLockWait = () => {};
     const commands = {
       async run(pluginId: string, argv: string[], cwd: string, signal?: AbortSignal) {
         if (runError) throw runError;
+        if (hold) {
+          commandStarted();
+          await hold;
+        }
         ran.push({ pluginId, argv, cwd });
         signals.push(signal);
         return { exitCode: 0, stdout: 'ran', stderr: '', truncated: false };
@@ -86,6 +99,7 @@ describe('PluginAbilities', () => {
       onPluginsChanged: () => changes++,
       commands,
       hooksFolder: fakeHooksFolder,
+      locks: new PluginLocks((exclusive) => onLockWait(exclusive)),
     });
     id = store.create('Viewer', '').id;
     save(['files.read', 'data']);
@@ -343,6 +357,8 @@ describe('PluginAbilities', () => {
     });
 
     describe('refuses before asking, and writes nothing', () => {
+      const ODD_NAME = 'Sennit never lets a plugin use a name with ":" or one ending in a dot or space';
+      const DRIVE_OR_ODD = process.platform === 'win32' ? 'outside the project' : ODD_NAME;
       beforeEach(() => store.setGate(id, 'files.write', 'ask', 'person'));
       const rows: [string, string][] = [
         ['../x', 'outside the project'],
@@ -356,6 +372,18 @@ describe('PluginAbilities', () => {
         ['.git./hooks/x', 'Sennit never lets a plugin change anything inside .git'],
         ['.git::$INDEX_ALLOCATION/hooks/x', 'Sennit never lets a plugin change anything inside .git'],
         ['.g‌it/hooks/x', 'Sennit never lets a plugin change anything inside .git'],
+        // Names Windows reads as another file (an NTFS stream, a dropped trailing dot or space); refused everywhere.
+        ['lefthook-local.yml::$DATA', ODD_NAME],
+        ['.pre-commit-config.yaml::$DATA', ODD_NAME],
+        ['lefthook.yml::$DATA', ODD_NAME],
+        ['build.sh::$DATA', ODD_NAME],
+        ['notes.txt.', ODD_NAME],
+        ['notes.txt ', ODD_NAME],
+        ['src./a.txt', ODD_NAME],
+        ['src /a.txt', ODD_NAME],
+        // A one-letter part before ":" is a drive on Windows, so there it is refused as outside the project first.
+        ['x::$INDEX_ALLOCATION/pre-commit', DRIVE_OR_ODD],
+        ['a:b.txt', DRIVE_OR_ODD],
       ];
       for (const [p, error] of rows) {
         it(`write ${p}`, async () => {
@@ -376,6 +404,18 @@ describe('PluginAbilities', () => {
         expect(fs.existsSync(path.join(project, '.git', 'hooks', 'pre-commit'))).toBe(false);
         expect(fs.readFileSync(path.join(project, '.git', 'config'), 'utf8')).toBe('config');
         expect(fs.existsSync(path.join(outside, 'new.txt'))).toBe(false);
+      });
+
+      it('creates nothing for a stream or trailing-dot name, even at allow', async () => {
+        store.setGate(id, 'files.write', 'allow', 'person');
+        for (const p of ['lefthook-local.yml::$DATA', 'build.sh::$DATA', 'notes.txt.']) {
+          expect(await write(p)).toEqual({ ok: false, error: ODD_NAME });
+        }
+        expect(await write('x::$INDEX_ALLOCATION/pre-commit')).toEqual({ ok: false, error: DRIVE_OR_ODD });
+        for (const p of ['lefthook-local.yml', 'build.sh', 'x', 'notes.txt']) {
+          expect(fs.existsSync(path.join(project, p))).toBe(false);
+        }
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([]);
       });
 
       it('refuses content over 512 KB', async () => {
@@ -666,6 +706,27 @@ describe('PluginAbilities', () => {
         expect(store.changesAfter(id, 'p2', 0)).toEqual([]);
       });
 
+      it('records the change before the new bytes land', async () => {
+        fs.writeFileSync(path.join(project, 'Makefile'), 'old');
+        const atRecord: string[] = [];
+        const record = store.recordChange.bind(store);
+        store.recordChange = (...args) => {
+          atRecord.push(fs.readFileSync(path.join(project, 'Makefile'), 'utf8'));
+          record(...args);
+        };
+        expect(await write('Makefile', 'new')).toEqual({ ok: true, result: null });
+        expect(atRecord).toEqual(['old']);
+        expect(fs.readFileSync(path.join(project, 'Makefile'), 'utf8')).toBe('new');
+      });
+
+      it('records a hook write as sensitive', async () => {
+        const p = write('.husky/pre-commit');
+        await opened;
+        asks.answer(asks.list()[0].id, { allow: true, always: false });
+        expect(await p).toEqual({ ok: true, result: null });
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([{ path: '.husky/pre-commit', sensitive: true }]);
+      });
+
       it("records a file by its name on disk, so another spelling of it is one change", async () => {
         expect(await write('Makefile')).toEqual({ ok: true, result: null });
         expect(await write('./sub/../Makefile')).toEqual({ ok: true, result: null });
@@ -896,18 +957,113 @@ describe('PluginAbilities', () => {
         expect(ran).toHaveLength(1);
       });
 
-      it('a change made while the re-ask waits is still asked about next time', async () => {
+      it('a change made while the re-ask waits is asked about before the command runs', async () => {
         setUp({ diff: NODE_DIFF });
         await write('Makefile');
         const p = run('diff');
         await opened;
         expect(await write('setup.py')).toEqual({ ok: true, result: null });
-        await answerNext({ allow: true, always: false });
+        const first = await answerNext({ allow: true, always: false });
+        expect(first.detail).toBe(`${ASKED_AGAIN}Makefile`);
+        const second = await answerNext({ allow: true, always: false });
+        expect(second.detail).toBe(`${ASKED_AGAIN}setup.py`);
         expect((await p).ok).toBe(true);
+        expect(ran).toHaveLength(1);
+        expect(await askedOrRan(run('diff'))).toMatchObject({ ok: true });
+      });
+
+      it('deny on the second ask runs nothing, and only what the first allow saw is marked seen', async () => {
+        setUp({ diff: NODE_DIFF });
+        await write('Makefile');
+        const p = run('diff');
+        await opened;
+        await write('setup.py');
+        await answerNext({ allow: true, always: false });
+        await answerNext({ allow: false, always: false });
+        expect(await p).toEqual({ ok: false, error: 'denied' });
+        expect(ran).toEqual([]);
         const again = run('diff');
-        const ask = await answerNext({ allow: true, always: false });
-        expect(ask.detail).toBe(`${ASKED_AGAIN}setup.py`);
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}setup.py`);
         await again;
+      });
+
+      it("a write waits for the plugin's running command in that project, and the next run asks", async () => {
+        setUp({ diff: NODE_DIFF });
+        let release!: () => void;
+        hold = new Promise<void>((r) => (release = r));
+        const started = new Promise<void>((r) => (commandStarted = r));
+        const writeWaits = new Promise<void>((r) => (onLockWait = (exclusive) => exclusive && r()));
+        const r = run('diff');
+        await started;
+        const w = write('Makefile');
+        await writeWaits;
+        expect(fs.existsSync(path.join(project, 'Makefile'))).toBe(false);
+        expect(store.changesAfter(id, 'p1', 0)).toEqual([]);
+        // Another project's write does not wait for this one's command.
+        expect(await write('other.txt', 'p2')).toEqual({ ok: true, result: null });
+        release();
+        expect((await r).ok).toBe(true);
+        expect(await w).toEqual({ ok: true, result: null });
+        hold = undefined;
+        const again = run('diff');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}Makefile`);
+        await again;
+      });
+
+      it('a write and a run started together: the command never sees a changed file it was not asked about', async () => {
+        setUp({ diff: NODE_DIFF });
+        fs.writeFileSync(path.join(project, 'Makefile'), 'old');
+        let sawNew: boolean | undefined;
+        const asked = opened.then(() => {
+          const [ask] = asks.list();
+          asks.answer(ask.id, { allow: true, always: false });
+          return true;
+        });
+        let release!: () => void;
+        hold = new Promise<void>((r) => (release = r));
+        commandStarted = () => {
+          sawNew = fs.readFileSync(path.join(project, 'Makefile'), 'utf8') === 'new';
+          release();
+        };
+        const w = abilities.call({
+          pluginId: id,
+          projectId: 'p1',
+          source: 'version',
+          call: { op: 'files.write', path: 'Makefile', content: 'new' },
+        });
+        const r = run('diff');
+        expect(await w).toEqual({ ok: true, result: null });
+        expect((await r).ok).toBe(true);
+        const wasAsked = await Promise.race([asked, Promise.resolve(false)]);
+        expect(sawNew === false || wasAsked).toBe(true);
+      });
+
+      it('asks again after a hook write for a command such as git commit', async () => {
+        setUp({ commit: ['git', 'commit', '-m', 'x'] });
+        const w = write('.husky/pre-commit');
+        await answerNext({ allow: true, always: false });
+        expect(await w).toEqual({ ok: true, result: null });
+        const p = run('commit');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}.husky/pre-commit`);
+        await p;
+      });
+
+      it('matches a command word that names the changed file by another spelling', async () => {
+        setUp({ tool: [process.execPath, 'sub/../tool.js', '--flag=x'] });
+        await write('tool.js');
+        const p = run('tool');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}tool.js`);
+        await p;
+      });
+
+      it('matches a command word given as the 8.3 short name of the changed file', async (ctx) => {
+        fs.writeFileSync(path.join(project, 'toolkit-main.js'), 'x');
+        if (process.platform !== 'win32' || !fs.existsSync(path.join(project, 'TOOLKI~1.JS'))) return ctx.skip();
+        setUp({ tool: [process.execPath, 'TOOLKI~1.JS'] });
+        await write('toolkit-main.js');
+        const p = run('tool');
+        expect((await answerNext({ allow: false, always: false })).detail).toBe(`${ASKED_AGAIN}toolkit-main.js`);
+        await p;
       });
 
       it('does not ask after an ordinary source change the command does not name', async () => {
