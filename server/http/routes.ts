@@ -615,11 +615,18 @@ function apiRoutes(app: App): Route[] {
       const o = object(body)
       const change: SessionSettingsChange = {}
       if (o.model !== undefined) {
-        const model = text(o, 'model')
-        if (!model.trim()) throw bad('model must not be empty.')
+        const model = text(o, 'model').trim()
+        if (!model) throw bad('model must not be empty.')
         change.model = model
       }
-      if (o.effort !== undefined) change.effort = o.effort === null ? null : text(o, 'effort')
+      if (o.effort !== undefined) {
+        if (o.effort === null) change.effort = null
+        else {
+          const effort = text(o, 'effort').trim()
+          if (!effort) throw bad('effort must not be empty.')
+          change.effort = effort
+        }
+      }
       if (o.permissionMode !== undefined) change.permissionMode = oneOf(o, 'permissionMode', PERMISSION_MODES)
       if (Object.keys(change).length === 0) throw bad('Say what to change: model, effort or permissionMode.')
       try {

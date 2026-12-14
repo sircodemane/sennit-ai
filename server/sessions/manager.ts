@@ -252,6 +252,7 @@ export class SessionManager {
     if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('A session needs a model')
     if (effort !== undefined && effort !== null && (typeof effort !== 'string' || !effort)) throw new Error(`Unknown effort: ${String(effort)}`)
     if (permissionMode !== undefined && !PERMISSION_MODES.includes(permissionMode)) throw new Error(`Unknown permission mode: ${String(permissionMode)}`)
+    s.lastActive = Date.now()
     return this.afterSettings(s, () => this.applySettings(s, { model, effort, permissionMode }))
   }
 

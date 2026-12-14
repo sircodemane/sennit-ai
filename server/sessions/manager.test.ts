@@ -848,6 +848,33 @@ describe('SessionManager', { timeout: 60_000 }, () => {
       expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'model', value: 'opus' }])
     })
 
+    it('counts a settings change as activity, so the session does not fall asleep right after it', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const h = await setup([await scenario([])])
+        const created = await h.manager.create(h.request())
+        await h.stateIs(created.id, 'idle')
+        h.manager.markViewed(created.id)
+        vi.setSystemTime(Date.now() + 29 * MINUTE)
+        await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+        await h.manager.tick(Date.now() + 29 * MINUTE) // 58 minutes after the start, 29 after the change
+        expect(h.manager.get(created.id)?.state).toBe('idle')
+        await h.manager.tick(Date.now() + 31 * MINUTE)
+        expect(h.manager.get(created.id)?.state).toBe('asleep')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('follows the mode a later system/init reports when nothing is in flight', async () => {
+      const init = (permissionMode: string) => ({ emit: { type: 'system', subtype: 'init', model: 'fake-model', cwd: '.', permissionMode } })
+      const h = await setup([await scenario([init('acceptEdits'), init('acceptEdits')])])
+      const created = await h.manager.create(h.request())
+      await waitFor(async () => (await h.manager.events(created.id)).filter((e) => e.event.type === 'session.info').length === 3, 'the launch init and both later ones')
+      expect(h.manager.get(created.id)?.permissionMode).toBe('acceptEdits')
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'claude', setting: 'permissionMode', value: 'acceptEdits' }])
+    })
+
     it("follows Claude's own mode report", async () => {
       const status = (permissionMode: string) => ({ emit: { type: 'system', subtype: 'status', permissionMode } })
       const h = await setup([await scenario([status('acceptEdits'), status('acceptEdits'), status('bypassPermissions'), status('nonsense')])])

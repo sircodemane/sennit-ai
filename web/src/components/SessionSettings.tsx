@@ -13,7 +13,6 @@ type Value = string | null
 type Option = { value: Value; content: ReactNode }
 
 const NAMES: Record<Setting, string> = { model: 'Model', effort: 'Effort', permissionMode: 'Permission mode' }
-const MODES = PERMISSION_MODES.filter((m) => (m as string) !== 'bypassPermissions')
 
 /** The session's model, effort and permission mode as chips, each opening a menu that changes it for this session. */
 export function SessionSettings({ session }: { session: SessionSummary }) {
@@ -103,7 +102,7 @@ export function SessionSettings({ session }: { session: SessionSummary }) {
         'permissionMode',
         PERMISSION_MODE_INFO[modeValue]?.label ?? modeValue,
         session.permissionMode,
-        MODES.map((mode) => ({
+        PERMISSION_MODES.map((mode) => ({
           value: mode,
           content: (
             <span className={styles.mode}>

@@ -146,6 +146,18 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(s.manager.get(created.id)?.permissionMode).toBe('acceptEdits')
   })
 
+  it('rejects an empty or blank effort and trims the model', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'hi')
+    const url = `/api/sessions/${created.id}/settings`
+    expect((await s.api('POST', url, { effort: '' })).status).toBe(400)
+    expect((await s.api('POST', url, { effort: '   ' })).status).toBe(400)
+    const res = await s.api('POST', url, { model: ' sonnet ' })
+    expect(res.status).toBe(200)
+    expect(res.body.model).toBe('sonnet')
+  })
+
   it('rejects an empty change and bypassPermissions', async () => {
     const s = await start()
     const project = await addProject(s)
