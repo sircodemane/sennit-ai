@@ -894,6 +894,23 @@ describe('SessionManager', { timeout: 60_000 }, () => {
       expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'plan' }])
     })
 
+    it('sends the changes made during launch before a message sent during launch', async () => {
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const h = await setup([await scenario([])], { beforeLaunch: () => held })
+      const created = await h.manager.create(h.request())
+      await waitFor(() => h.launchedFor.length === 1, 'the launch to read its flags')
+      await h.manager.changeSettings(created.id, { model: 'opus', permissionMode: 'plan' })
+      const messageId = h.manager.send(created.id, 'go', 'next')
+      release()
+      const frames = await waitFor(async () => {
+        const t = h.launches.length > 0 ? await h.transcript(0).catch(() => []) : []
+        return t.some((f) => f.type === 'user') && t
+      }, 'the message')
+      const order = frames.flatMap((f) => (f.type === 'user' ? [f.uuid] : f.type === 'control_request' ? [f.request.subtype] : []))
+      expect(order).toEqual(['initialize', 'set_model', 'set_permission_mode', messageId])
+    })
+
     it("a system/init handled before the launch finishes doesn't undo a change made during it", async () => {
       let release!: () => void
       const held = new Promise<void>((r) => { release = r })

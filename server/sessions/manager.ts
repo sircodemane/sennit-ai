@@ -686,20 +686,26 @@ export class SessionManager {
   }
 
   /**
-   * A change saved while Claude was starting came after the launch read its flags: send Claude each difference, once it
-   * is ready. Each was recorded when saved. If Claude refuses one, meta goes back to what Claude has, with a warning.
+   * A change saved while Claude was starting came after the launch read its flags: send Claude each difference now,
+   * before any queued message, so no turn runs on settings the session doesn't show. The requests are written at once,
+   * outside the chain (no live request can be out before `s.conn` is set); the chain waits for their replies, so a later
+   * change runs after them. Each change was recorded when saved. If Claude refuses one, meta goes back to what Claude
+   * has, with a warning.
    */
   private sendChangedSinceLaunch(s: Session, conn: ClaudeConnection): void {
+    const meta = s.log.meta
+    // sendSetting writes its request before its first await, so these go to stdin in this order, now.
+    const sends: Promise<void>[] = []
+    if (meta.model !== s.live.model) sends.push(this.sendSetting(s, conn, { model: meta.model }))
+    if ((meta.effort ?? null) !== (s.live.effort ?? null)) sends.push(this.sendSetting(s, conn, { effort: meta.effort ?? null }))
+    if (meta.permissionMode !== s.live.permissionMode) sends.push(this.sendSetting(s, conn, { permissionMode: meta.permissionMode }))
+    if (sends.length === 0) return
+    const settled = Promise.allSettled(sends) // handled at once: a refusal is never an unhandled rejection
     void this.afterSettings(s, async () => {
-      if (this.liveConn(s) !== conn) return
-      const meta = s.log.meta
-      try {
-        if (meta.model !== s.live.model) await this.sendSetting(s, conn, { model: meta.model })
-        if ((meta.effort ?? null) !== (s.live.effort ?? null)) await this.sendSetting(s, conn, { effort: meta.effort ?? null })
-        if (meta.permissionMode !== s.live.permissionMode) await this.sendSetting(s, conn, { permissionMode: meta.permissionMode })
-      } catch (err) {
+      const refused = (await settled).find((r) => r.status === 'rejected')
+      if (refused) {
         this.save(s, { ...s.live })
-        this.record(s, { type: 'notice', level: 'warning', text: `${message(err)}. The session keeps Claude's current settings.` })
+        this.record(s, { type: 'notice', level: 'warning', text: `${message(refused.reason)}. The session keeps Claude's current settings.` })
       }
       this.publish(s)
     })
