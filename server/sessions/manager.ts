@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, SendMode, ServerEvent, SessionSummary, Settings, TaskOutput,
+  ClaudeState, DecisionAnswer, EventEnvelope, NewSessionRequest, NormalizedEvent, PermissionMode, SendMode, ServerEvent, SessionSettingsChange,
+  SessionSummary, Settings, TaskOutput,
 } from '../../shared/types.ts'
 import { actionSummary } from '../../shared/tools.ts'
 import { PERMISSION_MODES } from '../../shared/types.ts'
@@ -23,6 +24,19 @@ import { deriveState } from './state.ts'
 export class NotRunning extends Error {
   constructor() {
     super('Claude is not running for this session')
+  }
+}
+
+type SettingName = 'model' | 'effort' | 'permissionMode'
+
+const SETTING_WORDS: Record<SettingName, string> = { model: 'model', effort: 'effort', permissionMode: 'permission mode' }
+
+/** Claude refused a change to one setting. Settings applied before it in the same change stay applied. */
+export class SettingsRefused extends Error {
+  readonly setting: SettingName
+  constructor(setting: SettingName, reason: string) {
+    super(`Claude refused the ${SETTING_WORDS[setting]} change: ${reason}`)
+    this.setting = setting
   }
 }
 
@@ -63,6 +77,11 @@ const SEND_MODES: SendMode[] = ['next', 'now', 'later']
 
 type Queued = { id: string; text: string; mode: SendMode }
 
+/** The settings a Claude process has. */
+type LiveSettings = { model: string; effort?: string; permissionMode: PermissionMode }
+
+const isPermissionMode = (mode: string): mode is PermissionMode => (PERMISSION_MODES as string[]).includes(mode)
+
 type Session = {
   readonly id: string
   readonly log: SessionLog
@@ -99,6 +118,15 @@ type Session = {
   published?: string
   /** meta.json writes, one at a time. */
   metaWrite: Promise<void>
+  /** Settings changes, one at a time, so each sees the one before. */
+  settingsChain: Promise<unknown>
+  /** A set_permission_mode request is out: a mode report meanwhile is not Claude's own switch. */
+  modeInFlight: boolean
+  /**
+   * What the current (or starting) Claude has: the flags it launched with, then each change it accepted or reported.
+   * Where meta differs, Claude has not been told the saved setting yet.
+   */
+  live: LiveSettings
   removed: boolean
 }
 
@@ -208,6 +236,24 @@ export class SessionManager {
     this.publish(s)
     if (req.prompt?.trim()) this.send(s.id, req.prompt, 'next')
     return this.summary(s)
+  }
+
+  /**
+   * Change this session's model, effort and permission mode, in that order, after any change still in flight. A running
+   * Claude is told each one; the session saves it once Claude accepts it (at once when asleep, crashed or starting: the
+   * next launch, or the one under way, picks it up; also when Claude goes away before answering). The project's defaults
+   * are left alone. Rejects with SettingsRefused when Claude refuses one; the ones before it stay applied.
+   */
+  async changeSettings(id: string, change: SessionSettingsChange): Promise<SessionSummary> {
+    this.assertOpen()
+    const s = this.must(id)
+    if (typeof change !== 'object' || change === null) throw new Error('Nothing to change')
+    const { model, effort, permissionMode } = change
+    if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('A session needs a model')
+    if (effort !== undefined && effort !== null && (typeof effort !== 'string' || !effort)) throw new Error(`Unknown effort: ${String(effort)}`)
+    if (permissionMode !== undefined && !PERMISSION_MODES.includes(permissionMode)) throw new Error(`Unknown permission mode: ${String(permissionMode)}`)
+    s.lastActive = Date.now()
+    return this.afterSettings(s, () => this.applySettings(s, { model, effort, permissionMode }))
   }
 
   /** Log the message now; write it to Claude now if it is running, else queue it and wake the session. */
@@ -396,6 +442,8 @@ export class SessionManager {
     const s: Session = {
       id: log.meta.id, log, queue: [], unstarted: new Set(), toolsInFlight: new Map(), liveTasks: [], unread: false, rawWarned: false, interrupted: false,
       lastActive: Date.parse(log.meta.lastActiveAt) || Date.now(), unloggedSeq: 0, metaWrite: Promise.resolve(), removed: false,
+      settingsChain: Promise.resolve(), modeInFlight: false,
+      live: { model: log.meta.model, effort: log.meta.effort, permissionMode: log.meta.permissionMode },
     }
     this.sessions.set(s.id, s)
     return s
@@ -507,6 +555,7 @@ export class SessionManager {
     try {
       if (s.conn) await s.conn.exited // a process on its way out (sleeping, or just crashed): let it finish first
       const meta = s.log.meta
+      s.live = { model: meta.model, effort: meta.effort, permissionMode: meta.permissionMode }
       const cmd = await this.deps.claudeCommand(meta)
       if (s.removed || this.closing) throw new Error('Sennit is shutting down')
       const wf = meta.workflow
@@ -543,7 +592,10 @@ export class SessionManager {
     s.error = undefined
     s.lastActive = Date.now()
     void conn.exited.then((exit) => this.onExit(s, conn, exit))
-    if (!s.removed && !this.closing) this.flush(s) // otherwise remove/shutdown stops it next
+    if (!s.removed && !this.closing) { // otherwise remove/shutdown stops it next
+      this.sendChangedSinceLaunch(s, conn)
+      this.flush(s)
+    }
     this.publish(s)
     void this.refreshBranch(s)
   }
@@ -559,6 +611,122 @@ export class SessionManager {
     if (s.removed || branch === s.branch) return
     s.branch = branch
     this.publish(s)
+  }
+
+  /** Run `task` after every earlier settings change of this session. A failed one does not stop the next. */
+  private afterSettings<T>(s: Session, task: () => Promise<T>): Promise<T> {
+    const run = s.settingsChain.then(task)
+    s.settingsChain = run.catch(() => {})
+    return run
+  }
+
+  /** The Claude to tell a change to; none when asleep, crashed, stopping or starting (the launch reads meta). */
+  private liveConn(s: Session): ClaudeConnection | undefined {
+    const conn = s.conn
+    return conn && s.stopping !== conn && !s.starting ? conn : undefined
+  }
+
+  private async applySettings(s: Session, change: SessionSettingsChange): Promise<SessionSummary> {
+    try {
+      const { model, effort, permissionMode } = change
+      if (model !== undefined && model !== s.log.meta.model) await this.applyModel(s, model)
+      if (effort !== undefined && effort !== (s.log.meta.effort ?? null)) {
+        const conn = this.liveConn(s)
+        if (conn) await this.sendSetting(s, conn, { effort })
+        this.save(s, { effort: effort ?? undefined })
+        this.record(s, { type: 'settings.changed', by: 'you', setting: 'effort', value: effort })
+      }
+      if (permissionMode !== undefined && permissionMode !== s.log.meta.permissionMode) {
+        const conn = this.liveConn(s)
+        if (conn) await this.sendSetting(s, conn, { permissionMode })
+        this.save(s, { permissionMode })
+        this.record(s, { type: 'settings.changed', by: 'you', setting: 'permissionMode', value: permissionMode })
+      }
+    } finally {
+      this.publish(s)
+    }
+    return this.summary(s)
+  }
+
+  /**
+   * Meta keeps the alias chosen, never Claude's resolved id. When Claude's list gives the new model's effort levels and
+   * they lack the session's effort, effort goes back to the model's default; unknown levels keep it.
+   */
+  private async applyModel(s: Session, model: string): Promise<void> {
+    const conn = this.liveConn(s)
+    if (conn) await this.sendSetting(s, conn, { model })
+    const effort = s.log.meta.effort
+    const levels = this.deps.settings().cache.models?.find((m) => m.value === model)?.supportedEffortLevels
+    const reset = effort !== undefined && levels !== undefined && !levels.includes(effort)
+    let refused: unknown
+    if (reset && conn) await this.sendSetting(s, conn, { effort: null }).catch((err: unknown) => { refused = err })
+    const effortReset = reset && refused === undefined
+    this.save(s, effortReset ? { model, effort: undefined } : { model })
+    this.record(s, { type: 'settings.changed', by: 'you', setting: 'model', value: model, ...(effortReset ? { effortReset: true as const } : {}) })
+    if (refused !== undefined) throw refused
+  }
+
+  /**
+   * Tell a running Claude one setting and note that it has it. A refusal is a SettingsRefused naming the setting. A
+   * Claude that went away meanwhile (exited, or being stopped) refused nothing: this resolves, and the caller saves the
+   * change as for an asleep session, for the next launch to read.
+   */
+  private async sendSetting(
+    s: Session, conn: ClaudeConnection, change: { model: string } | { effort: string | null } | { permissionMode: PermissionMode },
+  ): Promise<void> {
+    const setting: SettingName = 'model' in change ? 'model' : 'effort' in change ? 'effort' : 'permissionMode'
+    if ('permissionMode' in change) s.modeInFlight = true
+    try {
+      if ('model' in change) await conn.setModel(change.model)
+      else if ('effort' in change) await conn.setEffort(change.effort)
+      else await conn.setPermissionMode(change.permissionMode)
+    } catch (err) {
+      if (!conn.running || s.stopping === conn || s.conn !== conn) return
+      throw new SettingsRefused(setting, message(err))
+    } finally {
+      if ('permissionMode' in change) s.modeInFlight = false
+    }
+    if ('model' in change) s.live.model = change.model
+    else if ('effort' in change) s.live.effort = change.effort ?? undefined
+    else s.live.permissionMode = change.permissionMode
+  }
+
+  /**
+   * A change saved while Claude was starting came after the launch read its flags: send Claude each difference now,
+   * before any queued message, so no turn runs on settings the session doesn't show. The requests are written at once,
+   * outside the chain (no live request can be out before `s.conn` is set); the chain waits for their replies, so a later
+   * change runs after them. Each change was recorded when saved. If Claude refuses one, meta goes back to what Claude
+   * has, with a warning.
+   */
+  private sendChangedSinceLaunch(s: Session, conn: ClaudeConnection): void {
+    const meta = s.log.meta
+    // sendSetting writes its request before its first await, so these go to stdin in this order, now.
+    const sends: Promise<void>[] = []
+    if (meta.model !== s.live.model) sends.push(this.sendSetting(s, conn, { model: meta.model }))
+    if ((meta.effort ?? null) !== (s.live.effort ?? null)) sends.push(this.sendSetting(s, conn, { effort: meta.effort ?? null }))
+    if (meta.permissionMode !== s.live.permissionMode) sends.push(this.sendSetting(s, conn, { permissionMode: meta.permissionMode }))
+    if (sends.length === 0) return
+    const settled = Promise.allSettled(sends) // handled at once: a refusal is never an unhandled rejection
+    void this.afterSettings(s, async () => {
+      const refused = (await settled).find((r) => r.status === 'rejected')
+      if (refused) {
+        this.save(s, { ...s.live })
+        this.record(s, { type: 'notice', level: 'warning', text: `${message(refused.reason)}. The session keeps Claude's current settings.` })
+      }
+      this.publish(s)
+    })
+  }
+
+  /**
+   * Claude reported its permission mode (system/init or system/status). A known mode that differs from meta is Claude's
+   * own switch, unless a mode request is out or Claude has not been told the saved mode yet: then it is stale.
+   */
+  private followMode(s: Session, mode: string): void {
+    if (!isPermissionMode(mode) || mode === s.log.meta.permissionMode) return
+    if (s.modeInFlight || s.live.permissionMode !== s.log.meta.permissionMode) return
+    s.live.permissionMode = mode
+    this.save(s, { permissionMode: mode })
+    this.record(s, { type: 'settings.changed', by: 'claude', setting: 'permissionMode', value: mode })
   }
 
   private flush(s: Session): void {
@@ -610,6 +778,10 @@ export class SessionManager {
           break
         case 'session.info':
           this.setClaudeSessionId(s, e.claudeSessionId)
+          this.followMode(s, e.permissionMode)
+          break
+        case 'mode':
+          this.followMode(s, e.permissionMode)
           break
         case 'state':
           s.claudeState = e.state

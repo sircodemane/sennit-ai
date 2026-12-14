@@ -1,6 +1,15 @@
 import { actionSummary, SKILL_TEXT_PREFIX } from '../../shared/tools.ts'
 import type { DecisionKind, DecisionOutcome, EventEnvelope } from '../../shared/types.ts'
 
+/** A change to the session's model, effort or permission mode, made by you or reported by Claude. */
+export type SettingsItem = {
+  kind: 'settings'
+  by: 'you' | 'claude'
+  setting: 'model' | 'effort' | 'permissionMode'
+  value: string | null
+  effortReset?: true
+}
+
 export type QueueState = 'queued' | 'started' | 'done' | 'cancelled'
 
 export type TimelineItem =
@@ -23,6 +32,7 @@ export type TimelineItem =
       decision?: CallVerdict
     }
   | { kind: 'notice'; level: string; text: string }
+  | SettingsItem
   /** A skill's text with no Skill call before it to go on. */
   | { kind: 'skill'; text: string }
   | {
@@ -132,6 +142,15 @@ export function buildTimeline(events: EventEnvelope[]): TimelineItem[] {
         // Older logs kept a loaded skill's text as an info notice.
         if (e.level === 'info' && e.text.startsWith(SKILL_TEXT_PREFIX)) skillText(e.text)
         else add({ kind: 'notice', level: e.level, text: e.text })
+        break
+      case 'settings.changed':
+        add({
+          kind: 'settings',
+          by: e.by,
+          setting: e.setting,
+          value: e.value,
+          ...(e.effortReset ? { effortReset: true as const } : {}),
+        })
         break
       case 'skill.loaded':
         skillText(e.text)

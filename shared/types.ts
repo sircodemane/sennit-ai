@@ -27,6 +27,9 @@ export type BackgroundTask = { id: string; description: string; kind?: string; s
 /** The tail of a background task's output, as plain text. */
 export type TaskOutput = { output: string; totalBytes: number; truncated: boolean }
 
+/** A change to a session's settings. `effort: null` means the model's default. */
+export type SessionSettingsChange = { model?: string; effort?: string | null; permissionMode?: PermissionMode }
+
 export type NormalizedEvent =
   | { type: 'session.ready'; claudeSessionId: string; cliVersion: string; account: AccountInfo | null; models: ModelInfo[] }
   | { type: 'session.info'; claudeSessionId: string; model: string; permissionMode: string; cwd: string }
@@ -43,6 +46,10 @@ export type NormalizedEvent =
   | { type: 'decision.open'; decision: Decision }
   | { type: 'decision.closed'; id: string; how: 'answered' | 'withdrawn'; outcome?: DecisionOutcome }
   | { type: 'notice'; level: NoticeLevel; text: string; key?: string }
+  /** Claude's own report of its permission mode, from system/status. */
+  | { type: 'mode'; permissionMode: string }
+  /** A setting of the session changed. One event per field; `value` is the alias for model, the level or null for effort, the mode for permissionMode. */
+  | { type: 'settings.changed'; by: 'you' | 'claude'; setting: 'model' | 'effort' | 'permissionMode'; value: string | null; effortReset?: true }
   /** The text of a skill Claude loaded with its Skill tool. It follows that call's result and does not name it. */
   | { type: 'skill.loaded'; text: string }
   /** Claude's guess at your next message, sent after a turn when prompt suggestions are on. */

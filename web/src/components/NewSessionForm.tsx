@@ -1,17 +1,15 @@
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { ModelInfo, NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
+import type { NewSessionRequest, PermissionMode, ProjectInfo, SessionSummary } from '../../../shared/types.ts'
 import { PERMISSION_MODE_INFO, PERMISSION_MODES } from '../../../shared/types.ts'
 import { errorMessage, get, post } from '../api.ts'
+import { FALLBACK_MODELS } from '../sessionLabels.ts'
 import { selectSession } from '../sessionActions.ts'
 import { useSennit } from '../store.ts'
 import { Button } from '../ui/Button.tsx'
 import styles from './forms.module.css'
 
 type Worktree = { path: string; branch?: string }
-
-const FALLBACK_MODELS: ModelInfo[] = ['default', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, displayName: value }))
-const MODES = PERMISSION_MODES.filter((m) => (m as string) !== 'bypassPermissions')
 
 export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
   const settings = useSennit((s) => s.settings)
@@ -25,7 +23,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
   const [cwd, setCwd] = useState(project.path)
   const [model, setModel] = useState(initialModel)
   const [effort, setEffort] = useState(defaults?.effort ?? '')
-  const [mode, setMode] = useState<PermissionMode>(defaults && MODES.includes(defaults.permissionMode) ? defaults.permissionMode : 'default')
+  const [mode, setMode] = useState<PermissionMode>(defaults && PERMISSION_MODES.includes(defaults.permissionMode) ? defaults.permissionMode : 'default')
   const [prompt, setPrompt] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -104,7 +102,7 @@ export function NewSessionForm({ project, onDone }: { project: ProjectInfo; onDo
         <label>
           Permission mode
           <select value={mode} aria-describedby={modeHelpId} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-            {MODES.map((m) => (
+            {PERMISSION_MODES.map((m) => (
               <option key={m} value={m}>{`${PERMISSION_MODE_INFO[m].label} (${m})`}</option>
             ))}
           </select>

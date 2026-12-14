@@ -8,6 +8,7 @@ import styles from './Item.module.css'
 import { Markdown } from './Markdown.tsx'
 import { NoticeBanner } from './NoticeBanner.tsx'
 import { RunRow } from './RunRow.tsx'
+import { SettingsLine } from './SettingsLine.tsx'
 
 /** One timeline entry, whatever its kind. Action rows render their children through this too. */
 export function Item({ item }: { item: TimelineItem }) {
@@ -37,6 +38,8 @@ export function Item({ item }: { item: TimelineItem }) {
       return isAgent(item) ? <AgentRow item={item} /> : <ActionRow item={item} />
     case 'run':
       return <RunRow item={item} />
+    case 'settings':
+      return <SettingsLine item={item} />
     case 'notice':
       return <NoticeBanner level={item.level} text={item.text} />
     case 'skill':

@@ -136,6 +136,12 @@ describe('translateFrame', () => {
       .toEqual([{ type: 'notice', level: 'warning', text: 'boom' }])
     expect(translateFrame({ type: 'system', subtype: 'status', status: null })).toEqual([])
   })
+  it('status carries the permission mode as a mode event', () => {
+    expect(translateFrame({ type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits' }))
+      .toEqual([{ type: 'mode', permissionMode: 'acceptEdits' }])
+    expect(translateFrame({ type: 'system', subtype: 'status', status: 'compacting' }))
+      .toEqual([{ type: 'notice', level: 'info', text: 'Compacting the conversation…' }])
+  })
   it('api_retry -> notice', () => {
     expect(translateFrame({ type: 'system', subtype: 'api_retry', attempt: 1 }))
       .toEqual([{ type: 'notice', level: 'info', text: 'Retrying the API request…' }])

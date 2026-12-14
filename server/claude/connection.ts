@@ -42,10 +42,17 @@ const SENNIT_SERVER_VERSION = '0'
 export interface ClaudeConnection {
   readonly pid: number
   readonly info: ConnectionInfo
+  /** False once Claude has exited or its stdin is closed (it is being stopped). A request failing then is not Claude's answer. */
+  readonly running: boolean
   send(id: string, text: string, mode: SendMode): void
   cancelMessage(id: string): Promise<void>
   interrupt(): Promise<void>
   stopTask(taskId: string): Promise<void>
+  /** Resolves the id Claude resolved the model to. */
+  setModel(model: string): Promise<string | undefined>
+  /** `null` means the model's default. */
+  setEffort(effort: string | null): Promise<void>
+  setPermissionMode(mode: PermissionMode): Promise<string>
   taskOutput(taskId: string): Promise<TaskOutput>
   answer(decisionId: string, answer: DecisionAnswer): void
   stop(graceMs?: number): Promise<void>
@@ -397,6 +404,23 @@ class Connection implements ClaudeConnection {
     await this.request({ subtype: 'stop_task', task_id: taskId }, 'the stop request')
   }
 
+  async setModel(model: string): Promise<string | undefined> {
+    this.assertRunning()
+    const r = await this.request({ subtype: 'set_model', model }, 'the model change')
+    return isObj(r) && str(r.model) ? r.model : undefined
+  }
+
+  async setEffort(effort: string | null): Promise<void> {
+    this.assertRunning()
+    await this.request({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } }, 'the effort change')
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<string> {
+    this.assertRunning()
+    const r = await this.request({ subtype: 'set_permission_mode', mode }, 'the permission mode change')
+    return isObj(r) && str(r.mode) ? r.mode : mode
+  }
+
   async taskOutput(taskId: string): Promise<TaskOutput> {
     this.assertRunning()
     const r = await this.request({ subtype: 'get_task_output', task_id: taskId }, 'the output request')
@@ -455,10 +479,14 @@ class Connection implements ClaudeConnection {
     await this.exited
   }
 
+  get running(): boolean {
+    return !this.closed && this.child.stdin.writable
+  }
+
   // --- internals ---
 
   private assertRunning(): void {
-    if (this.closed || !this.child.stdin.writable) throw new Error('session not running')
+    if (!this.running) throw new Error('session not running')
   }
 
   /** Events wait for session.ready, and stop for good once start-up has failed. */

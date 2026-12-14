@@ -136,6 +136,57 @@ describe('HTTP API', { timeout: 60_000 }, () => {
     expect(await s.api('POST', `/api/sessions/${created.id}/interrupt`)).toMatchObject({ status: 200, body: {} })
   })
 
+  it('changes settings and answers the session', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'hi')
+    const res = await s.api('POST', `/api/sessions/${created.id}/settings`, { permissionMode: 'acceptEdits' })
+    expect(res.status).toBe(200)
+    expect(res.body.permissionMode).toBe('acceptEdits')
+    expect(s.manager.get(created.id)?.permissionMode).toBe('acceptEdits')
+  })
+
+  it('rejects an empty or blank effort and trims the model', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'hi')
+    const url = `/api/sessions/${created.id}/settings`
+    expect((await s.api('POST', url, { effort: '' })).status).toBe(400)
+    expect((await s.api('POST', url, { effort: '   ' })).status).toBe(400)
+    const res = await s.api('POST', url, { model: ' sonnet ' })
+    expect(res.status).toBe(200)
+    expect(res.body.model).toBe('sonnet')
+  })
+
+  it('rejects an empty change and bypassPermissions', async () => {
+    const s = await start()
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path, 'hi')
+    const url = `/api/sessions/${created.id}/settings`
+    expect((await s.api('POST', url, {})).status).toBe(400)
+    expect((await s.api('POST', url, { permissionMode: 'bypassPermissions' })).status).toBe(400)
+    expect((await s.api('POST', url, { model: '' })).status).toBe(400)
+    expect((await s.api('POST', url, { effort: 5 })).status).toBe(400)
+    expect((await s.api('POST', `/api/sessions/nope/settings`, { model: 'haiku' })).status).toBe(404)
+  })
+
+  it('answers a refusal with 409 and Claude’s reason', async () => {
+    const file = path.join(await fs.mkdtemp(path.join((await import('node:os')).tmpdir(), 'sennit-scn-')), 'refuse.json')
+    cleanups.push(() => fs.rm(path.dirname(file), { recursive: true, force: true }))
+    await fs.writeFile(file, JSON.stringify({
+      initialize: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337', account: { email: 'test@example.invalid' }, models: [] },
+      steps: [],
+      controlReplies: { 'set_model!error': 'Unknown model' },
+    }))
+    const s = await start({ scenarios: [file] })
+    const project = await addProject(s)
+    const created = await newSession(s, project.id, project.path)
+    await waitFor(() => s.manager.get(created.id)?.state === 'idle', 'session ready')
+    const res = await s.api('POST', `/api/sessions/${created.id}/settings`, { model: 'opus' })
+    expect(res.status).toBe(409)
+    expect(res.body.error).toBe('Claude refused the model change: Unknown model')
+  })
+
   it('reads a task’s output and stops it', async () => {
     const s = await start({ scenarios: ['background-output.json'] })
     const project = await addProject(s)
