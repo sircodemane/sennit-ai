@@ -96,6 +96,8 @@ export class PluginAbilities {
         bytes = typeof call.content === 'string' ? Buffer.from(call.content, 'utf8') : Buffer.from(call.content.base64, 'base64');
         if (bytes.length > WRITE_MAX_BYTES) throw new Refusal('file too large (512 KB at most)');
       }
+      // And what is wrong by the disk as it stands (a link, a short name of .git); checked again when carried out.
+      await this.changeable(projectRoot, call.path);
     }
 
     const manifest = await this.manifestFor(req);
@@ -249,15 +251,19 @@ export class PluginAbilities {
   /**
    * Where a write or delete of `requested` lands: its folder's real path (inside the project and outside any .git)
    * with the final part appended unresolved, and that part's lstat (undefined when missing). A link there, dangling
-   * or not, is refused: a plugin never writes through one.
+   * or not, is refused: a plugin never writes through one. An existing final part is checked again by its real name,
+   * which expands a Windows 8.3 short name (GIT~1 for .git); the folder's real path already has them expanded.
    */
   private async changeable(projectRoot: string, requested: string): Promise<{ real: string; stat: Stats | undefined }> {
     const root = await canonicalPath(projectRoot);
     const target = path.resolve(root, requested);
     const folder = await this.changeableFolder(projectRoot, path.dirname(target));
-    const real = path.join(folder, path.basename(target));
-    if (escapes(root, real) || path.relative(root, real) === '') throw new Refusal('outside the project');
-    if (insideGit(root, real)) throw new Refusal(GIT_REFUSAL);
+    let real = path.join(folder, path.basename(target));
+    const check = (p: string) => {
+      if (escapes(root, p) || path.relative(root, p) === '') throw new Refusal('outside the project');
+      if (insideGit(root, p)) throw new Refusal(GIT_REFUSAL);
+    };
+    check(real);
     let stat: Stats | undefined;
     try {
       stat = await fs.lstat(real);
@@ -266,6 +272,15 @@ export class PluginAbilities {
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e;
     }
     if (stat?.isSymbolicLink()) throw new Refusal(`${requested} is a link; plugins cannot write through links`);
+    if (stat !== undefined) {
+      try {
+        real = await fs.realpath(real);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        stat = undefined; // gone since the lstat
+      }
+      check(real);
+    }
     return { real, stat };
   }
 

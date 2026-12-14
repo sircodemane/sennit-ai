@@ -407,6 +407,44 @@ describe('PluginAbilities', () => {
       expect(fs.readFileSync(path.join(project, 'src', 'app.ts'), 'utf8')).toBe('hello');
     });
 
+    // The call's result, or 'asked' when it opens an ask instead (denied, so nothing is left waiting).
+    const unasked = (call: Promise<unknown>): Promise<unknown> => {
+      armOpened();
+      const asked = opened.then(() => {
+        for (const a of asks.list()) asks.answer(a.id, { allow: false, always: false });
+        return 'asked';
+      });
+      return Promise.race([call, asked]);
+    };
+
+    // A Windows volume with 8.3 names gives .git a short name such as GIT~1; a worktree's or submodule's .git is a file.
+    it('refuses a short name of a .git file, before asking', async (ctx) => {
+      fs.rmSync(path.join(project, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(project, '.git'), 'gitdir: elsewhere');
+      if (process.platform !== 'win32' || !fs.existsSync(path.join(project, 'GIT~1'))) return ctx.skip();
+      const refusal = { ok: false, error: 'Sennit never lets a plugin change anything inside .git' };
+      expect(await write('GIT~1', 'gitdir: evil')).toEqual(refusal); // at allow
+      expect(fs.readFileSync(path.join(project, '.git'), 'utf8')).toBe('gitdir: elsewhere');
+      expect(await remove('GIT~1')).toEqual(refusal);
+      expect(fs.existsSync(path.join(project, '.git'))).toBe(true);
+      store.setGate(id, 'files.write', 'ask', 'person');
+      expect(await unasked(write('GIT~1', 'gitdir: evil'))).toEqual(refusal);
+      expect(await unasked(remove('GIT~1'))).toEqual(refusal);
+      expect(asks.list()).toEqual([]);
+      expect(fs.readFileSync(path.join(project, '.git'), 'utf8')).toBe('gitdir: elsewhere');
+    });
+
+    it('refuses a short name of the .git folder, before asking', async (ctx) => {
+      if (process.platform !== 'win32' || !fs.existsSync(path.join(project, 'GIT~1'))) return ctx.skip();
+      store.setGate(id, 'files.write', 'ask', 'person');
+      const refusal = { ok: false, error: 'Sennit never lets a plugin change anything inside .git' };
+      expect(await unasked(write('GIT~1/hooks/x'))).toEqual(refusal);
+      expect(await unasked(remove('GIT~1/config'))).toEqual(refusal);
+      expect(asks.list()).toEqual([]);
+      expect(fs.existsSync(path.join(project, '.git', 'hooks', 'x'))).toBe(false);
+      expect(fs.readFileSync(path.join(project, '.git', 'config'), 'utf8')).toBe('config');
+    });
+
     it('writes text, creating the folders it needs', async () => {
       expect(await write('a/b.txt', 'some text')).toEqual({ ok: true, result: null });
       expect(fs.readFileSync(path.join(project, 'a', 'b.txt'), 'utf8')).toBe('some text');
