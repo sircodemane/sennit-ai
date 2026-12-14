@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import type { EventEnvelope, NewSessionRequest, NormalizedEvent, ServerEvent, SessionState, Settings } from '../../shared/types.ts'
+import type { EventEnvelope, NewSessionRequest, NormalizedEvent, ServerEvent, SessionSettingsChange, SessionState, Settings } from '../../shared/types.ts'
 import { fakeLaunch, readTranscript, tmpHome } from '../../test/helpers.ts'
 import { waitFor } from '../../test/wait.ts'
 import { openStore } from '../db/migrations.ts'
@@ -13,7 +14,7 @@ import type { SessionMeta } from '../store/session-log.ts'
 import { loadSettings } from '../store/settings.ts'
 import type { ToolHost } from '../claude/connection.ts'
 import { Inbox } from './inbox.ts'
-import { SessionManager } from './manager.ts'
+import { SessionManager, SettingsRefused } from './manager.ts'
 import type { SessionManagerDeps } from './manager.ts'
 
 const MINUTE = 60_000
@@ -33,6 +34,8 @@ async function setup(scenarios: string[], opts: {
   workflowLaunch?: SessionManagerDeps['workflowLaunch']
   plainLaunch?: SessionManagerDeps['plainLaunch']
   repairCrash?: SessionManagerDeps['repairCrash']
+  /** Awaited by each Claude start after it has read the session's meta, to hold a launch. */
+  beforeLaunch?: () => Promise<void>
 } = {}) {
   let home = opts.home
   if (!home) {
@@ -61,6 +64,7 @@ async function setup(scenarios: string[], opts: {
     saveCache: async (c) => { settings.cache = c },
     claudeCommand: async (meta) => {
       launchedFor.push(meta)
+      if (opts.beforeLaunch) await opts.beforeLaunch() // only then: an extra tick would let a shutdown in before the spawn
       const fake = fakeLaunch(queue.length > 1 ? queue.shift()! : queue[0])
       launches.push(fake)
       cleanups.push(() => fs.rm(fake.transcript, { force: true }))
@@ -96,6 +100,18 @@ async function writeLog(h: Awaited<ReturnType<typeof setup>>, events: Normalized
   for (const event of events) log.append(event)
   await log.close()
   return id
+}
+
+/** A fake Claude scenario in a temp file, with a valid initialize reply (`models` for the cache). */
+async function scenario(steps: unknown[], extra: Record<string, unknown> = {}, models: unknown[] = []): Promise<string> {
+  const file = path.join(os.tmpdir(), `sennit-scenario-${randomUUID()}.json`)
+  await fs.writeFile(file, JSON.stringify({
+    initialize: { hook_on_failure_supported: true, hooks_applied: true, claude_code_version: '2.1.337', account: { email: 'test@example.invalid' }, models },
+    steps,
+    ...extra,
+  }))
+  cleanups.push(() => fs.rm(file, { force: true }))
+  return file
 }
 
 const ready: NormalizedEvent = { type: 'session.ready', claudeSessionId: 'c1', cliVersion: '1', account: null, models: [] }
@@ -749,5 +765,208 @@ describe('SessionManager', { timeout: 60_000 }, () => {
     h.manager.send(created.id, 'three', 'next')
     expect(h.manager.get(created.id)?.error).toBeUndefined()
     expect(h.manager.get(created.id)?.state).toBe('idle') // sending also marks the finished turn read
+  })
+  describe('changeSettings', () => {
+    type H = Awaited<ReturnType<typeof setup>>
+    const changes = async (h: H, id: string) => (await h.manager.events(id)).flatMap((e) => (e.event.type === 'settings.changed' ? [e.event] : []))
+    /** The control requests of these subtypes that a Claude received, in order. */
+    const requests = async (h: H, n: number, ...subtypes: string[]) =>
+      (await h.transcript(n)).filter((f) => f.type === 'control_request' && subtypes.includes(f.request?.subtype)).map((f) => f.request)
+    const SETTINGS_REQUESTS = ['set_model', 'apply_flag_settings', 'set_permission_mode']
+    const argAfter = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]
+
+    it("changes an idle session's model live, keeps the alias, and records the change", async () => {
+      const h = await setup([await scenario([], { controlReplies: { set_model: { model: 'claude-sonnet-5-5' } } })])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      const after = await h.manager.changeSettings(created.id, { model: 'sonnet' })
+      expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([{ subtype: 'set_model', model: 'sonnet' }])
+      expect(after.model).toBe('sonnet')
+      expect(h.manager.get(created.id)?.model).toBe('sonnet')
+      expect(h.events.at(-1)).toMatchObject({ type: 'session.updated', session: { id: created.id, model: 'sonnet' } })
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'model', value: 'sonnet' }])
+    })
+
+    it('a sleeping session saves the change and wakes with it', async () => {
+      const h = await setup(['turn.json'])
+      const created = await h.manager.create(h.request({ effort: 'low', prompt: 'a' }))
+      await h.stateIs(created.id, 'done_unread')
+      await h.manager.tick(Date.now() + 31 * MINUTE)
+      h.manager.markViewed(created.id)
+      expect(h.manager.get(created.id)?.state).toBe('asleep')
+
+      const after = await h.manager.changeSettings(created.id, { permissionMode: 'acceptEdits', effort: 'high' })
+      expect(after).toMatchObject({ state: 'asleep', permissionMode: 'acceptEdits', effort: 'high' })
+      expect(h.launches).toHaveLength(1)
+      expect(await changes(h, created.id)).toEqual([
+        { type: 'settings.changed', by: 'you', setting: 'effort', value: 'high' },
+        { type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'acceptEdits' },
+      ])
+
+      h.manager.send(created.id, 'b', 'next')
+      await h.stateIs(created.id, 'done_unread')
+      const argv: string[] = (await h.transcript(1))[0].argv
+      expect(argAfter(argv, '--permission-mode')).toBe('acceptEdits')
+      expect(argAfter(argv, '--effort')).toBe('high')
+      expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([])
+      expect(await requests(h, 1, ...SETTINGS_REQUESTS)).toEqual([])
+    })
+
+    it('resets effort when the cache says the new model lacks it', async () => {
+      const h = await setup([await scenario([], {}, [{ value: 'haiku', displayName: 'Haiku', supportedEffortLevels: ['low'] }])])
+      const created = await h.manager.create(h.request({ model: 'opus', effort: 'high' }))
+      await h.stateIs(created.id, 'idle')
+      await waitFor(() => h.settings.cache.models?.length, 'models cached')
+      const after = await h.manager.changeSettings(created.id, { model: 'haiku' })
+      expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([
+        { subtype: 'set_model', model: 'haiku' },
+        { subtype: 'apply_flag_settings', settings: { effortLevel: null } },
+      ])
+      expect(after.model).toBe('haiku')
+      expect(after.effort).toBeUndefined()
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'model', value: 'haiku', effortReset: true }])
+    })
+
+    it("keeps effort when the new model's levels are unknown", async () => {
+      const h = await setup([await scenario([])])
+      const created = await h.manager.create(h.request({ model: 'opus', effort: 'high' }))
+      await h.stateIs(created.id, 'idle')
+      const after = await h.manager.changeSettings(created.id, { model: 'haiku' })
+      expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([{ subtype: 'set_model', model: 'haiku' }])
+      expect(after.effort).toBe('high')
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'model', value: 'haiku' }])
+    })
+
+    it('a refused mode change saves nothing and names the setting', async () => {
+      const h = await setup([await scenario([], { controlReplies: { 'set_permission_mode!error': 'Cannot set permission mode' } })])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      const err = await h.manager.changeSettings(created.id, { model: 'opus', permissionMode: 'plan' }).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(SettingsRefused)
+      expect(err).toMatchObject({ setting: 'permissionMode', message: 'Claude refused the permission mode change: Cannot set permission mode' })
+      expect(h.manager.get(created.id)).toMatchObject({ model: 'opus', permissionMode: 'default' })
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'model', value: 'opus' }])
+    })
+
+    it("follows Claude's own mode report", async () => {
+      const status = (permissionMode: string) => ({ emit: { type: 'system', subtype: 'status', permissionMode } })
+      const h = await setup([await scenario([status('acceptEdits'), status('acceptEdits'), status('bypassPermissions'), status('nonsense')])])
+      const created = await h.manager.create(h.request())
+      await waitFor(async () => (await h.manager.events(created.id)).filter((e) => e.event.type === 'mode').length === 4, 'four mode reports')
+      expect(h.manager.get(created.id)?.permissionMode).toBe('acceptEdits')
+      expect(h.events).toContainEqual(expect.objectContaining({ type: 'session.updated', session: expect.objectContaining({ id: created.id, permissionMode: 'acceptEdits' }) }))
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'claude', setting: 'permissionMode', value: 'acceptEdits' }])
+    })
+
+    it('ignores a mode report that arrives before its own change is answered', async () => {
+      const h = await setup([await scenario([], { controlEmits: { set_permission_mode: [{ type: 'system', subtype: 'status', permissionMode: 'plan' }] } })])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      const after = await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      expect(after.permissionMode).toBe('plan')
+      const log = (await h.manager.events(created.id)).map((e) => e.event)
+      expect(log).toContainEqual({ type: 'mode', permissionMode: 'plan' }) // the report did arrive
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'plan' }])
+    })
+
+    it('a change made during launch is sent once Claude is ready', async () => {
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const h = await setup([await scenario([])], { beforeLaunch: () => held })
+      const created = await h.manager.create(h.request())
+      await waitFor(() => h.launchedFor.length === 1, 'the launch to read its flags')
+      const during = await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      expect(during).toMatchObject({ state: 'starting', permissionMode: 'plan' })
+      release()
+
+      // Claude's first system/init still reports the launch mode; it is in the log once handled.
+      await waitFor(async () => (await h.manager.events(created.id)).some((e) => e.event.type === 'session.info'), 'system/init')
+      const frames = await waitFor(async () => {
+        const t = await h.transcript(0)
+        return t.some((f) => f.request?.subtype === 'set_permission_mode') && t
+      }, 'set_permission_mode')
+      expect(argAfter(frames[0].argv, '--permission-mode')).toBe('default')
+      const initAt = frames.findIndex((f) => f.request?.subtype === 'initialize')
+      const modeAt = frames.findIndex((f) => f.request?.subtype === 'set_permission_mode')
+      expect(modeAt).toBeGreaterThan(initAt)
+      expect(frames[modeAt].request).toEqual({ subtype: 'set_permission_mode', mode: 'plan' })
+      expect(h.manager.get(created.id)?.permissionMode).toBe('plan')
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'plan' }])
+    })
+
+    it("a system/init handled before the launch finishes doesn't undo a change made during it", async () => {
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const h = await setup([await scenario([], { initBeforeReply: true })], { beforeLaunch: () => held })
+      const created = await h.manager.create(h.request())
+      await waitFor(() => h.launchedFor.length === 1, 'the launch to read its flags')
+      await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      release()
+      // Held until ready, then handled before the launch finishes: it is followed (or not) as it is logged.
+      await waitFor(async () => (await h.manager.events(created.id)).some((e) => e.event.type === 'session.info'), 'system/init')
+      expect(h.manager.get(created.id)?.permissionMode).toBe('plan')
+      expect(await changes(h, created.id)).toEqual([{ type: 'settings.changed', by: 'you', setting: 'permissionMode', value: 'plan' }])
+      await waitFor(async () => h.launches.length > 0
+        && (await h.transcript(0).catch(() => [])).some((f) => f.request?.subtype === 'set_permission_mode'), 'set_permission_mode')
+    })
+
+    it('a change made during launch that Claude refuses goes back to what Claude has, with a warning', async () => {
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const h = await setup([await scenario([], { controlReplies: { 'set_permission_mode!error': 'Cannot set permission mode' } })], { beforeLaunch: () => held })
+      const created = await h.manager.create(h.request())
+      await waitFor(() => h.launchedFor.length === 1, 'the launch to read its flags')
+      await h.manager.changeSettings(created.id, { permissionMode: 'plan' })
+      release()
+      const warning = await waitFor(async () => (await h.manager.events(created.id)).find((e) => e.event.type === 'notice')?.event, 'warning')
+      expect(warning).toEqual({
+        type: 'notice', level: 'warning',
+        text: "Claude refused the permission mode change: Cannot set permission mode. The session keeps Claude's current settings.",
+      })
+      expect(h.manager.get(created.id)?.permissionMode).toBe('default')
+    })
+
+    it('two quick changes apply in order', async () => {
+      const h = await setup([await scenario([])])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      // The third repeats the second: it must see the second's result and send nothing.
+      const [first, , last] = await Promise.all([
+        h.manager.changeSettings(created.id, { model: 'opus' }),
+        h.manager.changeSettings(created.id, { model: 'sonnet' }),
+        h.manager.changeSettings(created.id, { model: 'sonnet' }),
+      ])
+      expect((await requests(h, 0, 'set_model')).map((r) => r.model)).toEqual(['opus', 'sonnet'])
+      expect(first.model).toBe('opus')
+      expect(last.model).toBe('sonnet')
+      expect(h.manager.get(created.id)?.model).toBe('sonnet')
+      expect((await changes(h, created.id)).map((e) => e.value)).toEqual(['opus', 'sonnet'])
+    })
+
+    it('a crashed session saves the change for the next start', async () => {
+      const h = await setup(['crash.json', 'turn.json'])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'error')
+      const after = await h.manager.changeSettings(created.id, { model: 'opus' })
+      expect(after.model).toBe('opus')
+      expect(h.launches).toHaveLength(1)
+      h.manager.send(created.id, 'again', 'next')
+      await h.stateIs(created.id, 'done_unread')
+      expect(argAfter((await h.transcript(1))[0].argv, '--model')).toBe('opus')
+    })
+
+    it('rejects bypassPermissions and an empty model', async () => {
+      const h = await setup([await scenario([])])
+      const created = await h.manager.create(h.request())
+      await h.stateIs(created.id, 'idle')
+      const bypass = await h.manager.changeSettings(created.id, { permissionMode: 'bypassPermissions' } as unknown as SessionSettingsChange).catch((e: unknown) => e)
+      expect(bypass).toBeInstanceOf(Error)
+      expect(bypass).not.toBeInstanceOf(SettingsRefused)
+      expect((bypass as Error).message).toBe('Unknown permission mode: bypassPermissions')
+      await expect(h.manager.changeSettings(created.id, { model: '' })).rejects.toThrow('A session needs a model')
+      await expect(h.manager.changeSettings(created.id, { effort: 5 } as unknown as SessionSettingsChange)).rejects.toThrow('Unknown effort: 5')
+      expect(await requests(h, 0, ...SETTINGS_REQUESTS)).toEqual([])
+      expect(await changes(h, created.id)).toEqual([])
+    })
   })
 })

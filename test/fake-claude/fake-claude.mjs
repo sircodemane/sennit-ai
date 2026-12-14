@@ -8,6 +8,9 @@
 // Scenario `"noInitReply": true` records initialize but never answers it (no system/init either);
 // the steps still run, so `[{ "sleep": 60000 }]` makes a CLI that hangs in start-up.
 //
+// Scenario `"initBeforeReply": true` emits system/init before the initialize response instead of after it, so the
+// host handles it (held until ready) while its start is still in flight.
+//
 // Scenario steps run in order:
 //   { expect: 'user' | 'interrupt' }   wait for the next such frame (a user frame with a uuid gets command_lifecycle
 //        'queued' on arrival and 'started' when this step takes it). Interrupts are always answered
@@ -37,6 +40,8 @@
 // scenario (exit 3). A string that only contains "$ENV:" is left as it is.
 // Scenario `"controlReplies": { "<subtype>": {...response} }`: a control request with a listed subtype gets that
 // response instead of `{}`. The key `"<subtype>!error"` answers { subtype: 'error', error: <value> }.
+// Scenario `"controlEmits": { "<subtype>": [frame, ...] }`: before answering a control request with that subtype, emit
+// these frames (session_id and uuid added if absent), as the real CLI can report a change before its control response.
 //
 // After the last step the fake waits for stdin EOF and exits 0. Scenario errors exit 3, including
 // stdin EOF while a step is still waiting for a frame or response. EOF does not cut short
@@ -115,14 +120,16 @@ const onFrame = (frame) => {
     }
     initialized = true
     if (!scenario.noInitReply) {
+      const init = () => emit({
+        type: 'system', subtype: 'init', model: argAfter('--model') ?? 'fake-model',
+        cwd: process.cwd(), permissionMode: argAfter('--permission-mode') ?? 'default',
+      })
+      if (scenario.initBeforeReply) init()
       write({
         type: 'control_response',
         response: { subtype: 'success', request_id: frame.request_id, response: { ...(scenario.initialize ?? {}) } },
       })
-      emit({
-        type: 'system', subtype: 'init', model: argAfter('--model') ?? 'fake-model',
-        cwd: process.cwd(), permissionMode: argAfter('--permission-mode') ?? 'default',
-      })
+      if (!scenario.initBeforeReply) init()
     }
     runSteps().catch((e) => fail(e.message))
     return
@@ -137,6 +144,7 @@ const onFrame = (frame) => {
         write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { still_queued: [] } } })
         return deliver('interrupt', frame)
       }
+      for (const f of scenario.controlEmits?.[frame.request?.subtype] ?? []) emit(f)
       if (frame.request?.subtype && scenario.controlReplies) {
         const sub = frame.request.subtype
         const err = scenario.controlReplies[`${sub}!error`]
