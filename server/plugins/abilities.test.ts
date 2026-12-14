@@ -523,6 +523,23 @@ describe('PluginAbilities', () => {
       expect(await write('a.txt')).toEqual({ ok: false, error: 'blocked by your setting for files.write' });
       expect(fs.existsSync(path.join(project, 'a.txt'))).toBe(false);
     });
+
+    it('writes nothing when the page closed the plugin while the ask waited', async () => {
+      store.setGate(id, 'files.write', 'ask', 'person');
+      let open = true;
+      const p = abilities.call({
+        pluginId: id,
+        projectId: 'p1',
+        source: 'version',
+        call: { op: 'files.write', path: 'a.txt', content: 'x' },
+        isOpen: () => open,
+      });
+      await opened;
+      open = false;
+      asks.answer(asks.list()[0].id, { allow: true, always: false });
+      expect(await p).toEqual({ ok: false, error: 'the plugin is not open in this page' });
+      expect(fs.existsSync(path.join(project, 'a.txt'))).toBe(false);
+    });
   });
 
   describe('commands', () => {
@@ -541,6 +558,16 @@ describe('PluginAbilities', () => {
 
     beforeEach(() => {
       saveCommands({ diff: DIFF });
+    });
+
+    it('never starts the command when the page closed the plugin while the ask waited', async () => {
+      let open = true;
+      const p = abilities.call({ pluginId: id, projectId: 'p1', source: 'version', call: { op: 'run', command: 'diff' }, isOpen: () => open });
+      await opened;
+      open = false;
+      await answerNext({ allow: true, always: false });
+      expect(await p).toEqual({ ok: false, error: 'the plugin is not open in this page' });
+      expect(ran).toEqual([]);
     });
 
     it('asks about a new command even at allow; always approves it and sets the gate to allow', async () => {

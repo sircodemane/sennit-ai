@@ -40,6 +40,8 @@ export type AbilityRequest = {
   call: PluginCall;
   /** Aborts when the page that made the call stops waiting; an ask it opened is then withdrawn. */
   signal?: AbortSignal;
+  /** Whether the page that made the call still has this plugin open on this project; checked again before it is carried out. */
+  isOpen?(): boolean;
 };
 export type AbilityResult = { ok: true; result: unknown } | { ok: false; error: string };
 
@@ -121,6 +123,7 @@ export class PluginAbilities {
         this.deps.onPluginsChanged();
       }
     }
+    refuseUnlessOpen(req);
     return this.execute(req, projectRoot, bytes);
   }
 
@@ -157,6 +160,8 @@ export class PluginAbilities {
         this.deps.onPluginsChanged();
       }
     }
+    // A page gone while the ask waited would leave the command running with nothing to stop it.
+    refuseUnlessOpen(req);
     try {
       return await this.deps.commands.run(req.pluginId, argv, projectRoot, req.signal);
     } catch (e) {
@@ -327,6 +332,10 @@ export class PluginAbilities {
     if (escapes(root, real)) throw new Refusal('outside the project');
     return real;
   }
+}
+
+function refuseUnlessOpen(req: AbilityRequest): void {
+  if (req.isOpen && !req.isOpen()) throw new Refusal('the plugin is not open in this page');
 }
 
 /**

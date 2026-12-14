@@ -486,14 +486,18 @@ function apiRoutes(app: App): Route[] {
       const source = oneOf(o, 'source', ['version', 'work'] as const)
       const call = pluginCall(o.call)
       const pageId = pageIdOf(req)
-      const open = pageId === undefined ? undefined : app.openPlugins.openIn(pageId)
-      if (!open || open.pluginId !== p.id || open.projectId !== projectId) return { ok: false, error: 'the plugin is not open in this page' }
+      // Checked again once any ask is answered: the page may have closed the plugin (or dropped) meanwhile.
+      const isOpen = () => {
+        const open = pageId === undefined ? undefined : app.openPlugins.openIn(pageId)
+        return open !== undefined && open.pluginId === p.id && open.projectId === projectId
+      }
+      if (!isOpen()) return { ok: false, error: 'the plugin is not open in this page' }
       const gone = new AbortController()
       res.once('close', () => {
         if (!res.writableEnded) gone.abort()
       })
       try {
-        return await app.pluginAbilities.call({ pluginId: p.id, projectId, source, call, signal: gone.signal })
+        return await app.pluginAbilities.call({ pluginId: p.id, projectId, source, call, signal: gone.signal, isOpen })
       } catch (err) {
         return { ok: false, error: `cannot complete: ${message(err)}` }
       }
