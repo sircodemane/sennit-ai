@@ -10,7 +10,7 @@ const actions = vi.hoisted(() => ({ openPluginOnItsOwn: vi.fn(), newPlugin: vi.f
 vi.mock('../pluginActions.ts', () => actions)
 
 const plugin = (id: string, name: string, over: Partial<PluginSummary> = {}): PluginSummary => ({
-  id, name, description: '', currentVersion: 1, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
+  id, name, description: '', currentVersion: 1, abilities: [], commands: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't', ...over,
 })
 
 beforeEach(() => {

@@ -108,6 +108,29 @@ describe('startRelay', () => {
     expect(frameWin.postMessage).not.toHaveBeenCalled()
   })
 
+  it('relays the write, remove and run calls', async () => {
+    const calls = [
+      { op: 'files.write', path: 'a.txt', content: 'hi' },
+      { op: 'files.write', path: 'b.bin', content: { base64: 'AAE=' } },
+      { op: 'files.remove', path: 'a.txt' },
+      { op: 'run', command: 'build' },
+    ]
+    calls.forEach((call, i) => send({ sennit: 'n-1', id: i, call }))
+    await settle()
+    expect(postFn.mock.calls.map((c) => (c[1] as { call: unknown }).call)).toEqual(calls)
+  })
+
+  it('answers unknown call for a write with content that is not text', async () => {
+    send({ sennit: 'n-1', id: 1, call: { op: 'files.write', path: 'a', content: 5 } })
+    send({ sennit: 'n-1', id: 2, call: { op: 'files.write', path: 'a', content: { base64: 5 } } })
+    send({ sennit: 'n-1', id: 3, call: { op: 'run', command: 5 } })
+    await settle()
+    expect(postFn).not.toHaveBeenCalled()
+    expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 1, error: 'unknown call' }, '*')
+    expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 2, error: 'unknown call' }, '*')
+    expect(frameWin.postMessage).toHaveBeenCalledWith({ sennit: 'n-1', id: 3, error: 'unknown call' }, '*')
+  })
+
   it('aborts its calls still waiting when it stops, so the server withdraws their asks', async () => {
     postFn.mockReturnValue(new Promise(() => {}))
     send({ sennit: 'n-1', id: 1, call: { op: 'files.read', path: 'a' } })

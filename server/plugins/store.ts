@@ -91,7 +91,8 @@ export class PluginStore {
       .prepare('SELECT manifest FROM plugin_versions WHERE plugin_id = ? AND number = ?')
       .get(id, version) as { manifest: string } | undefined;
     if (!row) throw new Error(`plugin ${id} has no version ${version}`);
-    return JSON.parse(row.manifest) as PluginManifest;
+    const stored = JSON.parse(row.manifest) as Omit<PluginManifest, 'commands'> & { commands?: PluginManifest['commands'] };
+    return { ...stored, commands: stored.commands ?? {} };
   }
 
   setCurrent(id: string, version: number): void {
@@ -149,6 +150,63 @@ export class PluginStore {
     return row?.work_base ?? null;
   }
 
+  isCommandApproved(id: string, argv: string[]): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS x FROM plugin_commands WHERE plugin_id = ? AND argv = ?')
+      .get(id, JSON.stringify(argv));
+    return row !== undefined;
+  }
+
+  approveCommand(id: string, argv: string[]): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO plugin_commands (plugin_id, argv, approved_at) VALUES (?, ?, ?)')
+      .run(id, JSON.stringify(argv), new Date().toISOString());
+  }
+
+  /** Notes that this plugin wrote or deleted a file in a project; its seq comes from a counter that never goes down (even when plugins are removed), so changes order without a clock. */
+  recordChange(id: string, projectId: string, rel: string, sensitive: boolean): void {
+    transaction(this.db, () => {
+      this.db.prepare('UPDATE plugin_change_counter SET seq = seq + 1').run();
+      this.db
+        .prepare(
+          `INSERT INTO plugin_changes (plugin_id, project_id, path, sensitive, seq)
+           VALUES (?, ?, ?, ?, (SELECT seq FROM plugin_change_counter))
+           ON CONFLICT(plugin_id, project_id, path) DO UPDATE SET sensitive = excluded.sensitive, seq = excluded.seq`,
+        )
+        .run(id, projectId, rel, sensitive ? 1 : 0);
+    });
+  }
+
+  /** This plugin's changes in a project after `seq`, oldest first. */
+  changesAfter(id: string, projectId: string, seq: number): { path: string; sensitive: boolean }[] {
+    const rows = this.db
+      .prepare('SELECT path, sensitive FROM plugin_changes WHERE plugin_id = ? AND project_id = ? AND seq > ? ORDER BY seq')
+      .all(id, projectId, seq) as { path: string; sensitive: number }[];
+    return rows.map((r) => ({ path: r.path, sensitive: r.sensitive === 1 }));
+  }
+
+  latestChangeSeq(): number {
+    const row = this.db.prepare('SELECT seq AS n FROM plugin_change_counter').get() as { n: number };
+    return row.n;
+  }
+
+  /** The change sequence number the command was last allowed at in this project; 0 when never. */
+  commandAllowedAt(id: string, projectId: string, argv: string[]): number {
+    const row = this.db
+      .prepare('SELECT seq FROM plugin_command_allows WHERE plugin_id = ? AND project_id = ? AND argv = ?')
+      .get(id, projectId, JSON.stringify(argv)) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  markCommandAllowed(id: string, projectId: string, argv: string[], seq: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO plugin_command_allows (plugin_id, project_id, argv, seq) VALUES (?, ?, ?, ?)
+         ON CONFLICT(plugin_id, project_id, argv) DO UPDATE SET seq = MAX(seq, excluded.seq)`,
+      )
+      .run(id, projectId, JSON.stringify(argv), seq);
+  }
+
   dataGet(id: string, projectId: string, key: string): unknown {
     const row = this.db
       .prepare('SELECT value FROM plugin_data WHERE plugin_id = ? AND project_id = ? AND key = ?')
@@ -170,8 +228,13 @@ export class PluginStore {
   }
 
   private summary(row: PluginRow): PluginSummary {
-    const abilities =
-      row.current_version === null ? [] : this.manifestOf(row.id, row.current_version).abilities;
+    const manifest = row.current_version === null ? undefined : this.manifestOf(row.id, row.current_version);
+    const abilities = manifest?.abilities ?? [];
+    const commands = Object.entries(manifest?.commands ?? {}).map(([name, argv]) => ({
+      name,
+      argv,
+      approved: this.isCommandApproved(row.id, argv),
+    }));
     const gates: Partial<Record<Ability, GateAction>> = {};
     const rows = this.db
       .prepare('SELECT ability, action FROM plugin_gates WHERE plugin_id = ?')
@@ -183,6 +246,7 @@ export class PluginStore {
       description: row.description,
       currentVersion: row.current_version,
       abilities,
+      commands,
       gates,
       abilitiesChanged: row.abilities_changed === 1,
       work: this.work(row.id) ?? null,

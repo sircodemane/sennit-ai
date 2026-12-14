@@ -15,7 +15,7 @@ const session = (id: string, projectId = 'p1'): SessionSummary => ({
   createdAt: 't', lastActiveAt: 't', state: 'idle', openDecisions: 0, liveTasks: [],
 })
 const plugin = (id: string, name = id): PluginSummary => ({
-  id, name, description: '', currentVersion: null, abilities: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't',
+  id, name, description: '', currentVersion: null, abilities: [], commands: [], gates: {}, abilitiesChanged: false, work: null, updatedAt: 't',
 })
 const projects = [{ id: 'p0', name: 'Zero', path: '/zero' }, { id: 'p1', name: 'One', path: '/one' }]
 

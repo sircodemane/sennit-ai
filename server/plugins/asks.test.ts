@@ -2,9 +2,17 @@ import { describe, expect, it } from 'vitest'
 import type { ServerEvent } from '../../shared/types.ts'
 import type { PluginAsk } from '../../shared/plugins.ts'
 import { InboxGone } from '../sessions/inbox.ts'
-import { PluginAsks } from './asks.ts'
+import { AlwaysNotOffered, PluginAsks, type AskRequest } from './asks.ts'
 
-const base: Omit<PluginAsk, 'id' | 'createdAt'> = { pluginId: 'p1', pluginName: 'Diff viewer', ability: 'files.read', what: 'read src/app.ts' }
+const shown: Omit<PluginAsk, 'id' | 'createdAt'> = {
+  pluginId: 'p1',
+  pluginName: 'Diff viewer',
+  ability: 'files.read',
+  what: 'read src/app.ts',
+  detail: null,
+  allowAlways: true,
+}
+const base: AskRequest = { ...shown, projectId: 'proj1' }
 
 function make() {
   const events: ServerEvent[] = []
@@ -19,7 +27,7 @@ describe('PluginAsks', () => {
     await Promise.resolve()
     expect(settled).toBe(false)
     expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ type: 'plugin.ask.opened', ask: { ...base } })
+    expect(events[0]).toMatchObject({ type: 'plugin.ask.opened', ask: { ...shown } })
     expect(asks.list()).toHaveLength(1)
   })
 
@@ -64,6 +72,49 @@ describe('PluginAsks', () => {
     void asks.ask({ ...base, pluginId: 'p2' })
     expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(4)
     expect(asks.list()).toHaveLength(4)
+  })
+
+  it('two asks differing only in detail do not join', () => {
+    const { asks, events } = make()
+    void asks.ask({ ...base, detail: 'It changed these since you last allowed it: Makefile' })
+    void asks.ask({ ...base, detail: 'It changed these since you last allowed it: Makefile, build.sh' })
+    void asks.ask({ ...base })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(3)
+    expect(asks.list()).toHaveLength(3)
+  })
+
+  it('refuses always on an ask that does not offer it, and the ask stays open', async () => {
+    const { asks, events } = make()
+    let settled = false
+    void asks.ask({ ...base, detail: 'This file runs when you commit.', allowAlways: false }).then(() => { settled = true })
+    const id = asks.list()[0].id
+    expect(() => asks.answer(id, { allow: true, always: true })).toThrow(AlwaysNotOffered)
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(asks.list().map((a) => a.id)).toEqual([id])
+    expect(events.filter((e) => e.type === 'plugin.ask.closed')).toHaveLength(0)
+    asks.answer(id, { allow: true, always: false })
+    expect(asks.list()).toEqual([])
+  })
+
+  it('the same ask about another project opens its own card, and one answer settles only its project', async () => {
+    const { asks, events } = make()
+    const here = asks.ask(base)
+    let thereSettled = false
+    void asks.ask({ ...base, projectId: 'proj2' }).then(() => { thereSettled = true })
+    expect(events.filter((e) => e.type === 'plugin.ask.opened')).toHaveLength(2)
+    expect(asks.list()).toHaveLength(2)
+    asks.answer(asks.list()[0].id, { allow: true, always: false })
+    expect(await here).toEqual({ allow: true, always: false })
+    await Promise.resolve()
+    expect(thereSettled).toBe(false)
+    expect(asks.list()).toHaveLength(1)
+  })
+
+  it('the card shows the ask, not the project', () => {
+    const { asks } = make()
+    void asks.ask(base)
+    expect(asks.list()[0]).not.toHaveProperty('projectId')
   })
 
   it('withdrawFor denies every joined caller', async () => {

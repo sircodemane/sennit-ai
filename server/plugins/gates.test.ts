@@ -9,7 +9,7 @@ describe('plugin ability gates', () => {
   let store: PluginStore;
   let id: string;
   const save = (abilities: Ability[]) =>
-    store.saveVersion(id, { name: 'a', description: '', abilities }, [], '');
+    store.saveVersion(id, { name: 'a', description: '', abilities, commands: {} }, [], '');
   beforeEach(() => {
     const db = openDb(':memory:');
     migrate(db, null);

@@ -66,8 +66,23 @@ CREATE TABLE plugin_data (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DEL
   key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin_id, project_id, key)) STRICT;
 `;
 
+export const SCHEMA_V4 = `
+CREATE TABLE plugin_commands (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, argv TEXT NOT NULL,
+  approved_at TEXT NOT NULL, PRIMARY KEY (plugin_id, argv)) STRICT;
+`;
+
+export const SCHEMA_V5 = `
+CREATE TABLE plugin_changes (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, project_id TEXT NOT NULL,
+  path TEXT NOT NULL, sensitive INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (plugin_id, project_id, path)) STRICT;
+CREATE TABLE plugin_command_allows (plugin_id TEXT NOT NULL REFERENCES plugins (id) ON DELETE CASCADE, project_id TEXT NOT NULL,
+  argv TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (plugin_id, project_id, argv)) STRICT;
+-- One row that only ever counts up, so a change number is never reused after a plugin (and its changes) is removed.
+CREATE TABLE plugin_change_counter (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL) STRICT;
+INSERT INTO plugin_change_counter (id, seq) VALUES (1, 0);
+`;
+
 /** Index 0 is version 1. Never edit a shipped entry; append a new one. */
-export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+export const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
 
 export class DbTooNewError extends Error {
   constructor(message: string) {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ABILITIES, ABILITY_DEFAULTS } from '../../../shared/plugins.ts'
+import { Fragment, useEffect, useState } from 'react'
+import { ABILITIES, ABILITY_DEFAULTS, formatArgv } from '../../../shared/plugins.ts'
 import type { Ability, PluginVersionInfo } from '../../../shared/plugins.ts'
 import type { GateAction } from '../../../shared/types.ts'
 import { errorMessage, get, post } from '../api.ts'
@@ -114,16 +114,29 @@ export function PluginView() {
         <div className={styles.menu}>
           {listed.length === 0 && <p className={styles.note}>This plugin asks for no abilities.</p>}
           {listed.map((a: Ability) => (
-            <label key={a} className={styles.menuRow}>
-              <span>{a}</span>
-              <select
-                aria-label={a}
-                value={setting(a)}
-                onChange={(e) => void run('gates', { ability: a, action: e.target.value })}
-              >
-                {ACTIONS.map((x) => <option key={x} value={x}>{x}</option>)}
-              </select>
-            </label>
+            <Fragment key={a}>
+              <label className={styles.menuRow}>
+                <span>{a}</span>
+                <select
+                  aria-label={a}
+                  value={setting(a)}
+                  onChange={(e) => void run('gates', { ability: a, action: e.target.value })}
+                >
+                  {ACTIONS.map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </label>
+              {a === 'commands' && plugin.commands.length > 0 && (
+                <ul className={styles.commands}>
+                  {plugin.commands.map((c) => (
+                    <li key={c.name} className={styles.command}>
+                      <span>{c.name}</span>
+                      <code className={styles.argv}>{formatArgv(c.argv)}</code>
+                      <span className={styles.approval}>{c.approved ? 'approved' : 'asks before its first run'}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Fragment>
           ))}
         </div>
       )}
