@@ -5,8 +5,9 @@ import { Button } from '../ui/Button.tsx'
 import styles from './DecisionCard.module.css'
 
 /**
- * One plugin ask: "<name> wants to <what>" with Allow once, Always allow and Deny. It is in the plugin's ask strip and
- * in Needs you; `onOpen` makes the plugin's name a button that opens the plugin (Needs you passes it).
+ * One plugin ask: "<name> wants to <what>" with Allow once, Always allow (hidden when the ask doesn't allow it, as for a
+ * hook write) and Deny. It is in the plugin's ask strip and in Needs you; `onOpen` makes the plugin's name a button
+ * that opens the plugin (Needs you passes it).
  */
 export function PluginAskCard({ ask, onOpen }: { ask: PluginAsk; onOpen?: () => void }) {
   const [busy, setBusy] = useState(false)

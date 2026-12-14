@@ -1110,6 +1110,32 @@ describe('PluginAbilities', () => {
         await p;
       });
 
+      for (const spelled of ['tool.js.', 'tool.js ', 'sub/.\\tool.js. .']) {
+        it(`asks after a rewrite of tool.js for the word ${JSON.stringify(spelled)} (Windows drops trailing dots and spaces)`, async (ctx) => {
+          if (process.platform !== 'win32') return ctx.skip();
+          setUp({ tool: [process.execPath, spelled] });
+          await write(spelled.startsWith('sub') ? 'sub/tool.js' : 'tool.js');
+          const p = run('tool');
+          const ask = await answerNext({ allow: false, always: false });
+          expect(ask.detail).toBe(`${ASKED_AGAIN}${spelled.startsWith('sub') ? 'sub/tool.js' : 'tool.js'}`);
+          await p;
+        });
+      }
+
+      it('lists a sensitive change even after more than 10 named decoys', async () => {
+        const decoys = Array.from({ length: 10 }, (_, i) => `d${i}.js`);
+        setUp({ tool: [process.execPath, ...decoys] });
+        for (const d of decoys) await write(d);
+        await write('Makefile');
+        const p = run('tool');
+        const ask = await answerNext({ allow: false, always: false });
+        expect(ask.detail).toContain('Makefile');
+        expect(ask.detail).toContain('d8.js');
+        expect(ask.detail).not.toContain('d9.js');
+        expect(ask.detail).toMatch(/, and 1 more$/);
+        await p;
+      });
+
       it('does not ask after an ordinary source change the command does not name', async () => {
         setUp({ diff: NODE_DIFF });
         await write('src/a.ts');

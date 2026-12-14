@@ -112,6 +112,12 @@ describe('isHookPath', () => {
     ['src/a.ts', 'hooks', false],
     ['husky/pre-commit', null, false],
     ['src/.husky.ts', null, false],
+    ['.husky-old/pre-commit', null, false],
+    ['.githooks-old/pre-push', null, false],
+    ['x.githooks/pre-push', null, false],
+    ['lefthook.yaml', null, false],
+    ['mylefthook.yml', null, false],
+    ['.pre-commit-config.yml', null, false],
   ];
   for (const [rel, hooks, want] of rows) {
     it(`${rel} with hooks folder ${hooks} is ${want ? '' : 'not '}a hook`, () => {

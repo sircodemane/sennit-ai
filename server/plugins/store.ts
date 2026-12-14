@@ -202,7 +202,7 @@ export class PluginStore {
     this.db
       .prepare(
         `INSERT INTO plugin_command_allows (plugin_id, project_id, argv, seq) VALUES (?, ?, ?, ?)
-         ON CONFLICT(plugin_id, project_id, argv) DO UPDATE SET seq = excluded.seq`,
+         ON CONFLICT(plugin_id, project_id, argv) DO UPDATE SET seq = MAX(seq, excluded.seq)`,
       )
       .run(id, projectId, JSON.stringify(argv), seq);
   }

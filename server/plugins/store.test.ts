@@ -221,6 +221,13 @@ describe('PluginStore changes and allows', () => {
     store.markCommandAllowed(p.id, 'B', ['git', 'diff'], 7);
     expect(store.commandAllowedAt(p.id, 'B', ['git', 'diff'])).toBe(7);
   });
+
+  it('never lowers the seq a command was allowed at', () => {
+    const p = store.create('a', '');
+    store.markCommandAllowed(p.id, 'B', ['git', 'diff'], 9);
+    store.markCommandAllowed(p.id, 'B', ['git', 'diff'], 4);
+    expect(store.commandAllowedAt(p.id, 'B', ['git', 'diff'])).toBe(9);
+  });
 });
 
 describe('PluginStore on a database file', () => {

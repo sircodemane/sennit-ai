@@ -264,3 +264,92 @@ describe('hook lists', () => {
     expect(HOOK_FOLDERS).toEqual(['.husky', '.githooks'])
   })
 })
+
+describe('every sensitive-list entry', () => {
+  // Written out from the design spec, not taken from the code's own lists: a typo in either fails here.
+  const names = [
+    'Makefile', 'makefile', 'GNUmakefile', 'rules.mk', 'package.json', '.npmrc', 'build.gradle', 'build.gradle.kts',
+    'gradlew', 'gradlew.bat', 'pom.xml', 'mvnw', 'mvnw.cmd', 'Cargo.toml', 'build.rs', 'pyproject.toml', 'setup.py',
+    'setup.cfg', 'tox.ini', 'noxfile.py', 'conftest.py', 'CMakeLists.txt', 'x.cmake', 'meson.build', 'Justfile',
+    'justfile', 'Taskfile.yml', 'Rakefile', 'Gemfile', 'go.mod', 'app.csproj', 'app.sln', 'Directory.Build.props',
+    'Directory.Build.targets', '.gitattributes',
+  ]
+  for (const n of names) {
+    it(`${n} is sensitive, at the root and in a folder`, () => {
+      expect(isSensitivePath(n, false)).toBe(true)
+      expect(isSensitivePath(`sub/dir/${n}`, false)).toBe(true)
+    })
+  }
+
+  const pathEntries = [
+    'gradle/wrapper/gradle-wrapper.properties',
+    'gradle/wrapper/gradle-wrapper.jar',
+    '.cargo/config',
+    '.cargo/config.toml',
+    'sub/gradle/wrapper/x',
+    'sub/.cargo/config.toml',
+  ]
+  for (const n of pathEntries) {
+    it(`${n} is sensitive`, () => expect(isSensitivePath(n, false)).toBe(true))
+  }
+
+  const extensions = ['.sh', '.bash', '.zsh', '.ps1', '.psm1', '.bat', '.cmd', '.exe', '.dll', '.so', '.dylib']
+  for (const e of extensions) {
+    it(`a ${e} file is sensitive`, () => {
+      expect(isSensitivePath(`tools/run${e}`, false)).toBe(true)
+      expect(isSensitivePath(`run${e}x`, false)).toBe(false)
+    })
+  }
+
+  for (const f of ['bin', 'scripts']) {
+    it(`any file under ${f}/ is sensitive`, () => {
+      expect(isSensitivePath(`${f}/tool`, false)).toBe(true)
+      expect(isSensitivePath(`a/${f}/b/c.txt`, false)).toBe(true)
+      expect(isSensitivePath(`${f}x/a.txt`, false)).toBe(false)
+      expect(isSensitivePath(`x${f}/a.txt`, false)).toBe(false)
+    })
+  }
+
+  it('near misses are not sensitive', () => {
+    for (const p of [
+      'notMakefile', 'Makefile.bak', 'scriptsx/a.txt', 'view.js', 'xpackage.json', 'package.json.bak', 'pom.xml.orig',
+      'gradle/wrapper', 'gradle/other/x', 'cargo/config.toml', '.cargo/other', 'x.mkx', 'build.rs.txt', 'go.sum',
+      'run.shx', 'sh', 'Directory.Buildx', 'app.csproj.user', 'src/index.ts', 'tool.py', 'a.rb', 'a.mjs',
+    ]) {
+      expect(isSensitivePath(p, false), p).toBe(false)
+    }
+  })
+})
+
+describe('every code-program entry', () => {
+  const programs = [
+    'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'tsx', 'ts-node', 'vitest', 'jest', 'mocha', 'pytest', 'tox', 'nox',
+    'make', 'gradle', 'gradlew', 'mvn', 'mvnw', 'rake', 'bundle', 'just', 'task', 'phpunit', 'rspec',
+  ]
+  for (const p of programs) {
+    it(`${p} runs project code with any arguments`, () => {
+      expect(runsProjectCode([p, 'anything'])).toBe(true)
+      expect(runsProjectCode([p])).toBe(true)
+      expect(runsProjectCode([`${p}x`, 'a'])).toBe(false)
+    })
+  }
+
+  const withArg: [string, string[]][] = [
+    ['cargo', ['test', 'run', 'bench', 'build']],
+    ['go', ['test', 'run', 'generate', 'build']],
+    ['dotnet', ['test', 'run', 'build']],
+    ['python', ['-m']],
+    ['python3', ['-m']],
+    ['py', ['-m']],
+    ['node', ['--test']],
+  ]
+  for (const [program, args] of withArg) {
+    for (const a of args) {
+      it(`${program} ${a} runs project code`, () => expect(runsProjectCode([program, a])).toBe(true))
+    }
+    it(`${program} with another or no first argument does not`, () => {
+      expect(runsProjectCode([program, 'zzz'])).toBe(false)
+      expect(runsProjectCode([program])).toBe(false)
+    })
+  }
+})

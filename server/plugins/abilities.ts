@@ -231,7 +231,9 @@ export class PluginAbilities {
   private relevantChanges(req: AbilityRequest, argv: string[], words: string[]): { path: string }[] {
     const { store } = this.deps;
     const changes = store.changesAfter(req.pluginId, req.projectId, store.commandAllowedAt(req.pluginId, req.projectId, argv));
-    return runsProjectCode(argv) ? changes : changes.filter((c) => c.sensitive || namesPath(words, c.path, FOLD));
+    const relevant = runsProjectCode(argv) ? changes : changes.filter((c) => c.sensitive || namesPath(words, c.path, FOLD));
+    // Sensitive files first (the ask lists at most 10), each group in the order changed, so decoys cannot push one out.
+    return [...relevant.filter((c) => c.sensitive), ...relevant.filter((c) => !c.sensitive)];
   }
 
   private async manifestFor(req: AbilityRequest): Promise<PluginManifest> {
@@ -435,7 +437,7 @@ async function inProjectWords(projectRoot: string, argv: string[]): Promise<stri
       if (/^[\\/]{2}/.test(word)) return word;
       let real: string;
       try {
-        real = await realOrNearest(path.resolve(root, word));
+        real = await realOrNearest(path.resolve(root, withoutDroppedEnds(word)));
       } catch {
         return word;
       }
@@ -443,6 +445,19 @@ async function inProjectWords(projectRoot: string, argv: string[]): Promise<stri
       return normalizePluginPath(path.relative(root, real), false);
     }),
   );
+}
+
+/**
+ * On Windows a name's trailing dots and spaces are dropped (`tool.js.` runs `tool.js`), so a word is read without
+ * them, part by part. `.` and `..` stay, and a part that is only dots and spaces is kept as it is.
+ */
+function withoutDroppedEnds(word: string): string {
+  if (process.platform !== 'win32') return word;
+  return word.replace(/[^\\/]+/g, (part) => {
+    if (part === '.' || part === '..') return part;
+    const stripped = part.replace(/[. ]+$/, '');
+    return stripped === '' ? part : stripped;
+  });
 }
 
 /** The real path of `p`, or of its nearest existing parent with the rest appended. */
