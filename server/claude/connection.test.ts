@@ -28,13 +28,13 @@ function launchFor(scenario: string, extra: Partial<ClaudeLaunch> = {}) {
   return { fake, launch }
 }
 
-async function start(scenario: string, opts: { onDraft?: (d: Draft | null) => void; gate?: GateFn; launch?: Partial<ClaudeLaunch>; tools?: ToolHost } = {}) {
+async function start(scenario: string, opts: { onTap?: (e: NormalizedEvent) => void; onDraft?: (d: Draft | null) => void; gate?: GateFn; launch?: Partial<ClaudeLaunch>; tools?: ToolHost } = {}) {
   const { fake, launch } = launchFor(scenario, opts.launch)
   const events: NormalizedEvent[] = []
   const raw: Array<{ dir: 'in' | 'out'; frame: unknown }> = []
   const conn = await startClaude(launch, {
     gate: opts.gate ?? (() => ({ action: 'allow' })),
-    onEvent: (e) => events.push(e),
+    onEvent: (e) => { events.push(e); opts.onTap?.(e) },
     onRaw: (dir, frame) => raw.push({ dir, frame }),
     onDraft: opts.onDraft,
     sessionId: 'sess-1',
@@ -62,17 +62,21 @@ const pidAlive = (pid: number) => {
 
 describe('partial messages', () => {
   async function runStream() {
-    const log: Array<{ draft: string | null }> = []
-    const s = await start('stream.json', { onDraft: (d) => log.push({ draft: d && d.text }) })
+    const log: Array<{ draft: string | null } | { event: NormalizedEvent }> = []
+    const s = await start('stream.json', { onDraft: (d) => log.push({ draft: d && d.text }), onTap: (event) => log.push({ event }) })
     s.conn.send('m1', 'hi', 'next')
     await waitFor(() => s.events.some((e) => e.type === 'turn.done') && log.some((l) => 'draft' in l && l.draft === null) && s.raw.some((r) => (r.frame as any)?.event?.type === 'message_stop'), 'the stream')
     return { s, log }
   }
 
   it('reports the growing draft, then null after the finished text', async () => {
-    const { s, log } = await runStream()
-    expect(log).toEqual([{ draft: 'Hel' }, { draft: 'Hello ' }, { draft: 'Hello world' }, { draft: null }])
-    expect(s.events.find((e) => e.type === 'assistant.text')).toMatchObject({ text: 'Hello world', messageId: 'msg_1' })
+    const { log } = await runStream()
+    const seq = log.filter((l) => 'draft' in l || l.event.type === 'assistant.text')
+    expect(seq).toEqual([
+      { draft: 'Hel' }, { draft: 'Hello ' }, { draft: 'Hello world' },
+      { event: expect.objectContaining({ type: 'assistant.text', text: 'Hello world', messageId: 'msg_1' }) },
+      { draft: null },
+    ])
   })
 
   it('does not write text deltas to the raw log', async () => {
