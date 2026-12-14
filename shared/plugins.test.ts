@@ -95,9 +95,23 @@ describe('manifest commands', () => {
     if (!r.ok) expect(r.problems).toEqual(['commands are listed but the commands ability is not declared'])
   })
 
-  it('shows an argument with a space or quote as JSON', () => {
+  it('quotes an argument with a space or quote, escaping only the quote', () => {
     expect(formatArgv(['git', 'commit', '-m', 'a b'])).toBe('git commit -m "a b"')
-    expect(formatArgv(['echo', 'say "hi"'])).toBe('echo ' + JSON.stringify('say "hi"'))
+    expect(formatArgv(['echo', 'say "hi"'])).toBe('echo "say \\"hi\\""')
+    expect(formatArgv(['echo', "it's"])).toBe('echo "it\'s"')
+    expect(formatArgv(['echo', ''])).toBe('echo ""')
+  })
+
+  it('keeps the single backslashes of a Windows path', () => {
+    expect(formatArgv(['C:\\Program Files\\nodejs\\node.exe', 'x.js'])).toBe('"C:\\Program Files\\nodejs\\node.exe" x.js')
+    expect(formatArgv(['C:\\tools\\run.exe'])).toBe('C:\\tools\\run.exe')
+  })
+
+  it('quotes an argument with an invisible or control character and shows the character as its code', () => {
+    expect(formatArgv(['rm', 'safe\u202Etxt.exe'])).toBe('rm "safe\\u{202E}txt.exe"')
+    expect(formatArgv(['echo', 'a\u200Bb'])).toBe('echo "a\\u{200B}b"')
+    expect(formatArgv(['echo', 'a\u2066b\u2069'])).toBe('echo "a\\u{2066}b\\u{2069}"')
+    expect(formatArgv(['echo', 'line\nbreak\u2028'])).toBe('echo "line\\u{A}break\\u{2028}"')
   })
 })
 
@@ -123,5 +137,12 @@ describe('abilities', () => {
     expect(describeCall({ op: 'files.remove', path: 'a.txt' })).toBe('delete a.txt')
     expect(describeCall({ op: 'files.write', path: 'a.txt', content: 'x' })).toBe('write a.txt')
     expect(describeCall({ op: 'run', command: 'diff' })).toBe('run diff')
+  })
+
+  it('shows a path with an invisible or control character quoted, the character as its code', () => {
+    expect(describeCall({ op: 'files.write', path: 'src/a​b.ts', content: 'x' })).toBe('write "src/a\\u{200B}b.ts"')
+    expect(describeCall({ op: 'files.remove', path: 'x‮gpj.exe' })).toBe('delete "x\\u{202E}gpj.exe"')
+    expect(describeCall({ op: 'files.write', path: 'my "notes".txt', content: 'x' })).toBe('write my "notes".txt')
+    expect(describeCall({ op: 'files.write', path: 'src\\a b.ts', content: 'x' })).toBe('write src\\a b.ts')
   })
 })

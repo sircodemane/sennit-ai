@@ -64,9 +64,29 @@ const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
 const COMMANDS_MAX = 50
 const ARGV_MAX = 100
 
-/** A command's program and arguments as one line; a part with a space or quote is shown quoted. */
+// Characters that do not show as themselves: controls, format characters (bidi overrides, zero-width) and line breaks.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+const QUOTED_ESCAPES = /["\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+
+/** `text` in double quotes, with `"` as `\"` and each unseen character as its code (`\u{202E}`); backslashes kept as they are. */
+function quoted(text: string): string {
+  const escaped = text.replace(QUOTED_ESCAPES, (c) =>
+    c === '"' ? '\\"' : `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`,
+  )
+  return `"${escaped}"`
+}
+
+/**
+ * A command's program and arguments as one line, as the person approves it: a part that is empty or has a space, a
+ * quote or an unseen character is shown quoted, so what is shown is what runs.
+ */
 export function formatArgv(argv: string[]): string {
-  return argv.map((part) => (/[\s"']/.test(part) ? JSON.stringify(part) : part)).join(' ')
+  return argv.map((part) => (part === '' || /[\s"']/.test(part) || UNSEEN.test(part) ? quoted(part) : part)).join(' ')
+}
+
+/** A path in an ask's copy: quoted, with unseen characters as their codes, only when it has one. */
+function shownPath(p: string): string {
+  return UNSEEN.test(p) ? quoted(p) : p
 }
 
 export function parseManifest(
@@ -162,17 +182,17 @@ export function abilityForCall(call: PluginCall): Ability {
 export function describeCall(call: PluginCall): string {
   switch (call.op) {
     case 'files.read':
-      return `read ${call.path}`
+      return `read ${shownPath(call.path)}`
     case 'files.list':
-      return `list ${call.path}`
+      return `list ${shownPath(call.path)}`
     case 'data.get':
       return `read saved data "${call.key}"`
     case 'data.set':
       return `save data "${call.key}"`
     case 'files.write':
-      return `write ${call.path}`
+      return `write ${shownPath(call.path)}`
     case 'files.remove':
-      return `delete ${call.path}`
+      return `delete ${shownPath(call.path)}`
     case 'run':
       return `run ${call.command}`
   }
