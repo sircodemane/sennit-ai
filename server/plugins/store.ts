@@ -163,6 +163,49 @@ export class PluginStore {
       .run(id, JSON.stringify(argv), new Date().toISOString());
   }
 
+  /** Notes that this plugin wrote or deleted a file in a project; its seq is one past the largest so far, so changes order without a clock. */
+  recordChange(id: string, projectId: string, rel: string, sensitive: boolean): void {
+    transaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO plugin_changes (plugin_id, project_id, path, sensitive, seq)
+           VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM plugin_changes))
+           ON CONFLICT(plugin_id, project_id, path) DO UPDATE SET sensitive = excluded.sensitive, seq = excluded.seq`,
+        )
+        .run(id, projectId, rel, sensitive ? 1 : 0);
+    });
+  }
+
+  /** This plugin's changes in a project after `seq`, oldest first. */
+  changesAfter(id: string, projectId: string, seq: number): { path: string; sensitive: boolean }[] {
+    const rows = this.db
+      .prepare('SELECT path, sensitive FROM plugin_changes WHERE plugin_id = ? AND project_id = ? AND seq > ? ORDER BY seq')
+      .all(id, projectId, seq) as { path: string; sensitive: number }[];
+    return rows.map((r) => ({ path: r.path, sensitive: r.sensitive === 1 }));
+  }
+
+  latestChangeSeq(): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM plugin_changes').get() as { n: number };
+    return row.n;
+  }
+
+  /** The change sequence number the command was last allowed at in this project; 0 when never. */
+  commandAllowedAt(id: string, projectId: string, argv: string[]): number {
+    const row = this.db
+      .prepare('SELECT seq FROM plugin_command_allows WHERE plugin_id = ? AND project_id = ? AND argv = ?')
+      .get(id, projectId, JSON.stringify(argv)) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  markCommandAllowed(id: string, projectId: string, argv: string[], seq: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO plugin_command_allows (plugin_id, project_id, argv, seq) VALUES (?, ?, ?, ?)
+         ON CONFLICT(plugin_id, project_id, argv) DO UPDATE SET seq = excluded.seq`,
+      )
+      .run(id, projectId, JSON.stringify(argv), seq);
+  }
+
   dataGet(id: string, projectId: string, key: string): unknown {
     const row = this.db
       .prepare('SELECT value FROM plugin_data WHERE plugin_id = ? AND project_id = ? AND key = ?')

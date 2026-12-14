@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PluginManifest } from '../../shared/plugins.ts';
+import { tmpHome } from '../../test/helpers.ts';
 import { openDb, type Db } from '../db/db.ts';
-import { migrate } from '../db/migrations.ts';
+import { migrate, openStore } from '../db/migrations.ts';
 import { PluginStore } from './store.ts';
 
 const manifest = (abilities: PluginManifest['abilities'] = []): PluginManifest => ({
@@ -124,8 +125,10 @@ describe('PluginStore', () => {
     store.saveVersion(p.id, manifest(['data']), [file('index.html', 'x')], '');
     store.dataSet(p.id, 'A', 'k', 1);
     store.approveCommand(p.id, ['git', 'diff']);
+    store.recordChange(p.id, 'A', 'tool.js', false);
+    store.markCommandAllowed(p.id, 'A', ['git', 'diff'], 1);
     store.remove(p.id);
-    for (const t of ['plugins', 'plugin_versions', 'plugin_files', 'plugin_gates', 'plugin_data', 'plugin_commands']) {
+    for (const t of ['plugins', 'plugin_versions', 'plugin_files', 'plugin_gates', 'plugin_data', 'plugin_commands', 'plugin_changes', 'plugin_command_allows']) {
       expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
     }
   });
@@ -148,5 +151,93 @@ describe('PluginStore', () => {
       { name: 'diff', argv: ['git', 'diff'], approved: true },
       { name: 'log', argv: ['git', 'log'], approved: false },
     ]);
+  });
+});
+
+describe('PluginStore changes and allows', () => {
+  let db: Db;
+  let store: PluginStore;
+  beforeEach(() => {
+    db = openDb(':memory:');
+    migrate(db, null);
+    store = new PluginStore(db);
+  });
+
+  it('numbers each recorded change one after the last, across plugins', () => {
+    const a = store.create('a', '');
+    const b = store.create('b', '');
+    expect(store.latestChangeSeq()).toBe(0);
+    store.recordChange(a.id, 'A', 'one.js', false);
+    store.recordChange(b.id, 'A', 'two.js', true);
+    expect(store.latestChangeSeq()).toBe(2);
+    expect(store.changesAfter(a.id, 'A', 0)).toEqual([{ path: 'one.js', sensitive: false }]);
+    expect(store.changesAfter(b.id, 'A', 0)).toEqual([{ path: 'two.js', sensitive: true }]);
+  });
+
+  it('moves a path to the end when it is written again, and keeps one row per path', () => {
+    const p = store.create('a', '');
+    store.recordChange(p.id, 'A', 'one.js', false);
+    store.recordChange(p.id, 'A', 'two.js', false);
+    store.recordChange(p.id, 'A', 'one.js', true);
+    expect(store.changesAfter(p.id, 'A', 0)).toEqual([
+      { path: 'two.js', sensitive: false },
+      { path: 'one.js', sensitive: true },
+    ]);
+    expect(store.latestChangeSeq()).toBe(3);
+    expect(store.changesAfter(p.id, 'A', 2).map((c) => c.path)).toEqual(['one.js']);
+  });
+
+  it('keeps projects apart', () => {
+    const p = store.create('a', '');
+    store.recordChange(p.id, 'A', 'one.js', false);
+    store.recordChange(p.id, 'B', 'two.js', false);
+    expect(store.changesAfter(p.id, 'A', 0).map((c) => c.path)).toEqual(['one.js']);
+    expect(store.changesAfter(p.id, 'B', 0).map((c) => c.path)).toEqual(['two.js']);
+    expect(store.changesAfter(p.id, 'A', 1)).toEqual([]);
+  });
+
+  it('remembers when a command was last allowed, per project', () => {
+    const p = store.create('a', '');
+    expect(store.commandAllowedAt(p.id, 'A', ['git', 'diff'])).toBe(0);
+    store.markCommandAllowed(p.id, 'B', ['git', 'diff'], 5);
+    expect(store.commandAllowedAt(p.id, 'A', ['git', 'diff'])).toBe(0);
+    expect(store.commandAllowedAt(p.id, 'B', ['git', 'diff'])).toBe(5);
+    expect(store.commandAllowedAt(p.id, 'B', ['git', 'log'])).toBe(0);
+    store.markCommandAllowed(p.id, 'B', ['git', 'diff'], 7);
+    expect(store.commandAllowedAt(p.id, 'B', ['git', 'diff'])).toBe(7);
+  });
+});
+
+describe('PluginStore on a database file', () => {
+  let home: Awaited<ReturnType<typeof tmpHome>>;
+  beforeEach(async () => {
+    home = await tmpHome();
+  });
+  afterEach(async () => {
+    await home.cleanup();
+  });
+
+  it('still returns the changes and allows after the database is reopened', () => {
+    let db = openStore(home.dir);
+    let id: string;
+    try {
+      const store = new PluginStore(db);
+      id = store.create('a', '').id;
+      store.recordChange(id, 'A', 'tool.js', false);
+      store.markCommandAllowed(id, 'A', ['node', 'tool.js'], 0);
+    } finally {
+      db.close();
+    }
+    db = openStore(home.dir);
+    try {
+      const store = new PluginStore(db);
+      expect(store.changesAfter(id, 'A', 0)).toEqual([{ path: 'tool.js', sensitive: false }]);
+      expect(store.commandAllowedAt(id, 'A', ['node', 'tool.js'])).toBe(0);
+      expect(store.latestChangeSeq()).toBe(1);
+      store.recordChange(id, 'A', 'other.js', false);
+      expect(store.latestChangeSeq()).toBe(2);
+    } finally {
+      db.close();
+    }
   });
 });
